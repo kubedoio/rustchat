@@ -130,8 +130,13 @@ jobs:
         with:
           tool: cargo-audit
 
+      # Pin the RustSec DB so this required gate only reflects code changes;
+      # live-DB drift is reported by .github/workflows/advisory-refresh.yml.
+      - name: Pin RustSec advisory database
+        run: '"$GITHUB_WORKSPACE/scripts/ci/pin-advisory-db.sh"'
+
       - name: Run cargo audit
-        run: cargo audit
+        run: cargo audit --db "$RUNNER_TEMP/rustsec-advisory-db" --no-fetch
 
   cargo-audit-push-proxy:
     name: Cargo Audit (Push Proxy)
@@ -157,8 +162,13 @@ jobs:
         with:
           tool: cargo-audit
 
+      # Pin the RustSec DB so this required gate only reflects code changes;
+      # live-DB drift is reported by .github/workflows/advisory-refresh.yml.
+      - name: Pin RustSec advisory database
+        run: '"$GITHUB_WORKSPACE/scripts/ci/pin-advisory-db.sh"'
+
       - name: Run cargo audit
-        run: cargo audit
+        run: cargo audit --db "$RUNNER_TEMP/rustsec-advisory-db" --no-fetch
 
   cargo-deny-backend:
     name: Cargo Deny (Backend)
@@ -183,6 +193,11 @@ jobs:
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-deny
+
+      # Pin the RustSec DB so this required gate only reflects code changes;
+      # live-DB drift is reported by .github/workflows/advisory-refresh.yml.
+      - name: Pin RustSec advisory database
+        run: '"$GITHUB_WORKSPACE/scripts/ci/pin-advisory-db.sh"'
 
       - name: Run cargo deny check
         run: cargo deny check
@@ -210,6 +225,11 @@ jobs:
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-deny
+
+      # Pin the RustSec DB so this required gate only reflects code changes;
+      # live-DB drift is reported by .github/workflows/advisory-refresh.yml.
+      - name: Pin RustSec advisory database
+        run: '"$GITHUB_WORKSPACE/scripts/ci/pin-advisory-db.sh"'
 
       - name: Run cargo deny check
         run: cargo deny check
