@@ -1,0 +1,107 @@
+name: Advisory DB Refresh
+
+# PR/push CI pins the RustSec advisory database (.github/advisory-db.lock) so a
+# newly published advisory cannot turn a required gate red without a code
+# change. This scheduled job is the deliberate counterpart: it checks the LIVE
+# database and keeps a single tracking issue open when drift appears.
+#
+# The job exits 0 when it successfully filed/updated the issue; a nightly red X
+# here must mean the workflow itself broke, not that an advisory was published.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"  # Daily 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  advisory-refresh:
+    name: Live advisory database drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-audit
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-deny
+
+      - name: Check both workspaces against the live database
+        id: report
+        run: |
+          set +e
+          bash scripts/ci/advisory-refresh-report.sh > "$RUNNER_TEMP/advisory-report.md"
+          status=$?
+          set -e
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/advisory-report.md"
+
+      - name: Write report to job summary
+        if: always()
+        run: |
+          {
+            echo "## RustSec advisory database drift"
+            echo
+            cat "$RUNNER_TEMP/advisory-report.md"
+            echo
+            echo "Runbook: docs/development/advisory-refresh.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: File or update the tracking issue
+        if: steps.report.outputs.status != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_STATUS: ${{ steps.report.outputs.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUNBOOK_URL: ${{ github.server_url }}/${{ github.repository }}/blob/main/docs/development/advisory-refresh.md
+        run: |
+          {
+            echo '<!-- advisory-refresh -->'
+            echo
+            echo 'The live RustSec advisory database no longer matches the pinned'
+            echo 'database in .github/advisory-db.lock, so PR/push CI may be red on'
+            echo 'code that has not changed. Triage with the runbook:'
+            echo "$RUNBOOK_URL"
+            echo
+            echo 'Do not refresh the pin without fixing or explicitly justifying the'
+            echo 'finding.'
+            echo
+            echo "- Report run: $RUN_URL"
+            echo "- Report exit status: $REPORT_STATUS"
+            echo "- Pinned commit: $(tr -d '[:space:]' < .github/advisory-db.lock)"
+            echo
+            cat "$RUNNER_TEMP/advisory-report.md"
+          } > "$RUNNER_TEMP/advisory-issue.md"
+
+          existing="$(gh issue list --state open \
+            --search 'RustSec advisory database drift in:title' \
+            --json number,body \
+            --jq '.[] | select(.body | contains("<!-- advisory-refresh -->")) | .number' \
+            | head -n 1)"
+
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body-file "$RUNNER_TEMP/advisory-issue.md"
+            echo "Updated advisory drift issue #$existing" >> "$GITHUB_STEP_SUMMARY"
+          else
+            label_args=()
+            if gh label list --search security --limit 100 --json name --jq '.[].name' | grep -qx 'security'; then
+              label_args=(--label security)
+            fi
+            issue_url="$(gh issue create \
+              --title "RustSec advisory database drift (scheduled report)" \
+              --body-file "$RUNNER_TEMP/advisory-issue.md" \
+              "${label_args[@]}")"
+            echo "Created advisory drift issue: $issue_url" >> "$GITHUB_STEP_SUMMARY"
+          fi
