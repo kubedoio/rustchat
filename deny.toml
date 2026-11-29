@@ -36,6 +36,16 @@ ignore = [
     # `jiff` is a cross-cutting refactor tracked separately; the advisory is
     # informational and describes no vulnerability in chrono itself.
     "RUSTSEC-2026-0543",
+    # RUSTSEC-2026-0620: incorrect scalar multiplication on the AVX-512
+    # backend of curve25519-dalek (affected 1.1.0 - 5.0.0). The locked 4.1.3
+    # is pinned by ed25519-dalek 2.x (jsonwebtoken) and x25519-dalek 2.x
+    # (webrtc -> dtls); the fix needs curve25519-dalek >= 5.1.0, i.e. the
+    # semver-major ed25519-dalek 3.x / x25519-dalek 3.x chains. For 4.1.3 the
+    # AVX-512 backend requires a nightly compiler with avx512ifma/avx512vl
+    # detection; RustChat builds with stable Rust and sets neither
+    # `-C target-cpu=native` nor the `curve25519_dalek_backend` cfg, so the
+    # affected code path is never compiled. x-only X25519 is unaffected.
+    "RUSTSEC-2026-0620",
 ]
 
 [licenses]
