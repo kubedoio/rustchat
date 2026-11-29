@@ -164,9 +164,16 @@ remove the block from `~/.gitconfig` by hand.
   `<dest>.git`, so always invoke it as
   `cargo audit --db <dest> --no-fetch`; that is exactly what `security.yml` does.
   `cargo deny` uses the suffix-free URL and needs no extra flags.
-- The pin does not make CI immune to *code* regressions: a dependency update in
-  a PR can still introduce an advisory that is present in the pinned database.
-  That is the intent.
+- The pin trades freshness for determinism at PR time. An advisory that is
+  *already* in the pinned database still fails the gate, but one published
+  **after** `.github/advisory-db.lock` was set is invisible to PR CI: a
+  dependency added in a PR can carry it and pass. The scheduled live check files
+  the tracking issue within 24 hours. Keep the pin recent — bump it whenever the
+  live report is clean (monthly is a reasonable default) — to keep that window
+  small.
+- Bumping the pin is only safe once the live report is clean, because the pinned
+  gate is what every open PR runs. Bump the pin *after* the fix or justified
+  ignore lands, not before.
 - The scheduled job depends on the `security` label only if it exists; when the
   label is missing the issue is filed unlabeled. The marker in the body is the
   source of truth for "is this our tracking issue".
