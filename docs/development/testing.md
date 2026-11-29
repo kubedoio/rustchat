@@ -153,6 +153,8 @@ Expected: exits 0 with no TypeScript errors.
 | `docker-publish.yml` | Multi-arch Docker build + push to GHCR | N/A | Push to `main` and tag push |
 | `release.yml` | Changelog generation + GitHub Release + container images | N/A | `v*` tag push only |
 
+RustSec advisory checks in `security.yml` run against a pinned database; see [advisory-refresh.md](./advisory-refresh.md) for the pin, the scheduled drift report, and the refresh procedure.
+
 **Why integration tests are not required on PRs:** The full integration test suite takes several minutes and requires live infrastructure. PRs run `cargo test --lib` (unit tests) for fast feedback. Integration tests run automatically after merge to `main` and on the nightly schedule to catch regressions without slowing down the contribution flow.
 
 ---
