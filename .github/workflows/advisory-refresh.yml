@@ -3,10 +3,12 @@ name: Advisory DB Refresh
 # PR/push CI pins the RustSec advisory database (.github/advisory-db.lock) so a
 # newly published advisory cannot turn a required gate red without a code
 # change. This scheduled job is the deliberate counterpart: it checks the LIVE
-# database and keeps a single tracking issue open when drift appears.
+# database, keeps a single tracking issue open while drift exists, and closes it
+# once the pinned and live databases agree again.
 #
-# The job exits 0 when it successfully filed/updated the issue; a nightly red X
-# here must mean the workflow itself broke, not that an advisory was published.
+# The job exits 0 when it successfully filed/updated/closed the issue; a nightly
+# red X here must mean the workflow itself broke, not that an advisory was
+# published.
 
 on:
   schedule:
@@ -16,6 +18,12 @@ on:
 permissions:
   contents: read
   issues: write
+
+# Serialise scheduled and manual runs so two report jobs cannot race each other
+# while creating, updating or closing the tracking issue.
+concurrency:
+  group: advisory-refresh
+  cancel-in-progress: false
 
 jobs:
   advisory-refresh:
@@ -41,20 +49,29 @@ jobs:
       - name: Check both workspaces against the live database
         id: report
         run: |
+          report="$RUNNER_TEMP/advisory-report.md"
           set +e
-          bash scripts/ci/advisory-refresh-report.sh > "$RUNNER_TEMP/advisory-report.md"
+          bash scripts/ci/advisory-refresh-report.sh > "$report"
           status=$?
           set -e
+          # A crashed script must still leave a usable report for later steps.
+          if [ ! -s "$report" ]; then
+            printf 'Report script produced no output (exit %s).\n' "$status" > "$report"
+          fi
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          cat "$RUNNER_TEMP/advisory-report.md"
+          cat "$report"
 
       - name: Write report to job summary
         if: always()
         run: |
+          report="$RUNNER_TEMP/advisory-report.md"
+          if [ ! -f "$report" ]; then
+            printf 'Report script produced no output; the report step did not complete.\n' > "$report"
+          fi
           {
             echo "## RustSec advisory database drift"
             echo
-            cat "$RUNNER_TEMP/advisory-report.md"
+            cat "$report"
             echo
             echo "Runbook: docs/development/advisory-refresh.md"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -67,6 +84,10 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUNBOOK_URL: ${{ github.server_url }}/${{ github.repository }}/blob/main/docs/development/advisory-refresh.md
         run: |
+          report="$RUNNER_TEMP/advisory-report.md"
+          if [ ! -f "$report" ]; then
+            printf 'Report script produced no output (exit %s).\n' "$REPORT_STATUS" > "$report"
+          fi
           {
             echo '<!-- advisory-refresh -->'
             echo
@@ -82,14 +103,13 @@ jobs:
             echo "- Report exit status: $REPORT_STATUS"
             echo "- Pinned commit: $(tr -d '[:space:]' < .github/advisory-db.lock)"
             echo
-            cat "$RUNNER_TEMP/advisory-report.md"
+            cat "$report"
           } > "$RUNNER_TEMP/advisory-issue.md"
 
           existing="$(gh issue list --state open \
             --search 'RustSec advisory database drift in:title' \
             --json number,body \
-            --jq '.[] | select(.body | contains("<!-- advisory-refresh -->")) | .number' \
-            | head -n 1)"
+            --jq 'first(.[] | select(.body | contains("<!-- advisory-refresh -->")) | .number)')"
 
           if [ -n "$existing" ]; then
             gh issue edit "$existing" --body-file "$RUNNER_TEMP/advisory-issue.md"
@@ -105,3 +125,34 @@ jobs:
               "${label_args[@]}")"
             echo "Created advisory drift issue: $issue_url" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Close the tracking issue when the databases agree
+        if: steps.report.outputs.status == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing="$(gh issue list --state open \
+            --search 'RustSec advisory database drift in:title' \
+            --json number,body \
+            --jq 'first(.[] | select(.body | contains("<!-- advisory-refresh -->")) | .number)')"
+
+          if [ -z "$existing" ]; then
+            echo "Live and pinned advisory databases agree; no open advisory drift issue to close." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Re-read the body: never close something that lost the marker between
+          # the search and here (wrong issue, edited title/body, race).
+          body="$(gh issue view "$existing" --json body --jq '.body')"
+          case "$body" in
+            *'<!-- advisory-refresh -->'*)
+              ;;
+            *)
+              echo "error: refusing to close issue #$existing: advisory-refresh marker missing" >&2
+              exit 1
+              ;;
+          esac
+
+          gh issue comment "$existing" --body 'The pinned RustSec advisory database (.github/advisory-db.lock) and the live database now agree; both workspaces pass cargo audit and cargo deny check. Closing this issue automatically.'
+          gh issue close "$existing" --reason completed
+          echo "Live and pinned advisory databases agree; closed advisory drift issue #$existing." >> "$GITHUB_STEP_SUMMARY"

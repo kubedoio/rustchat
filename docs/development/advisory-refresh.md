@@ -56,11 +56,13 @@ in `backend/` and `push-proxy/` for the locked commit.
 | Workflow | Database | Behaviour on drift |
 |---|---|---|
 | `security.yml` (`cargo-audit-*`, `cargo-deny-*`) | pinned (`.github/advisory-db.lock`) | fails only when the code changes |
-| `advisory-refresh.yml` (daily 05:17 UTC + manual) | live | files/updates one tracking issue, exits 0 |
+| `advisory-refresh.yml` (daily 05:17 UTC + manual) | live | files/updates one tracking issue, closes it when clean, exits 0 |
 
-The refresh job keeps exactly one open issue carrying the HTML marker
+The refresh job keeps at most one open issue carrying the HTML marker
 `<!-- advisory-refresh -->`; later runs edit that issue in place instead of
-opening duplicates. The full report is also written to the job's step summary.
+opening duplicates, and the first clean run comments on it and closes it with
+`--reason completed`, so an open issue means drift is still present. The full
+report is also written to the job's step summary.
 
 ## When the scheduled issue appears
 
@@ -89,8 +91,10 @@ opening duplicates. The full report is also written to the job's step summary.
    Follow the existing comment style: advisory ID, why it does not apply, the
    tracking URL, and the condition that lets the ignore be removed.
 5. Bump the pin (see below) and verify that the pinned gate passes offline.
-6. Close the tracking issue once the bump lands and the next scheduled run is
-   clean.
+6. The next scheduled run that is clean closes this issue automatically: it
+   comments that the pinned and live databases agree, then closes with
+   `--reason completed`. Close it by hand only as a fallback (e.g. the next
+   scheduled run is hours away, or the issue predates the auto-close).
 
 **Do not** bump the pin just to make the nightly report go quiet: that only
 moves the red check to whichever PR happens to run `security.yml` next.
