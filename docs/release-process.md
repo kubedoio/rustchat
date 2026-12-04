@@ -28,12 +28,13 @@ Stable releases are created from Git tags matching `v*.*.*` (e.g., `v0.3.6`). Th
 
 | Tag | Example | Behavior |
 |-----|---------|----------|
-| `vX.Y.Z` | `v0.3.6` | Immutable — points to exactly this release |
-| `vX.Y` | `v0.3` | Rolling minor — receives latest patch in this minor line |
+| `X.Y.Z` | `0.3.6` | Immutable — points to exactly this release |
+| `X.Y` | `0.3` | Rolling minor — receives latest patch in this minor line |
 | `latest` | `latest` | Always points to the most recent stable release |
 
-The two rolling aliases (`vX.Y` and `latest`) are updated **only** by stable
-`vX.Y.Z` tags; prereleases never move them (see
+Container tags do **not** carry the Git tag's `v` prefix: Git tag `v0.5.1`
+publishes image tag `0.5.1`. The two rolling aliases (`X.Y` and `latest`) are
+updated **only** by stable `vX.Y.Z` Git tags; prereleases never move them (see
 [Release Candidates](#release-candidates)). Stable release runs share the
 `release-moving-aliases` concurrency group with `cancel-in-progress: false`, so
 two tags pushed close together serialize their per-service alias pushes instead
@@ -41,7 +42,7 @@ of interleaving them.
 
 **What happens when a stable tag is pushed:**
 1. The `Release` workflow triggers
-2. Validation checks run (VERSION file, Cargo.toml, package.json, CHANGELOG.md, alias policy)
+2. Validation checks run (VERSION file, backend/frontend/push-proxy manifests and lockfiles, CHANGELOG.md, alias policy)
 3. Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and pushed to GHCR
 4. The `image-evidence` job resolves the immutable digest of every published tag, verifies the `X.Y` and `latest` aliases point at the same manifest, and generates SPDX SBOMs from the published images
 5. The digest record and SBOMs are attached to the GitHub Release as assets (`image-digests-<version>.txt`, `sbom-<service>-<version>.spdx.json`)
@@ -139,23 +140,28 @@ Before cutting a release, run the readiness check:
 ./scripts/check-release-ready.sh
 ```
 
-This validates formatting, clippy, version consistency, and working tree cleanliness.
+This validates formatting, clippy, version and lockfile consistency, and working
+tree cleanliness.
 
 Then follow this checklist:
 
 - [ ] All CI checks pass on `main`
 - [ ] `CHANGELOG.md` is updated with release notes
 - [ ] `[Unreleased]` section is empty (all items moved to the versioned section)
-- [ ] Version bumped in:
+- [ ] Version bumped in all versioned files. Run `./scripts/bump-version.sh X.Y.Z`,
+      which updates the manifests and resyncs `backend/Cargo.lock`,
+      `push-proxy/Cargo.lock`, and `frontend/package-lock.json`:
   - [ ] `VERSION`
   - [ ] `backend/Cargo.toml`
   - [ ] `frontend/package.json`
+  - [ ] `push-proxy/Cargo.toml`
 - [ ] `scripts/check-release-ready.sh` passes
 - [ ] `scripts/release-notes-check.sh` passes
 - [ ] No open security advisories blocking the release
 - [ ] Container images build locally: `docker compose build`
 - [ ] Commit the version bump: `git add -A && git commit -s -m "chore(release): bump version to X.Y.Z"`
-- [ ] Tag: `git tag -s vX.Y.Z -m "Release vX.Y.Z"`
+- [ ] Tag: `git tag -s vX.Y.Z -m "Release vX.Y.Z"` (set `user.signingkey`, or pass `-u <key-id>`)
+- [ ] Verify the tag signature: `git tag -v vX.Y.Z`
 - [ ] Push: `git push origin main && git push origin vX.Y.Z`
 - [ ] Wait for the `Release` workflow to complete
 - [ ] Verify the GitHub Release and container images are published
@@ -173,8 +179,8 @@ git pull origin main
 ./scripts/check-release-ready.sh
 ./scripts/release-notes-check.sh 0.4.0
 
-# 3. Update version in all files
-# Edit VERSION, backend/Cargo.toml, frontend/package.json
+# 3. Bump the version everywhere (manifests and lockfiles)
+./scripts/bump-version.sh 0.4.0
 
 # 4. Update CHANGELOG.md — move [Unreleased] items to [0.4.0]
 
@@ -199,12 +205,12 @@ After a release completes, verify the images:
 # List available tags for the backend image
 skopeo list-tags docker://ghcr.io/kubedoio/rustchat-backend
 
-# Pull and inspect a specific version
-docker pull ghcr.io/kubedoio/rustchat-backend:v0.3.6
-docker pull ghcr.io/kubedoio/rustchat-frontend:v0.3.6
+# Pull and inspect a specific version (image tags omit the Git tag's `v`)
+docker pull ghcr.io/kubedoio/rustchat-backend:0.5.1
+docker pull ghcr.io/kubedoio/rustchat-frontend:0.5.1
 
 # Verify multi-arch support
-docker manifest inspect ghcr.io/kubedoio/rustchat-backend:v0.3.6
+docker manifest inspect ghcr.io/kubedoio/rustchat-backend:0.5.1
 ```
 
 The Release workflow also attaches evidence assets to every GitHub Release:
@@ -229,9 +235,9 @@ the previous stable release.
 
 If a stable release has a critical issue:
 
-1. **Immediate:** Pin your deployments to the previous stable tag (`vX.Y.Z-1`) instead of `latest` or `vX.Y`
+1. **Immediate:** Pin your deployments to the previous stable **image** tag (`X.Y.Z`) instead of `latest` or `X.Y`
 2. **Fix:** Open a PR with the fix against `main`
-3. **Patch release:** After merge, cut a new patch release (`vX.Y.Z+1`) following the normal checklist
+3. **Patch release:** After merge, cut a new patch release (Git tag `vX.Y.Z`, image tag `X.Y.Z`) following the normal checklist
 4. **Communication:** Post in GitHub Discussions about the issue and the fix
 
 **Why we don't delete/re-tag:** Docker image tags and GitHub Releases should be treated as immutable. Re-tagging breaks caches and reproducibility. Always issue a patch release instead.

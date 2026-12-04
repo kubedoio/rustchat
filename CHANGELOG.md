@@ -7,11 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.1] - 2026-06-19
+## [0.5.1] - 2026-12-04
 
 > Note: `0.5.1` has been the source-tree version since 2026-06-19. This section
-> was consolidated on 2026-09-29 from all changes merged since then, ahead of
-> the release.
+> was consolidated on 2026-09-29 and refreshed on 2026-12-04, ahead of the
+> release. The `v0.5.0` tag was never published as a GitHub Release: its
+> release run was cancelled during the backend image build, so no backend
+> `0.5.0` image exists. The frontend and push-proxy `0.5.0` images had already
+> been pushed and owned those services' `0.5`/`latest` aliases. `v0.5.1` is the
+> first published GitHub Release in the 0.5 line, supersedes those images, and
+> realigns the aliases across all three services. It includes the 0.5.0 changes
+> below.
 
 ### Security
 - Default environment is now `production`; permissive development CORS is gated by `RUSTCHAT_ALLOW_DEV_CORS` and rejected in production.
@@ -28,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development Docker Compose services bind to loopback by default instead of all interfaces.
 - SVG upload screening hardened: general event-handler pattern, active URI schemes (`javascript:`/`data:`), SMIL `href` rewrites, remote `style` `url()` fetches, `<!ENTITY>` declarations, and whitespace/namespaced-element bypasses are all rejected.
 - `quinn-proto` updated to 0.11.15 (RUSTSEC-2026-0185); all other outstanding Dependabot security findings cleared.
+- The RustSec advisory database is pinned for PR/push CI, with a scheduled live-drift report, so a newly published advisory cannot turn unrelated required checks red; the baseline was refreshed, RUSTSEC-2026-0620 was documented, and yanked `nostr` 0.45.7 was replaced with 0.45.8.
+- `pin-project-lite` updated from the yanked 0.2.17 to 0.2.19 in both Rust lockfiles, restoring `cargo deny check`.
+- Transitive `cross-spawn` (dev-only, via ESLint) forced to 7.1.2 (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh); `npm audit --audit-level=high` is clean.
 
 ### Fixed
 - Include `client_msg_id` in v1 channel posts list queries so message history loads instead of returning HTTP 500.
@@ -46,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Explicitly disconnecting a WebSocket no longer arms a ghost reconnect: close/error handlers are detached before `close()`, so a late close event cannot restart the connection after a user-initiated disconnect.
 - The single live configuration store now receives `config_updated` pushes (the legacy auth-merge guard was ported during the store consolidation; feature-store consumers previously missed live config updates).
 - The moving-alias promotion pipeline is repaired end to end: the promotion gate waits for pending required checks, multi-arch images build on native runners instead of timing out under QEMU, and the manifest merge applies the full tag set (`main`, `nightly`, `nightly-<sha>`) atomically.
+- Frontend accessibility and interaction fixes: `BaseModal` is an accessible dialog with a working focus trap, the quick switcher keeps focus and loads teams on the Cmd+K path, custom-header dialogs are labeled, and the composer Cmd+K shortcut no longer double-opens the palette.
+- Activity feed realtime events honor the active filter, and the permission/capability watchers no longer enter a retry storm.
+- Static frontend responses cache hashed assets immutably, return 404 for missing files, and send `X-Content-Type-Options: nosniff`.
+- Release and promotion workflows gate rolling aliases on stable tags only and serialize stable release runs through a `release-moving-aliases` concurrency group.
 
 ### Added
 - AI Agents & Ecosystem feature support: Channel-participant AI agents with LLM providers (GPT models), optional tools integration (Tavily search), pgvector search for RAG knowledge bases, RustShare sync sources, and user feedback tracking (thumbs up/down).
@@ -56,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Repository-integrity program with CI enforcement: migration-upgrade-proof matrix (RI-C07), module-growth control (RI-C05), direct-SQL baseline with tripwire guard (RI-C04), and live branch-protection verification via `scripts/verify-protection.sh` (RI-C02).
 - Buzz integration as an optional, isolated external bridge (`docs/integrations/`).
 - Release-readiness tooling: `scripts/check-release-ready.sh` and `scripts/release-notes-check.sh`.
+- Release evidence: an immutable image-digest record and SPDX SBOMs are attached to every GitHub Release.
+- CI workflow linting (`actionlint`) plus release alias-policy regression tests, backend integration tests on backend-touching PRs, and a measured frontend unit-test coverage baseline.
 
 ### Changed
 - Refactored and expanded Architecture, User, Security, and Runbook documents to detail the new AI Agents module, PGVector requirements, and optional runtime flags.
@@ -78,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Message sending is not idempotent across reconnects** — `client_msg_id` is sent by the frontend but not yet enforced server-side.
 - **The SPA is not yet served with an enforcing CSP** — the backend API presets no longer allow inline scripts and the built frontend ships no inline or cross-origin scripts, but nginx serves the SPA document with the target policy in `Content-Security-Policy-Report-Only` only. Promoting it to enforcing requires a manual pass to confirm the known runtime allowances (Cloudflare Turnstile script, embedded call frames).
 - **The UI is English-only** — no i18n layer exists yet.
+- **Five moderate npm advisories remain in dev-only test tooling** (`@vue/test-utils` → `js-beautify` → `editorconfig`/`glob`/`minimatch`); production dependencies (`npm audit --omit=dev`) are clean.
 
 ## [0.5.0] - 2026-06-10
 
