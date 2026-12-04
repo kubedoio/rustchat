@@ -93,6 +93,38 @@ jobs:
           fi
           echo "frontend/package.json version matches: ${tag_version}"
 
+      - name: Verify push-proxy Cargo.toml version
+        run: |
+          set -euo pipefail
+          proxy_version="$(grep '^version' push-proxy/Cargo.toml | head -1 | sed 's/.*= *"\(.*\)".*/\1/')"
+          tag_version="${{ steps.version.outputs.VERSION }}"
+          if [[ "${proxy_version}" != "${tag_version}" ]]; then
+            echo "ERROR: push-proxy/Cargo.toml version (${proxy_version}) does not match tag (${tag_version})"
+            exit 1
+          fi
+          echo "push-proxy/Cargo.toml version matches: ${tag_version}"
+
+      - name: Verify lockfile versions
+        run: |
+          set -euo pipefail
+          tag_version="${{ steps.version.outputs.VERSION }}"
+          backend_lock="$(awk '/^name = "rustchat"$/{f=1;next} f&&/^version = "/{gsub(/^version = "|"$/,"");print;exit} f&&/^\[\[package\]\]/{f=0}' backend/Cargo.lock)"
+          proxy_lock="$(awk '/^name = "push-proxy"$/{f=1;next} f&&/^version = "/{gsub(/^version = "|"$/,"");print;exit} f&&/^\[\[package\]\]/{f=0}' push-proxy/Cargo.lock)"
+          pkg_lock="$(awk '/"version":/ { gsub(/.*: *"|".*/, ""); print; exit }' frontend/package-lock.json)"
+          if [[ "${backend_lock}" != "${tag_version}" ]]; then
+            echo "ERROR: backend/Cargo.lock version (${backend_lock}) does not match tag (${tag_version})"
+            exit 1
+          fi
+          if [[ "${proxy_lock}" != "${tag_version}" ]]; then
+            echo "ERROR: push-proxy/Cargo.lock version (${proxy_lock}) does not match tag (${tag_version})"
+            exit 1
+          fi
+          if [[ "${pkg_lock}" != "${tag_version}" ]]; then
+            echo "ERROR: frontend/package-lock.json version (${pkg_lock}) does not match tag (${tag_version})"
+            exit 1
+          fi
+          echo "Lockfile versions match: ${tag_version}"
+
       - name: Verify CHANGELOG.md has entry
         run: |
           set -euo pipefail

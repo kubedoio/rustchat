@@ -31,19 +31,61 @@ if [[ -n "${PROXY_VERSION}" ]]; then
   echo "push-proxy/Cargo.toml: ${PROXY_VERSION}"
 fi
 
-if [[ "${VERSION_FILE}" != "${CARGO_VERSION}" || "${VERSION_FILE}" != "${PKG_VERSION}" ]]; then
+if [[ "${VERSION_FILE}" != "${CARGO_VERSION}" ]] || [[ "${VERSION_FILE}" != "${PKG_VERSION}" ]]; then
   echo "ERROR: Versions do not match"
+  ERRORS=$((ERRORS + 1))
+elif [[ -z "${PROXY_VERSION}" ]]; then
+  echo "ERROR: push-proxy/Cargo.toml is missing"
+  ERRORS=$((ERRORS + 1))
+elif [[ "${PROXY_VERSION}" != "${VERSION_FILE}" ]]; then
+  echo "ERROR: push-proxy version (${PROXY_VERSION}) does not match release version (${VERSION_FILE})"
   ERRORS=$((ERRORS + 1))
 else
   echo "OK: All versions match"
 fi
+echo ""
 
-if [[ -n "${PROXY_VERSION}" && "${PROXY_VERSION}" != "${VERSION_FILE}" ]]; then
-  echo "WARNING: push-proxy version (${PROXY_VERSION}) does not match release version (${VERSION_FILE})"
+# 2. Lockfiles match the manifests. A stale Cargo.lock fails the release image
+# build (`cargo build --locked`), and a stale package-lock.json leaves the
+# frontend release metadata inconsistent.
+echo "--- Lockfile Consistency ---"
+lock_package_version() {
+  local package="$1"
+  local lockfile="$2"
+  awk -v package="${package}" '
+    $0 == "name = \"" package "\"" { in_package = 1; next }
+    in_package && /^version = "/ { gsub(/^version = "|"$/, ""); print; exit }
+    in_package && /^\[\[package\]\]/ { in_package = 0 }
+  ' "${lockfile}"
+}
+
+BACKEND_LOCK_VERSION="$(lock_package_version rustchat backend/Cargo.lock 2>/dev/null || true)"
+PROXY_LOCK_VERSION="$(lock_package_version push-proxy push-proxy/Cargo.lock 2>/dev/null || true)"
+PKG_LOCK_VERSION="$(awk '/^  "version": "/ { gsub(/^  "version": "|".*/, ""); print; exit }' frontend/package-lock.json 2>/dev/null || true)"
+
+if [[ "${BACKEND_LOCK_VERSION}" != "${VERSION_FILE}" ]]; then
+  echo "ERROR: backend/Cargo.lock version (${BACKEND_LOCK_VERSION}) does not match ${VERSION_FILE}"
+  ERRORS=$((ERRORS + 1))
+fi
+if [[ -z "${PROXY_LOCK_VERSION}" ]]; then
+  echo "ERROR: push-proxy/Cargo.lock has no push-proxy package entry"
+  ERRORS=$((ERRORS + 1))
+elif [[ "${PROXY_LOCK_VERSION}" != "${VERSION_FILE}" ]]; then
+  echo "ERROR: push-proxy/Cargo.lock version (${PROXY_LOCK_VERSION}) does not match ${VERSION_FILE}"
+  ERRORS=$((ERRORS + 1))
+fi
+if [[ "${PKG_LOCK_VERSION}" != "${VERSION_FILE}" ]]; then
+  echo "ERROR: frontend/package-lock.json version (${PKG_LOCK_VERSION}) does not match ${VERSION_FILE}"
+  ERRORS=$((ERRORS + 1))
+fi
+if [[ "${BACKEND_LOCK_VERSION}" == "${VERSION_FILE}" && "${PROXY_LOCK_VERSION}" == "${VERSION_FILE}" && "${PKG_LOCK_VERSION}" == "${VERSION_FILE}" ]]; then
+  echo "OK: All lockfile versions match"
+else
+  echo "Run ./scripts/bump-version.sh ${VERSION_FILE} to resync the lockfiles."
 fi
 echo ""
 
-# 2. Changelog has an entry for this version
+# 3. Changelog has an entry for this version
 echo "--- Changelog Entry ---"
 if grep -q "^## \[${VERSION_FILE}\]" CHANGELOG.md; then
   echo "OK: CHANGELOG.md has entry for ${VERSION_FILE}"
@@ -53,7 +95,7 @@ else
 fi
 echo ""
 
-# 3. Changelog has content for this version
+# 4. Changelog has content for this version
 echo "--- Changelog Content ---"
 SECTION_CONTENT=$(awk "/^## \[${VERSION_FILE}\]/{flag=1;next}/^## \[/{flag=0}flag" CHANGELOG.md | grep -v '^[[:space:]]*$' || true)
 if [[ -n "${SECTION_CONTENT}" ]]; then
@@ -64,7 +106,7 @@ else
 fi
 echo ""
 
-# 4. Unreleased section is empty
+# 5. Unreleased section is empty
 echo "--- Unreleased Section ---"
 UNRELEASED_CONTENT=$(awk '/^## \[Unreleased\]/{flag=1;next}/^## \[/{flag=0}flag' CHANGELOG.md | grep -v '^[[:space:]]*$' || true)
 if [[ -n "${UNRELEASED_CONTENT}" ]]; then
@@ -74,7 +116,7 @@ else
 fi
 echo ""
 
-# 5. No unstaged changes
+# 6. No unstaged changes
 echo "--- Git Status ---"
 if git diff --quiet && git diff --cached --quiet; then
   echo "OK: Working tree is clean"
@@ -85,7 +127,7 @@ else
 fi
 echo ""
 
-# 6. Backend formatting and clippy
+# 7. Backend formatting and clippy
 echo "--- Backend Checks ---"
 cd backend
 if cargo fmt --all -- --check 2>/dev/null; then
@@ -104,7 +146,7 @@ fi
 cd "${PROJECT_ROOT}"
 echo ""
 
-# 7. Push-proxy formatting and clippy (if it exists)
+# 8. Push-proxy formatting and clippy (if it exists)
 if [[ -d push-proxy/src ]]; then
   echo "--- Push Proxy Checks ---"
   cd push-proxy
@@ -125,7 +167,7 @@ if [[ -d push-proxy/src ]]; then
   echo ""
 fi
 
-# 8. Docker build check
+# 9. Docker build check
 echo "--- Docker Build ---"
 if docker compose config > /dev/null 2>&1; then
   echo "OK: docker compose config"
@@ -134,7 +176,7 @@ else
 fi
 echo ""
 
-# 9. Release notes check
+# 10. Release notes check
 echo "--- Release Notes Check ---"
 if [[ -x "${SCRIPT_DIR}/release-notes-check.sh" ]]; then
   if "${SCRIPT_DIR}/release-notes-check.sh" "${VERSION_FILE}"; then

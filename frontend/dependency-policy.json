@@ -179,6 +179,11 @@
       "reason": "Force the transitive PostCSS selector parser to the patched release; 7.0.0-7.1.5 have quadratic complexity in flat selector parsing (GHSA-rj75-hqrm-r3gf).",
       "removeWhen": "The frontend dependency tree resolves to an equivalent or newer safe postcss-selector-parser release without a local override.",
       "reviewedOn": "2026-10-30"
+    },
+    "cross-spawn": {
+      "reason": "Pin the transitive process-spawn helper used by ESLint to the patched 7.x release; 7.0.0-7.0.6 are affected by command injection on Windows (GHSA-ghv9-86vm-4v8m) and 7.0.4-7.0.6 by argument injection via backslashes (GHSA-m6qr-m48x-3xhh).",
+      "removeWhen": "eslint resolves to cross-spawn >= 7.1.0 without a local override, or the dependency is no longer present.",
+      "reviewedOn": "2026-12-04"
     }
   },
   "trustedPostInstallSteps": [
