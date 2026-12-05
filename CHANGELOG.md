@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.1] - 2026-12-04
+## [0.5.1] - 2026-12-05
 
 > Note: `0.5.1` has been the source-tree version since 2026-06-19. This section
 > was consolidated on 2026-09-29 and refreshed on 2026-12-04, ahead of the
