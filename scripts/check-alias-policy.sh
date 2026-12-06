@@ -749,7 +749,7 @@ check_concurrency() {
         cancel-in-progress) cancel="${value}"; has_cancel=1 ;;
       esac
     done < <(split_tag_attrs "${content}")
-  elif printf '%s\n' "${clean}" | grep -qE '^concurrency:[[:space:]]*$'; then
+  elif grep -qE '^concurrency:[[:space:]]*$' <<<"${clean}"; then
     while IFS= read -r part; do
       [[ -z "$(trim "${part}")" ]] && continue
       key="$(trim "${part%%:*}")"
@@ -771,7 +771,7 @@ check_concurrency() {
         print line
       }
     ')
-  elif printf '%s\n' "${clean}" | grep -qE '^concurrency:[[:space:]]*[^[:space:]]'; then
+  elif grep -qE '^concurrency:[[:space:]]*[^[:space:]]' <<<"${clean}"; then
     fail "${label}: concurrency must be a mapping (block or flow style) so cancel-in-progress: false is provable"
     return
   fi

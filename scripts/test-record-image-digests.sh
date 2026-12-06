@@ -174,17 +174,17 @@ run_expect 0 "stable: aliases consistent, enforcement passes" \
   "${PREFIX_ARGS[@]}" --version 0.5.1 --enforce-aliases
 
 OUT="$(run_target "${PREFIX_ARGS[@]}" --version 0.5.1 --enforce-aliases 2>/dev/null || true)"
-if echo "${OUT}" | grep -q '^# ghcr.io/acme/rustchat-backend$' \
-  && echo "${OUT}" | grep -q 'version tag 0.5.1: ghcr.io/acme/rustchat-backend@' \
-  && echo "${OUT}" | grep -q 'linux/amd64: sha256:aaaa1111' \
-  && echo "${OUT}" | grep -q 'linux/arm64: sha256:bbbb2222' \
-  && echo "${OUT}" | grep -q 'alias latest:' \
-  && echo "${OUT}" | grep -q '^# ghcr.io/acme/rustchat-frontend$'; then
+if grep -q '^# ghcr.io/acme/rustchat-backend$' <<<"${OUT}" \
+  && grep -q 'version tag 0.5.1: ghcr.io/acme/rustchat-backend@' <<<"${OUT}" \
+  && grep -q 'linux/amd64: sha256:aaaa1111' <<<"${OUT}" \
+  && grep -q 'linux/arm64: sha256:bbbb2222' <<<"${OUT}" \
+  && grep -q 'alias latest:' <<<"${OUT}" \
+  && grep -q '^# ghcr.io/acme/rustchat-frontend$' <<<"${OUT}"; then
   ok "stable: record contains image, digest, platforms, aliases"
 else
   bad "stable: record content incomplete"
 fi
-if ! echo "${OUT}" | grep -q 'unknown/unknown'; then
+if ! grep -q 'unknown/unknown' <<<"${OUT}"; then
   ok "stable: attestation manifests are filtered out"
 else
   bad "stable: attestation manifest leaked into record"
@@ -206,7 +206,7 @@ cp "${FIXTURES}/drifted.digest" "${FIXTURES}/acme__rustchat-backend__latest.dige
 run_expect 1 "stable: alias drift fails under --enforce-aliases" \
   "${PREFIX_ARGS[@]}" --version 0.5.1 --enforce-aliases
 ERRDRIFT="$(run_target "${PREFIX_ARGS[@]}" --version 0.5.1 --enforce-aliases 2>&1 >/dev/null || true)"
-if echo "${ERRDRIFT}" | grep -q 'alias drift on ghcr.io/acme/rustchat-backend'; then
+if grep -q 'alias drift on ghcr.io/acme/rustchat-backend' <<<"${ERRDRIFT}"; then
   ok "stable: drift reported via the alias-drift error branch"
 else
   bad "stable: wrong failure branch for drift (got: ${ERRDRIFT})"
@@ -217,7 +217,7 @@ mv "${WORK}/latest.orig" "${FIXTURES}/acme__rustchat-backend__latest.digest"
 run_expect 1 "missing: version tag 404 fails" \
   "${PREFIX_ARGS[@]}" --version 9.9.9
 ERR404="$(run_target "${PREFIX_ARGS[@]}" --version 9.9.9 2>&1 >/dev/null || true)"
-if echo "${ERR404}" | grep -q 'not resolved (HTTP 404)'; then
+if grep -q 'not resolved (HTTP 404)' <<<"${ERR404}"; then
   ok "missing: 404 reported via the not-resolved error branch"
 else
   bad "missing: wrong failure branch for 404 (got: ${ERR404})"
@@ -228,7 +228,7 @@ fi
 index_json > "${FIXTURES}/acme__rustchat-backend__0.8.0.json"
 ERRDH="$(run_target --prefix ghcr.io/acme/rustchat --services backend \
   --version 0.8.0 2>&1 >/dev/null || true)"
-if echo "${ERRDH}" | grep -q 'no digest header'; then
+if grep -q 'no digest header' <<<"${ERRDH}"; then
   ok "missing: digest-less 200 reported via the no-digest-header branch"
 else
   bad "missing: wrong failure branch for digest-less 200 (got: ${ERRDH})"
@@ -239,8 +239,8 @@ run_expect 0 "prerelease: aliases not enforced" \
   "${PREFIX_ARGS[@]}" --version 0.5.1-rc.1
 
 OUT_RC="$(run_target "${PREFIX_ARGS[@]}" --version 0.5.1-rc.1 2>/dev/null || true)"
-if echo "${OUT_RC}" | grep -q 'version tag 0.5.1-rc.1: ghcr.io/acme/rustchat-backend@' \
-  && ! echo "${OUT_RC}" | grep -q 'alias latest:'; then
+if grep -q 'version tag 0.5.1-rc.1: ghcr.io/acme/rustchat-backend@' <<<"${OUT_RC}" \
+  && ! grep -q 'alias latest:' <<<"${OUT_RC}"; then
   ok "prerelease: records version digest, does not touch aliases"
 else
   bad "prerelease: record wrong (aliases touched or version digest missing)"
@@ -289,7 +289,7 @@ run_expect 1 "malformed: unparseable manifest body fails" \
   --prefix ghcr.io/acme/rustchat --services backend --version 0.6.0
 ERRMF="$(run_target --prefix ghcr.io/acme/rustchat --services backend \
   --version 0.6.0 2>&1 >/dev/null || true)"
-if echo "${ERRMF}" | grep -q 'not a usable multi-arch index'; then
+if grep -q 'not a usable multi-arch index' <<<"${ERRMF}"; then
   ok "malformed: reported via the unusable-index error branch"
 else
   bad "malformed: wrong failure branch (got: ${ERRMF})"
@@ -302,7 +302,7 @@ run_expect 1 "childless: index without platform children fails" \
   --prefix ghcr.io/acme/rustchat --services backend --version 0.7.0
 ERRCL="$(run_target --prefix ghcr.io/acme/rustchat --services backend \
   --version 0.7.0 2>&1 >/dev/null || true)"
-if echo "${ERRCL}" | grep -q 'not a usable multi-arch index'; then
+if grep -q 'not a usable multi-arch index' <<<"${ERRCL}"; then
   ok "childless: reported via the unusable-index error branch"
 else
   bad "childless: wrong failure branch (got: ${ERRCL})"
@@ -313,7 +313,7 @@ fi
 printf '{"errors":[{"code":"DENIED"}]}' > "${FIXTURES}/acme__rustchat-backend__token.errors"
 ERR="$(run_target --prefix ghcr.io/acme/rustchat --services backend \
   --version 0.5.1 2>&1 >/dev/null || true)"
-if echo "${ERR}" | grep -q 'no registry token obtained'; then
+if grep -q 'no registry token obtained' <<<"${ERR}"; then
   ok "token: errors body rejected with clear message"
 else
   bad "token: errors body not handled (got: ${ERR})"
@@ -324,7 +324,7 @@ rm "${FIXTURES}/acme__rustchat-backend__token.errors"
 printf '%s' "" > "${FIXTURES}/acme__rustchat-backend__token.hardfail"
 ERR="$(run_target --prefix ghcr.io/acme/rustchat --services backend \
   --version 0.5.1 2>&1 >/dev/null || true)"
-if echo "${ERR}" | grep -q 'failed to obtain a registry token'; then
+if grep -q 'failed to obtain a registry token' <<<"${ERR}"; then
   ok "token: hard failure reported with clear message"
 else
   bad "token: hard failure not handled (got: ${ERR})"
@@ -350,7 +350,7 @@ export RECORD_IMAGE_DIGESTS_ATTEMPTS=3
 OUTRETRY="$(run_target \
   --prefix ghcr.io/acme/rustchat --services backend --version 0.4.2 2>/dev/null || true)"
 export RECORD_IMAGE_DIGESTS_ATTEMPTS=2
-if echo "${OUTRETRY}" | grep -q 'version tag 0.4.2: ghcr.io/acme/rustchat-backend@'; then
+if grep -q 'version tag 0.4.2: ghcr.io/acme/rustchat-backend@' <<<"${OUTRETRY}"; then
   ok "retry: transient 404s retried until the tag resolves"
 else
   bad "retry: converging tag not resolved (got: ${OUTRETRY})"
@@ -363,7 +363,7 @@ fi
 
 # Exhausted retries still fail closed with the attempts-annotated message.
 ERR404R="$(run_target "${PREFIX_ARGS[@]}" --version 9.9.9 2>&1 >/dev/null || true)"
-if echo "${ERR404R}" | grep -q 'not resolved (HTTP 404) after 2 attempt(s)'; then
+if grep -q 'not resolved (HTTP 404) after 2 attempt(s)' <<<"${ERR404R}"; then
   ok "retry: exhausted retries report the attempts in the error"
 else
   bad "retry: exhausted-retry message wrong (got: ${ERR404R})"
@@ -373,7 +373,7 @@ fi
 printf '401' > "${FIXTURES}/acme__rustchat-backend__0.4.3.status"
 ERR401="$(run_target --prefix ghcr.io/acme/rustchat --services backend \
   --version 0.4.3 2>&1 >/dev/null || true)"
-if echo "${ERR401}" | grep -q 'not resolved (HTTP 401)$'; then
+if grep -q 'not resolved (HTTP 401)$' <<<"${ERR401}"; then
   ok "retry: auth errors fail immediately without attempts annotation"
 else
   bad "retry: 401 handling wrong (got: ${ERR401})"
@@ -385,7 +385,7 @@ export RECORD_IMAGE_DIGESTS_ATTEMPTS=x
 ERRBAD="$(run_target --prefix ghcr.io/acme/rustchat --services backend \
   --version 0.5.1 2>&1 >/dev/null || true)"
 export RECORD_IMAGE_DIGESTS_ATTEMPTS=2
-if echo "${ERRBAD}" | grep -q 'retry settings must be non-negative integers'; then
+if grep -q 'retry settings must be non-negative integers' <<<"${ERRBAD}"; then
   ok "retry: non-numeric attempts rejected"
 else
   bad "retry: non-numeric attempts not rejected (got: ${ERRBAD})"
