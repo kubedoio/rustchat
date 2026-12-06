@@ -551,6 +551,13 @@ remove_line "${f}/.github/workflows/release.yml" "group: release-moving-aliases"
 remove_line "${f}/.github/workflows/release.yml" "cancel-in-progress: false"
 expect_fail "release-no-concurrency" "release.yml without concurrency is rejected" "missing workflow-level concurrency group"
 
+f="$(new_fixture release-concurrency-scalar)"
+# A scalar concurrency value makes cancel-in-progress: false unprovable.
+mutate_line "${f}/.github/workflows/release.yml" "concurrency:" \
+  "concurrency: release-moving-aliases"
+expect_fail "release-concurrency-scalar" \
+  "release.yml scalar concurrency is rejected" "must be a mapping"
+
 f="$(new_fixture release-cancel-true)"
 mutate_line "${f}/.github/workflows/release.yml" "cancel-in-progress: false" "cancel-in-progress: true"
 expect_fail "release-cancel-true" "release.yml cancel-in-progress: true is rejected" "cancel-in-progress: true is forbidden"
