@@ -1,5 +1,5 @@
 # Build stage
-FROM rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
+FROM rust:1.100-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS builder
 
 RUN apk add --no-cache musl-dev pkgconfig openssl-dev
 
@@ -11,7 +11,7 @@ WORKDIR /app
 # Copy manifests
 COPY Cargo.toml Cargo.lock ./
 
-FROM alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a AS ci-validate
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS ci-validate
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
@@ -47,7 +47,7 @@ RUN --mount=type=cache,id=backend-cargo-registry,target=/usr/local/cargo/registr
     cp /app/target/release/rustchat /tmp/rustchat
 
 # Runtime stage
-FROM alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 ARG VERSION
 ARG BUILD_DATE
