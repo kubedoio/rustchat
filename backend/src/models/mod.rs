@@ -26,6 +26,7 @@ pub mod preferences;
 pub mod reaction;
 pub mod scheduled_post;
 pub mod server_config;
+pub mod session;
 pub mod team;
 pub mod terms;
 pub mod user;
@@ -36,6 +37,7 @@ pub use channel_bookmark::*;
 pub use channel_category::*;
 pub use custom_profile_attribute::*;
 pub use scheduled_post::*;
+pub use session::*;
 
 pub use activity::*;
 pub use admin_models::*;
