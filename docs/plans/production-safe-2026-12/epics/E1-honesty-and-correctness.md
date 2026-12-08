@@ -21,17 +21,30 @@ derived; fixed bugs have regression tests.
 - **Risk:** elevated (v4 + compat). Approvals: compat co-approval.
 - **Size:** ~5 files / 250 lines + data.
 
-### E1-T1b — Route inventory and CI validator
-- **Contract:** capability-manifest §2, §6.
+### E1-T1b1 — Route inventory and CI validator
+- **Contract:** capability-manifest §2, §6 (checks 1–3, 5, 7).
 - **Scope:** `backend/compat/capabilities.json` (route overrides),
-  `tools/mm-compat/**` or a Rust test, `.github/workflows/compat.yml`,
-  `backend/compat/README.md`.
-- **Deliverable:** stub scan; every non-implemented route listed in
-  `route_overrides`; CI fails on drift, missing overrides, unknown routes,
-  version mismatch and docs mismatch.
+  `tools/mm-compat/validate_capabilities.py` (new),
+  `.github/workflows/compat.yml`, `backend/compat/README.md`.
+- **Deliverable:** static route inventory of `backend/src/api/v4/**`;
+  stub scan (`stub_not_implemented`, `status_ok` no-ops, 501 literals,
+  `stubs::unsupported`); every detected non-implemented route listed in
+  `route_overrides`; CI fails on schema/override/version/config drift.
 - **Tests:** deliberate-drift fixtures for each failure mode.
-- **Risk:** elevated (compat tooling). Depends on T1a.
-- **Size:** split further if >300 lines.
+- **Risk:** elevated (compat tooling). Depends on T1a; stacks with T2.
+- **Size:** ≤300 code lines plus the override data.
+
+### E1-T1b2 — Contract-test and docs sync
+- **Contract:** capability-manifest §6 (checks 4, 6), §7.
+- **Scope:** `.github/workflows/compat.yml`,
+  `docs/reference/compatibility-matrix.md`, `docs/compatibility-scope.md`,
+  generator/check script.
+- **Deliverable:** every `supported` feature's named contract test must exist
+  and pass in CI; compatibility matrix and scope doc are generated from the
+  manifest (or checked against it); no hand-typed coverage numbers.
+- **Tests:** deliberately deleting a named test fails CI; docs drift fails CI.
+- **Risk:** elevated (compat + docs). Depends on T1b1.
+- **Size:** ≤600 docs lines.
 
 ### E1-T2 — Convert success-shaped no-ops to 501
 - **Contract:** capability-manifest §2, §5.
@@ -110,7 +123,8 @@ derived; fixed bugs have regression tests.
 ## Exit checklist
 
 - [ ] T1a manifest core + derived `/config/client` and version
-- [ ] T1b stub route inventory + CI validator
+- [ ] T1b1 stub route inventory + CI validator
+- [ ] T1b2 contract-test and docs sync
 - [ ] T2 no success-shaped stubs remain
 - [ ] T3 config/version derived
 - [ ] T4 push id fixed
