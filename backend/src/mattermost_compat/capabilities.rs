@@ -201,7 +201,7 @@ mod tests {
         ));
     }
 
-    fn assert_contract(key: &str, expected: FeatureStatus, field: &str) {
+    fn assert_manifest_status(key: &str, expected: FeatureStatus, field: &str) {
         let capability = feature(key).unwrap();
         assert_eq!(capability.status, expected);
         assert_eq!(
@@ -215,27 +215,27 @@ mod tests {
     }
 
     #[test]
-    fn oidc_contract() {
-        assert_contract("oidc", Supported, "OpenId");
+    fn manifest_oidc_status() {
+        assert_manifest_status("oidc", Supported, "OpenId");
     }
 
     #[test]
-    fn google_oauth_contract() {
-        assert_contract("google_oauth", Supported, "GoogleOAuth");
+    fn manifest_google_oauth_status() {
+        assert_manifest_status("google_oauth", Supported, "GoogleOAuth");
     }
 
     #[test]
-    fn office365_oauth_contract() {
-        assert_contract("office365_oauth", Supported, "Office365OAuth");
+    fn manifest_office365_oauth_status() {
+        assert_manifest_status("office365_oauth", Supported, "Office365OAuth");
     }
 
     #[test]
-    fn calls_contract() {
-        assert_contract("calls", Partial, "CallsPlugin");
+    fn manifest_calls_status() {
+        assert_manifest_status("calls", Partial, "CallsPlugin");
     }
 
     #[test]
-    fn post_search_contract() {
+    fn manifest_post_search_status() {
         let capability = feature("post_search").unwrap();
         assert_eq!(capability.status, Partial);
         assert_eq!(capability.client_visible, Some(true));

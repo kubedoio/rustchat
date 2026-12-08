@@ -306,7 +306,11 @@ fn legacy_config(
         "FeatureFlagEnableSharedChannelsMemberSync",
         "false",
     );
-    insert(&mut map, "FeatureFlagEnableSharedChannelsPlugins", "true");
+    insert(
+        &mut map,
+        "FeatureFlagEnableSharedChannelsPlugins",
+        capabilities::client_flag("shared_channels"),
+    );
     insert(
         &mut map,
         "FeatureFlagEnableSyncAllUsersForRemoteCluster",
@@ -382,7 +386,11 @@ fn legacy_config(
         "PasswordRequireUppercase",
         bool_str(auth.password_require_uppercase),
     );
-    insert(&mut map, "PluginsEnabled", "true");
+    insert(
+        &mut map,
+        "PluginsEnabled",
+        capabilities::client_flag("plugins"),
+    );
     insert(&mut map, "PrivacyPolicyLink", &site.privacy_policy_link);
     insert(&mut map, "ReportAProblemLink", &site.report_a_problem_link);
     insert(&mut map, "ReportAProblemMail", "");
@@ -558,6 +566,11 @@ mod tests {
         }
         assert_eq!(config["SAML"], "false");
         assert_eq!(config["OpenId"], "true");
+        assert_eq!(config["PluginsEnabled"], client_flag("plugins"));
+        assert_eq!(
+            config["FeatureFlagEnableSharedChannelsPlugins"],
+            client_flag("shared_channels")
+        );
         let license = legacy_license();
         for &(field, feature) in LICENSE_FIELDS {
             assert_eq!(
