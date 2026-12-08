@@ -70,16 +70,32 @@ derived; fixed bugs have regression tests.
 - **Tests:** unit test on payload encoding; deep-link integration test in E6.
 - **Risk:** standard.
 
-### E1-T5 — Notification preferences and email delivery
+### E1-T5a — Push notification preferences
 - **Contract:** mobile-light-client J7.
-- **Scope:** `backend/src/services/posts/posting.rs`,
-  `backend/src/services/push_notifications.rs`,
-  `backend/src/services/unreads.rs` (read-only reuse), email enqueue path.
-- **Deliverable:** DM/mention/`all_activity` decisions honour `notify_props` for
-  push and email; email enqueued for eligible recipients.
-- **Tests:** preference matrix (DM, mention, all, none, muted channel); email
-  outbox row created; sender excluded.
+- **Scope:** `backend/src/services/posts/posting.rs`, the channel/user
+  repository methods it calls (no behaviour change elsewhere).
+- **Deliverable:** push recipient selection honours channel-member `push` level
+  (`default|all|mention|none`) with user-level `notify_props.push` as fallback:
+  DM → notify unless `none`; mention → notify for `all|mention`; ordinary
+  message → notify only for `all`; muted channel (`none`) never pushes; sender
+  always excluded. No N+1 queries.
+- **Tests:** preference matrix (DM, mention, all, none/muted); sender excluded.
 - **Risk:** elevated (notification semantics).
+
+### E1-T5b — Notification email delivery
+- **Contract:** mobile-light-client J7.
+- **Scope:** `backend/src/services/posts/posting.rs`, email enqueue path,
+  `backend/migrations/` (mention template), `backend/src/services/email_service.rs`
+  (read-only reuse).
+- **Deliverable:** eligible recipients get an email enqueued via the existing
+  workflow system (`offline_messages` for ordinary messages,
+  `mention_notifications` for mentions) respecting `notify_props.email`; a
+  mention template family/version exists; throttling and sender exclusion
+  apply; failures are logged, never fail the post write.
+- **Tests:** email outbox row created for eligible recipient; not created for
+  opted-out/self; workflow-disabled path no-ops.
+- **Risk:** elevated (migration + email semantics). Migration needs human review.
+- **Size:** migration ≤150 lines.
 
 ### E1-T6 — Member pin/unpin
 - **Contract:** mobile-light-client J4.
@@ -128,7 +144,8 @@ derived; fixed bugs have regression tests.
 - [ ] T2 no success-shaped stubs remain
 - [ ] T3 config/version derived
 - [ ] T4 push id fixed
-- [ ] T5 notification prefs honoured
+- [ ] T5a push preference matrix honoured
+- [ ] T5b notification email enqueued
 - [ ] T6 member pinning
 - [ ] T7 WS events mapped
 - [ ] T8 posted/thread fidelity
