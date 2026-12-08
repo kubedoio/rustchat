@@ -33,11 +33,22 @@ pub struct FeatureCapability {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteOverride {
+    pub status: FeatureStatus,
+    pub reason: String,
+    #[serde(default)]
+    pub replaces: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct CapabilityManifest {
     pub schema_version: u32,
     pub mm_compat_version: String,
     pub updated_at: String,
     pub features: BTreeMap<String, FeatureCapability>,
+    #[serde(default)]
+    pub route_overrides: BTreeMap<String, RouteOverride>,
 }
 
 #[derive(Debug, Error)]
@@ -145,6 +156,14 @@ fn validate_manifest(manifest: &CapabilityManifest) -> Result<(), ManifestError>
             )));
         }
     }
+    for (route, route_override) in &manifest.route_overrides {
+        if route_override.status == FeatureStatus::Supported {
+            return Err(invalid(format!("route override `{route}` is supported")));
+        }
+        if route_override.reason.trim().is_empty() {
+            return Err(invalid(format!("route override `{route}` has no reason")));
+        }
+    }
     Ok(())
 }
 
@@ -196,6 +215,22 @@ mod tests {
     #[test]
     fn validate_accepts_embedded_manifest() {
         validate().expect("embedded manifest must validate without populating the cache");
+    }
+
+    #[test]
+    fn route_overrides_parse() {
+        let manifest = parse_manifest(EMBEDDED_MANIFEST).expect("embedded manifest must parse");
+        assert!(!manifest.route_overrides.is_empty());
+        let entry = manifest
+            .route_overrides
+            .get("GET /users/me/sessions")
+            .expect("session override must exist");
+        assert_eq!(entry.status, Unsupported);
+        assert!(!entry.reason.trim().is_empty());
+        assert!(entry
+            .replaces
+            .as_deref()
+            .is_some_and(|v| v.contains("E1-T2")));
     }
 
     #[test]

@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Validate the capability manifest against the v4 route inventory.
+Contract: docs/plans/production-safe-2026-12/contracts/capability-manifest.md
+ADR: docs/adr/ADR-010-capability-advertisement-and-compatibility-honesty.md
+Standard library only; exits non-zero on schema, route, stub, version or
+/config/client drift.
+"""
+from __future__ import annotations
+import argparse, ast, datetime as dt, json, re, sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = ROOT / "backend" / "compat" / "capabilities.json"
+SRC = ROOT / "backend" / "src" / "api" / "v4"
+STATUSES = {"supported", "partial", "unsupported"}
+MUTATIONS = {"POST", "PUT", "DELETE", "PATCH"}
+SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+OVERRIDE_KEY = re.compile(r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) (/.+)$")
+METHOD = re.compile(r"(?<![A-Za-z0-9_])(get|post|put|delete|patch|head|options)\s*\(")
+LITERAL = re.compile(r'r(#*)"(?:.|\n)*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'', re.S)
+TOKEN = re.compile(LITERAL.pattern + r"|//[^\n]*|/\*.*?\*/", re.S)
+# contract §3: feature key -> client config field(s)
+CONFIG_MAPPING = {
+    "saml": ("SAML",), "ldap": ("LDAP", "LDAPGroups"), "mfa": ("MFA",),
+    "compliance": ("Compliance",), "elasticsearch": ("Elasticsearch",),
+    "data_retention": ("DataRetention",), "plugins": ("Plugins",),
+    "oauth_apps": ("OAuthApps",), "shared_channels": ("SharedChannels",),
+    "remote_cluster": ("RemoteCluster",), "oidc": ("OpenId",),
+    "google_oauth": ("GoogleOAuth",), "office365_oauth": ("Office365OAuth",),
+    "calls": ("CallsPlugin",),
+}
+EMPTY_RESULT = re.compile(
+    r"(?:Ok\s*\(\s*)?Json\s*\(\s*(?:vec!\s*\[\s*\]|"
+    r"(?:serde_json::)?json!\s*\(\s*\{\s*\}\s*\))\s*\)"
+)
+REAL_WORK = re.compile(
+    r"\.await|sqlx::|Repository|repo\.|state\.|\.fetch_|\.execute\("
+    r"|\.query\(|WsBroadcast|services::|service\."
+)
+STATUS_OK = re.compile(r"(?<![A-Za-z0-9_])status_ok\s*\(\s*\)")
+UNSUPPORTED = re.compile(r"(?<![A-Za-z0-9_])unsupported\s*\(")
+class ValidationError(Exception):
+    pass
+def clean(source: str) -> str:
+    """Blank out Rust comments, preserving string literals."""
+    return TOKEN.sub(
+        lambda m: " " * len(m.group(0))
+        if m.group(0).startswith(("//", "/*")) else m.group(0), source)
+def mask_literals(text: str) -> str:
+    return LITERAL.sub(lambda m: " " * len(m.group(0)), text)
+def match_pair(code_text: str, start: int, opening: str, closing: str) -> int:
+    depth = 0
+    for i in range(start, len(code_text)):
+        if code_text[i] == opening: depth += 1
+        elif code_text[i] == closing:
+            depth -= 1
+            if depth == 0: return i
+    return -1
+def split_args(clean_text: str, code_text: str) -> list[str]:
+    args: list[str] = []
+    depth = start = 0
+    for i, char in enumerate(code_text):
+        if char in "([{<": depth += 1
+        elif char in ")]}>": depth -= 1
+        elif char == "," and depth == 0:
+            args.append(clean_text[start:i])
+            start = i + 1
+    args.append(clean_text[start:])
+    return args
+def string_literal(value: str) -> str:
+    try:
+        parsed = ast.literal_eval(value.strip())
+    except (ValueError, SyntaxError) as exc:
+        raise ValidationError(f"expected a string literal, got {value!r}") from exc
+    if not isinstance(parsed, str):
+        raise ValidationError(f"expected a string literal, got {value!r}")
+    return parsed
+def scan_source(src: Path) -> tuple[dict[str, tuple[str, Path]], dict[str, list[tuple[Path, str]]]]:
+    files = sorted(src.rglob("*.rs"))
+    if not files: raise ValidationError(f"no .rs files under {src}")
+    routes: dict[str, tuple[str, Path]] = {}
+    functions: dict[str, list[tuple[Path, str]]] = {}
+    for path in files:
+        clean_text = clean(path.read_text(encoding="utf-8"))
+        code_text = mask_literals(clean_text)
+        if re.search(r"\.nest\s*\(", code_text):
+            raise ValidationError(f"{path}: .nest() is not supported by this validator")
+        for call in re.finditer(r"\.route\s*\(", code_text):
+            open_paren = code_text.find("(", call.start())
+            close_paren = match_pair(code_text, open_paren, "(", ")")
+            if close_paren < 0: raise ValidationError(f"{path}: unterminated .route() call")
+            args = split_args(clean_text[open_paren + 1:close_paren],
+                              code_text[open_paren + 1:close_paren])
+            if len(args) < 2:
+                raise ValidationError(f"{path}: .route() needs a path and method router")
+            route_path = string_literal(args[0])
+            method_code = mask_literals(args[1])
+            found = False
+            for method in METHOD.finditer(method_code):
+                meth_open = args[1].find("(", method.start())
+                meth_close = match_pair(method_code, meth_open, "(", ")")
+                if meth_close < 0: raise ValidationError(f"{path}: unterminated method router")
+                handler = args[1][meth_open + 1:meth_close].strip()
+                if not handler: raise ValidationError(f"{path}: empty handler")
+                key = f"{method.group(1).upper()} {route_path}"
+                if key in routes:
+                    raise ValidationError(f"{path}: duplicate route registration {key}")
+                routes[key] = (handler.split("::")[-1].strip(), path)
+                found = True
+            if not found:
+                raise ValidationError(f"{path}: no method router for {route_path!r}")
+        for match in re.finditer(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)", code_text):
+            brace = code_text.find("{", match.end())
+            if brace < 0 or ";" in code_text[match.end():brace]: continue
+            end = match_pair(code_text, brace, "{", "}")
+            if end < 0: raise ValidationError(f"{path}: unterminated fn {match.group(1)}")
+            functions.setdefault(match.group(1), []).append((path, code_text[brace:end + 1]))
+    return routes, functions
+def module_parts(path: Path, src: Path) -> list[str]:
+    parts = list(path.relative_to(src).with_suffix("").parts)
+    return parts[:-1] if parts and parts[-1] == "mod" else parts
+def resolve_handler(handler: str, route_file: Path, src: Path,
+                    functions: dict[str, list[tuple[Path, str]]]) -> tuple[Path, str]:
+    name = handler.split("::")[-1].strip()
+    candidates = functions.get(name, [])
+    if not candidates:
+        raise ValidationError(f"{route_file}: handler `{handler}` not found under {src}")
+    if len(candidates) == 1: return candidates[0]
+    own = [item for item in candidates if item[0] == route_file]
+    if own: return own[0]
+    prefix = [part for part in handler.split("::")[:-1]
+              if part not in {"crate", "api", "v4", "super", "self"}]
+    matches = [item for item in candidates
+               if prefix and module_parts(item[0], src)[-len(prefix):] == prefix]
+    local = [item for item in matches if item[0].parent == route_file.parent]
+    if len(local) == 1: return local[0]
+    if len(matches) == 1: return matches[0]
+    local = [item for item in candidates if item[0].parent == route_file.parent]
+    if len(local) == 1: return local[0]
+    raise ValidationError(
+        f"{route_file}: handler `{handler}` is ambiguous ({len(candidates)} definitions)")
+def classify(body: str, method: str) -> list[str]:
+    """Stub markers. Any real work disqualifies a handler from being a stub."""
+    if REAL_WORK.search(body): return []
+    markers: list[str] = []
+    if "stub_not_implemented(" in body: markers.append("stub_not_implemented")
+    if "stubs::unsupported(" in body or UNSUPPORTED.search(body): markers.append("unsupported")
+    if "StatusCode::NOT_IMPLEMENTED" in body: markers.append("not_implemented")
+    if EMPTY_RESULT.search(body): markers.append("empty_result")
+    if method in MUTATIONS and STATUS_OK.search(body): markers.append("status_ok_noop")
+    return markers
+def check_schema(manifest: object, errors: list[str]) -> None:
+    def bad(message: str) -> None:
+        errors.append(message)
+    if not isinstance(manifest, dict):
+        bad("manifest must be a JSON object"); return
+    if manifest.get("schema_version") != 1: bad("schema_version must be 1")
+    version = manifest.get("mm_compat_version")
+    if not isinstance(version, str) or not version.strip():
+        bad("mm_compat_version must be a non-empty string")
+    elif not SEMVER.match(version):
+        bad(f"mm_compat_version {version!r} must be plain X.Y.Z")
+    updated = manifest.get("updated_at")
+    if not isinstance(updated, str) or not ISO_DATE.match(updated):
+        bad("updated_at must be an ISO date (YYYY-MM-DD)")
+    else:
+        try:
+            dt.date.fromisoformat(updated)
+        except ValueError:
+            bad(f"updated_at {updated!r} is not a valid date")
+    features = manifest.get("features")
+    if not isinstance(features, dict) or not features:
+        bad("features must be a non-empty object"); return
+    text = lambda value: isinstance(value, str) and bool(value.strip())
+    required = {"supported": ("since", "contract_test"),
+                "partial": ("since", "reason"), "unsupported": ("reason",)}
+    for key, feature in features.items():
+        if not isinstance(feature, dict):
+            bad(f"feature `{key}` must be an object"); continue
+        status = feature.get("status")
+        if status not in STATUSES:
+            bad(f"feature `{key}` has invalid status {status!r}"); continue
+        if not isinstance(feature.get("note"), str):
+            bad(f"feature `{key}` must have a string note")
+        for field in required[status]:
+            if not text(feature.get(field)):
+                bad(f"feature `{key}` ({status}) requires {field}")
+        if status == "unsupported" and feature.get("contract_test") is not None:
+            bad(f"feature `{key}` (unsupported) forbids contract_test")
+        if "client_visible" in feature and not isinstance(feature["client_visible"], bool):
+            bad(f"feature `{key}` client_visible must be a boolean")
+    overrides = manifest.get("route_overrides", {})
+    if not isinstance(overrides, dict):
+        bad("route_overrides must be an object"); return
+    for key, override in overrides.items():
+        if not isinstance(key, str) or not OVERRIDE_KEY.match(key):
+            bad(f"route_overrides key {key!r} must be 'METHOD /path'")
+        elif not isinstance(override, dict):
+            bad(f"route_overrides[{key!r}] must be an object")
+        elif override.get("status") not in STATUSES or override["status"] == "supported":
+            bad(f"route_overrides[{key!r}] has invalid status")
+        elif not text(override.get("reason")):
+            bad(f"route_overrides[{key!r}] requires a reason")
+        elif "replaces" in override and not isinstance(override["replaces"], str):
+            bad(f"route_overrides[{key!r}] replaces must be a string")
+def check_config(manifest: dict, errors: list[str]) -> None:
+    features = manifest.get("features", {})
+    for key in CONFIG_MAPPING:
+        feature = features.get(key)
+        if not isinstance(feature, dict):
+            errors.append(f"/config/client feature `{key}` is missing from manifest")
+        elif feature.get("status") == "unsupported" and feature.get("client_visible"):
+            errors.append(f"/config/client feature `{key}` is unsupported but visible")
+        elif feature.get("status") == "supported" and feature.get("client_visible") is False:
+            errors.append(f"/config/client feature `{key}` is supported but hidden")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="validate (default)")
+    parser.add_argument("--manifest", type=Path, default=MANIFEST)
+    parser.add_argument("--src", type=Path, default=SRC)
+    args = parser.parse_args(argv)
+    try:
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"error: cannot read manifest {args.manifest}: {exc}", file=sys.stderr)
+        return 1
+    errors: list[str] = []
+    check_schema(manifest, errors)
+    try:
+        routes, functions = scan_source(args.src)
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr); return 1
+    overrides = manifest.get("route_overrides", {}) if isinstance(manifest, dict) else {}
+    if isinstance(overrides, dict):
+        for key in sorted(set(overrides) - set(routes)):
+            errors.append(f"unknown route_overrides key: {key}")
+    stubs: list[str] = []
+    if isinstance(manifest, dict) and isinstance(manifest.get("features"), dict):
+        for key, (handler, route_file) in routes.items():
+            try:
+                _, body = resolve_handler(handler, route_file, args.src, functions)
+            except ValidationError as exc:
+                errors.append(str(exc)); continue
+            method = key.split(" ", 1)[0]
+            if classify(body, method): stubs.append(key)
+        if isinstance(overrides, dict):
+            for key in sorted(set(stubs) - set(overrides)):
+                errors.append(f"missing route_overrides entry: {key}")
+        check_config(manifest, errors)
+    if errors:
+        for message in sorted(set(errors)):
+            print(f"error: {message}", file=sys.stderr)
+        return 1
+    print(f"capability manifest OK: {len(routes)} routes, "
+          f"{len(overrides)} overrides, {len(stubs)} stubs")
+    return 0
+if __name__ == "__main__":
+    raise SystemExit(main())
