@@ -460,14 +460,9 @@ async fn pin_post(
         .await?
         .ok_or_else(|| AppError::PostNotFound)?;
 
-    // Check admin membership
-    let member = repo
-        .require_channel_membership(post.channel_id, auth.user_id)
+    // Any channel member may pin; non-members are rejected here.
+    repo.require_channel_membership(post.channel_id, auth.user_id)
         .await?;
-
-    if member.role != "admin" && !auth.has_permission(&permissions::CHANNEL_MANAGE) {
-        return Err(AppError::Forbidden("Only admins can pin posts".to_string()));
-    }
 
     let pinned = repo.pin_post_returning(id).await?;
 
@@ -505,16 +500,9 @@ async fn unpin_post(
         .await?
         .ok_or_else(|| AppError::PostNotFound)?;
 
-    // Check admin membership
-    let member = repo
-        .require_channel_membership(post.channel_id, auth.user_id)
+    // Any channel member may unpin; non-members are rejected here.
+    repo.require_channel_membership(post.channel_id, auth.user_id)
         .await?;
-
-    if member.role != "admin" && !auth.has_permission(&permissions::CHANNEL_MANAGE) {
-        return Err(AppError::Forbidden(
-            "Only admins can unpin posts".to_string(),
-        ));
-    }
 
     let unpinned = repo.unpin_post_returning(id).await?;
 
