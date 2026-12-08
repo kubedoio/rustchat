@@ -557,6 +557,19 @@ pub async fn send_call_ringing_notification(
     .await
 }
 
+/// Encode the channel and post IDs for a push notification deep link.
+///
+/// The Mattermost mobile app stores posts and channels under its own
+/// base32 identifier encoding, so both IDs in the payload must use
+/// `encode_mm_id`. A raw UUID `post_id` does not resolve to a post and the
+/// notification tap lands on a missing message.
+fn push_payload_ids(channel_id: Uuid, post_id: Uuid) -> (String, String) {
+    (
+        crate::mattermost_compat::id::encode_mm_id(channel_id),
+        crate::mattermost_compat::id::encode_mm_id(post_id),
+    )
+}
+
 /// Send message notification to a user
 #[allow(clippy::too_many_arguments)]
 pub async fn send_message_notification(
@@ -575,19 +588,19 @@ pub async fn send_message_notification(
         (format!("{} in {}", sender_name, channel_name), message)
     };
 
-    // Real post ID so tapping the notification deep-links to the actual
-    // message. Never synthesize a random one — it navigates to a
-    // non-existent post.
-    let post_id = post_id.to_string();
+    // Encode both IDs with the same Mattermost alphabet the mobile app uses
+    // for its local database. The post_id is the real post (never synthesized)
+    // so tapping the notification deep-links to the actual message.
+    let (channel_id, post_id) = push_payload_ids(channel_id, post_id);
 
     // Get server URL for the mobile app to identify which server
     let server_url = get_site_url(state).await;
 
-    // IMPORTANT: channel_id must be Mattermost-encoded to match the mobile app's database
+    // Deep-link contract: channel_id and post_id are both Mattermost-encoded.
     let data = serde_json::json!({
         "type": "message",
         "version": "2",
-        "channel_id": crate::mattermost_compat::id::encode_mm_id(channel_id),
+        "channel_id": channel_id,
         "post_id": post_id,
         "channel_name": channel_name,
         "sender_name": sender_name,
@@ -935,5 +948,33 @@ mod tests {
         let fcm_message = build_fcm_message(&notification);
         assert_eq!(fcm_message.message.token, "test_token");
         assert!(fcm_message.message.android.is_some());
+    }
+
+    #[test]
+    fn test_push_payload_ids_use_mattermost_encoding() {
+        let uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        let encoded = crate::mattermost_compat::id::encode_mm_id(uuid);
+
+        // The encoder output is distinct from a raw UUID string.
+        assert_ne!(encoded, uuid.to_string());
+        assert_eq!(encoded.len(), 26);
+
+        // For the same UUID, channel_id and post_id encode identically and
+        // both match the Mattermost encoder.
+        let (channel_id, post_id) = push_payload_ids(uuid, uuid);
+        assert_eq!(channel_id, encoded);
+        assert_eq!(post_id, encoded);
+        assert_eq!(post_id, channel_id);
+
+        // Distinct UUIDs each map through the encoder independently, so a
+        // post deep link does not accidentally reuse the channel encoding.
+        let post_uuid = Uuid::from_u128(0xfedc_ba98_7654_3210_fedc_ba98_7654_3210);
+        let (_, post_id) = push_payload_ids(uuid, post_uuid);
+        assert_eq!(
+            post_id,
+            crate::mattermost_compat::id::encode_mm_id(post_uuid)
+        );
+        assert_ne!(post_id, post_uuid.to_string());
+        assert_ne!(post_id, channel_id);
     }
 }
