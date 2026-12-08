@@ -786,6 +786,52 @@ fn read_i32(bytes: &[u8], idx: &mut usize) -> Option<i32> {
     Some(i32::from_be_bytes(arr))
 }
 
+/// Deserializable subset of the internal channel entity used by channel events.
+/// `crate::models::Channel` is serialize-only, so decode the fields we need here.
+#[derive(serde::Deserialize)]
+struct InternalChannelPayload {
+    id: Uuid,
+    team_id: Uuid,
+    #[serde(rename = "type")]
+    channel_type: crate::models::ChannelType,
+    name: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    purpose: Option<String>,
+    #[serde(default)]
+    header: Option<String>,
+    #[serde(default)]
+    creator_id: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    #[serde(default)]
+    deleted_at: Option<DateTime<Utc>>,
+}
+
+fn channel_payload_to_mm(value: &serde_json::Value) -> Option<mm::Channel> {
+    if let Ok(payload) = serde_json::from_value::<InternalChannelPayload>(value.clone()) {
+        let channel = crate::models::Channel {
+            id: payload.id,
+            team_id: payload.team_id,
+            channel_type: payload.channel_type,
+            name: payload.name,
+            display_name: payload.display_name,
+            purpose: payload.purpose,
+            header: payload.header,
+            is_archived: payload.deleted_at.is_some(),
+            creator_id: payload.creator_id,
+            created_at: payload.created_at,
+            updated_at: payload.updated_at,
+            deleted_at: payload.deleted_at,
+        };
+        return Some(mm::Channel::from(channel));
+    }
+
+    // `channel_restored` already carries an `mm::Channel`.
+    serde_json::from_value::<mm::Channel>(value.clone()).ok()
+}
+
 /// Map internal envelope to Mattermost-compatible message
 pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
     let seq = None; // Will be assigned by actor
@@ -1019,6 +1065,131 @@ pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
                     "urgent_mention_count": extract_i64(env.data.get("urgent_mention_count")),
                     "last_viewed_at": extract_i64(env.data.get("last_viewed_at")),
                 }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "channel_created" => {
+            // Mattermost clients only receive the identifiers for this event and then
+            // fetch the channel plus the caller's membership.
+            let channel_id = extract_mm_id(env.data.get("id"));
+            if channel_id.is_empty() {
+                return None;
+            }
+            let team_id = extract_mm_id(env.data.get("team_id"));
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "channel_created".to_string(),
+                data: json!({
+                    "channel_id": channel_id,
+                    "team_id": team_id,
+                }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "channel_updated" => {
+            let mm_channel = channel_payload_to_mm(&env.data)?;
+            let channel_json = serde_json::to_string(&mm_channel).unwrap_or_default();
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "channel_updated".to_string(),
+                data: json!({ "channel": channel_json }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "channel_deleted" => {
+            // The internal event only carries the channel and team ids. `delete_at`
+            // (which Mattermost clients use for display) is not available here, so it
+            // is omitted instead of being invented.
+            let channel_id = extract_mm_id(env.data.get("channel_id"));
+            let channel_id = if channel_id.is_empty() {
+                env.channel_id.map(encode_mm_id).unwrap_or_default()
+            } else {
+                channel_id
+            };
+            let mut data = json!({
+                "channel_id": channel_id,
+                "team_id": extract_mm_id(env.data.get("team_id")),
+            });
+            if let Some(delete_at) = env.data.get("delete_at").and_then(|v| v.as_i64()) {
+                data["delete_at"] = json!(delete_at);
+            }
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "channel_deleted".to_string(),
+                data,
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "channel_restored" => {
+            let channel_id = extract_mm_id(env.data.get("id"));
+            let channel_id = if channel_id.is_empty() {
+                env.channel_id.map(encode_mm_id).unwrap_or_default()
+            } else {
+                channel_id
+            };
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "channel_restored".to_string(),
+                data: json!({ "channel_id": channel_id }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "ephemeral_message" => {
+            let mm_post = if let Ok(post) = serde_json::from_value::<mm::Post>(env.data.clone()) {
+                post
+            } else if let Ok(post_resp) =
+                serde_json::from_value::<crate::models::post::PostResponse>(env.data.clone())
+            {
+                post_resp.into()
+            } else {
+                return None;
+            };
+            let post_json = serde_json::to_string(&mm_post).unwrap_or_default();
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "ephemeral_message".to_string(),
+                data: json!({ "post": post_json }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "call_signal" => {
+            // RustChat models call signaling as `call_signal`; Mattermost's Calls
+            // plugin delivers the same payload as `custom_com.mattermost.calls_signal`.
+            // `CallSignalEvent` has no connection id, so `connID`/`conn_id` are
+            // omitted here; the calls-plugin forwarder emits them on its own envelope.
+            let signal = env.data.get("signal")?.clone();
+            let signal_json = serde_json::to_string(&signal).ok()?;
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "custom_com.mattermost.calls_signal".to_string(),
+                data: json!({
+                    "signal": signal,
+                    "data": signal_json,
+                    "channel_id": env.channel_id.map(encode_mm_id).unwrap_or_default(),
+                    "user_id": extract_mm_id(env.data.get("sender_id")),
+                }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "config_updated" => {
+            // RustChat emits a single config category, not Mattermost's full
+            // `config_changed` ClientConfig, so publishing `config_changed` would
+            // replace client config with a partial object. Keep the RustChat event
+            // name (consumed by the SPA) and pass the category payload through.
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "config_updated".to_string(),
+                data: env.data.clone(),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "unread_counts_updated" => {
+            // RustChat extension with no Mattermost equivalent. Keep the UUID ids so
+            // the SPA unread store (keyed by normalized UUIDs) matches its own state.
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "unread_counts_updated".to_string(),
+                data: env.data.clone(),
                 broadcast: map_broadcast(env.broadcast.as_ref()),
             })
         }
@@ -1484,5 +1655,320 @@ mod tests {
             encode_mm_id(team_id),
             "association team routing must be preserved"
         );
+    }
+
+    fn internal_channel_value(name: &str, channel_id: Uuid, team_id: Uuid) -> serde_json::Value {
+        serde_json::to_value(crate::models::Channel {
+            id: channel_id,
+            team_id,
+            channel_type: crate::models::ChannelType::Public,
+            name: name.to_string(),
+            display_name: Some(format!("{name} display")),
+            purpose: Some(String::new()),
+            header: Some(String::new()),
+            is_archived: false,
+            creator_id: Some(Uuid::new_v4()),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            deleted_at: None,
+        })
+        .expect("internal channel should serialize")
+    }
+
+    fn mm_channel_value(name: &str, channel_id: Uuid, team_id: Uuid) -> serde_json::Value {
+        serde_json::to_value(mm::Channel {
+            id: encode_mm_id(channel_id),
+            create_at: 1_739_500_000_000,
+            update_at: 1_739_500_000_000,
+            delete_at: 0,
+            team_id: encode_mm_id(team_id),
+            channel_type: "O".to_string(),
+            display_name: format!("{name} display"),
+            name: name.to_string(),
+            header: String::new(),
+            purpose: String::new(),
+            last_post_at: 0,
+            total_msg_count: 0,
+            extra_update_at: 0,
+            creator_id: encode_mm_id(Uuid::new_v4()),
+        })
+        .expect("mm channel should serialize")
+    }
+
+    fn mm_post_value(message: &str, channel_id: Uuid, user_id: Uuid) -> serde_json::Value {
+        serde_json::to_value(mm::Post {
+            id: encode_mm_id(Uuid::new_v4()),
+            create_at: 1_739_500_000_000,
+            update_at: 1_739_500_000_000,
+            delete_at: 0,
+            edit_at: 0,
+            user_id: encode_mm_id(user_id),
+            channel_id: encode_mm_id(channel_id),
+            root_id: String::new(),
+            original_id: String::new(),
+            message: message.to_string(),
+            post_type: "ephemeral".to_string(),
+            props: serde_json::json!({}),
+            hashtags: String::new(),
+            file_ids: Vec::new(),
+            pending_post_id: String::new(),
+            metadata: None,
+            is_bot: false,
+        })
+        .expect("mm post should serialize")
+    }
+
+    #[test]
+    fn map_envelope_to_mm_maps_previously_dropped_events() {
+        let channel_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let sender_id = Uuid::new_v4();
+
+        let cases: Vec<(&str, WsEnvelope, &str)> = vec![
+            (
+                "channel_created",
+                WsEnvelope {
+                    msg_type: "event".to_string(),
+                    event: "channel_created".to_string(),
+                    seq: None,
+                    channel_id: Some(channel_id),
+                    data: internal_channel_value("new-channel", channel_id, team_id),
+                    broadcast: Some(WsBroadcast {
+                        channel_id: None,
+                        team_id: Some(team_id),
+                        user_id: None,
+                        exclude_user_id: None,
+                    }),
+                },
+                "channel_created",
+            ),
+            (
+                "channel_updated",
+                WsEnvelope {
+                    msg_type: "event".to_string(),
+                    event: "channel_updated".to_string(),
+                    seq: None,
+                    channel_id: Some(channel_id),
+                    data: internal_channel_value("renamed-channel", channel_id, team_id),
+                    broadcast: Some(WsBroadcast {
+                        channel_id: Some(channel_id),
+                        team_id: Some(team_id),
+                        user_id: None,
+                        exclude_user_id: None,
+                    }),
+                },
+                "channel_updated",
+            ),
+            (
+                "channel_deleted",
+                WsEnvelope {
+                    msg_type: "event".to_string(),
+                    event: "channel_deleted".to_string(),
+                    seq: None,
+                    channel_id: Some(channel_id),
+                    data: serde_json::json!({
+                        "channel_id": channel_id.to_string(),
+                        "team_id": team_id.to_string(),
+                    }),
+                    broadcast: Some(WsBroadcast {
+                        channel_id: Some(channel_id),
+                        team_id: Some(team_id),
+                        user_id: None,
+                        exclude_user_id: None,
+                    }),
+                },
+                "channel_deleted",
+            ),
+            (
+                "channel_restored",
+                WsEnvelope {
+                    msg_type: "event".to_string(),
+                    event: "channel_restored".to_string(),
+                    seq: None,
+                    channel_id: Some(channel_id),
+                    data: mm_channel_value("restored-channel", channel_id, team_id),
+                    broadcast: Some(WsBroadcast {
+                        channel_id: Some(channel_id),
+                        team_id: Some(team_id),
+                        user_id: None,
+                        exclude_user_id: None,
+                    }),
+                },
+                "channel_restored",
+            ),
+            (
+                "ephemeral_message",
+                WsEnvelope {
+                    msg_type: "event".to_string(),
+                    event: "ephemeral_message".to_string(),
+                    seq: None,
+                    channel_id: Some(channel_id),
+                    data: mm_post_value("ephemeral reply", channel_id, sender_id),
+                    broadcast: Some(WsBroadcast {
+                        channel_id: Some(channel_id),
+                        team_id: None,
+                        user_id: Some(sender_id),
+                        exclude_user_id: None,
+                    }),
+                },
+                "ephemeral_message",
+            ),
+            (
+                "call_signal",
+                WsEnvelope {
+                    msg_type: "event".to_string(),
+                    event: "call_signal".to_string(),
+                    seq: None,
+                    channel_id: Some(channel_id),
+                    data: serde_json::json!({
+                        "sender_id": sender_id,
+                        "signal": { "type": "answer", "sdp": "v=0" },
+                    }),
+                    broadcast: Some(WsBroadcast {
+                        channel_id: None,
+                        team_id: None,
+                        user_id: Some(sender_id),
+                        exclude_user_id: None,
+                    }),
+                },
+                "custom_com.mattermost.calls_signal",
+            ),
+            (
+                "config_updated",
+                WsEnvelope {
+                    msg_type: "event".to_string(),
+                    event: "config_updated".to_string(),
+                    seq: None,
+                    channel_id: None,
+                    data: serde_json::json!({
+                        "category": "site",
+                        "config": { "SiteName": "RustChat" },
+                    }),
+                    broadcast: None,
+                },
+                "config_updated",
+            ),
+            (
+                "unread_counts_updated",
+                WsEnvelope {
+                    msg_type: "event".to_string(),
+                    event: "unread_counts_updated".to_string(),
+                    seq: None,
+                    channel_id: None,
+                    data: serde_json::json!({
+                        "channel_id": channel_id,
+                        "team_id": team_id,
+                        "unread_count": 7,
+                    }),
+                    broadcast: Some(WsBroadcast {
+                        channel_id: None,
+                        team_id: None,
+                        user_id: Some(sender_id),
+                        exclude_user_id: None,
+                    }),
+                },
+                "unread_counts_updated",
+            ),
+        ];
+
+        for (name, env, expected_event) in cases {
+            let mapped = map_envelope_to_mm(&env)
+                .unwrap_or_else(|| panic!("{name} should map to a Mattermost event"));
+            assert_eq!(mapped.event, expected_event, "{name} event name");
+
+            match name {
+                "channel_created" => {
+                    assert_eq!(
+                        mapped.data["channel_id"],
+                        serde_json::json!(encode_mm_id(channel_id)),
+                        "channel_created must carry the encoded channel id"
+                    );
+                    assert_eq!(
+                        mapped.data["team_id"],
+                        serde_json::json!(encode_mm_id(team_id)),
+                        "channel_created must carry the encoded team id"
+                    );
+                }
+                "channel_updated" => {
+                    let channel_json = mapped.data["channel"]
+                        .as_str()
+                        .expect("channel_updated must embed a JSON-encoded channel");
+                    let channel: mm::Channel =
+                        serde_json::from_str(channel_json).expect("embedded channel should parse");
+                    assert_eq!(channel.id, encode_mm_id(channel_id));
+                    assert_eq!(channel.name, "renamed-channel");
+                    assert_eq!(channel.channel_type, "O");
+                }
+                "channel_deleted" => {
+                    assert_eq!(
+                        mapped.data["channel_id"],
+                        serde_json::json!(encode_mm_id(channel_id))
+                    );
+                    assert_eq!(
+                        mapped.data["team_id"],
+                        serde_json::json!(encode_mm_id(team_id))
+                    );
+                    assert!(
+                        mapped.data.get("delete_at").is_none(),
+                        "delete_at is unavailable at the emission site and must be omitted"
+                    );
+                    assert_eq!(mapped.broadcast.channel_id, encode_mm_id(channel_id));
+                }
+                "channel_restored" => {
+                    assert_eq!(
+                        mapped.data["channel_id"],
+                        serde_json::json!(encode_mm_id(channel_id))
+                    );
+                }
+                "ephemeral_message" => {
+                    let post_json = mapped.data["post"]
+                        .as_str()
+                        .expect("ephemeral_message must embed a JSON-encoded post");
+                    let post: mm::Post =
+                        serde_json::from_str(post_json).expect("embedded post should parse");
+                    assert_eq!(post.message, "ephemeral reply");
+                    assert_eq!(post.post_type, "ephemeral");
+                    assert_eq!(post.channel_id, encode_mm_id(channel_id));
+                    assert_eq!(post.user_id, encode_mm_id(sender_id));
+                }
+                "call_signal" => {
+                    assert_eq!(mapped.data["signal"]["type"], "answer");
+                    assert_eq!(mapped.data["channel_id"], encode_mm_id(channel_id));
+                    assert_eq!(mapped.data["user_id"], encode_mm_id(sender_id));
+                    let signal_json = mapped.data["data"]
+                        .as_str()
+                        .expect("call_signal must embed the signal as JSON text");
+                    assert!(signal_json.contains("answer"));
+                }
+                "config_updated" => {
+                    assert_eq!(mapped.data["category"], "site");
+                    assert_eq!(mapped.data["config"]["SiteName"], "RustChat");
+                }
+                "unread_counts_updated" => {
+                    assert_eq!(
+                        mapped.data["channel_id"],
+                        serde_json::json!(channel_id),
+                        "extension events keep internal UUIDs for the SPA unread store"
+                    );
+                    assert_eq!(mapped.data["team_id"], serde_json::json!(team_id));
+                    assert_eq!(mapped.data["unread_count"], 7);
+                }
+                other => panic!("unhandled case {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn map_envelope_to_mm_returns_none_for_unknown_events() {
+        let env = WsEnvelope {
+            msg_type: "event".to_string(),
+            event: "definitely_not_a_mapped_event".to_string(),
+            seq: None,
+            channel_id: None,
+            data: serde_json::json!({}),
+            broadcast: None,
+        };
+
+        assert!(map_envelope_to_mm(&env).is_none());
     }
 }
