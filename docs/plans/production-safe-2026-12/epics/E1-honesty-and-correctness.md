@@ -1,0 +1,108 @@
+# Epic E1 — Honesty and Correctness (Phase 0)
+
+**Goal:** remove false-success behaviour, fix the highest-impact user-visible
+bugs, and make the capability surface machine-checkable.
+**Depends on:** none.
+**Exit gate:** P1 — every unsupported route returns 501; `/config/client` is
+derived; fixed bugs have regression tests.
+**Target:** 3 weeks.
+
+## Tasks
+
+### E1-T1 — Capability manifest and validator
+- **Contract:** [capability-manifest](../contracts/capability-manifest.md), ADR-010.
+- **Scope:** `backend/compat/capabilities.json`, `backend/compat/README.md`,
+  `backend/src/api/v4/config_client.rs`, `backend/src/mattermost_compat/mod.rs`,
+  a validator test/script, `.github/workflows/compat.yml`.
+- **Deliverable:** manifest with features and route overrides; embedded loader;
+  CI check for schema, stub coverage, route existence, version consistency.
+- **Tests:** manifest schema test; stub-scan test; `/config/client` mapping test.
+- **Risk:** elevated (v4 + compat). Approvals: compat co-approval.
+- **Size:** ~8 files / 300 lines + data file.
+
+### E1-T2 — Convert success-shaped no-ops to 501
+- **Contract:** capability-manifest §2, §5.
+- **Scope:** `backend/src/api/v4/users/sessions.rs`,
+  `backend/src/api/v4/users/tokens.rs`, `backend/src/api/v4/posts.rs`
+  (acknowledgement), other handlers detected by the T1 stub scan.
+- **Deliverable:** no handler returns 200/empty for unimplemented behaviour.
+- **Tests:** one test per converted route asserting 501 + exact body + header.
+- **Risk:** elevated. Depends on T1.
+- **Note:** E2 later replaces the session/token 501s with real implementations.
+
+### E1-T3 — Derive `/config/client` and `MM_VERSION`
+- **Contract:** capability-manifest §3, §4.
+- **Scope:** `backend/src/api/v4/config_client.rs`, `backend/src/mattermost_compat/mod.rs`.
+- **Deliverable:** no hardcoded capability booleans; version from manifest.
+- **Tests:** every feature flag asserted against the manifest.
+- **Risk:** elevated.
+
+### E1-T4 — Fix push `post_id` encoding
+- **Contract:** mobile-light-client J7.
+- **Scope:** `backend/src/services/push_notifications.rs`.
+- **Deliverable:** `post_id` uses the same Mattermost encoding as `channel_id`.
+- **Tests:** unit test on payload encoding; deep-link integration test in E6.
+- **Risk:** standard.
+
+### E1-T5 — Notification preferences and email delivery
+- **Contract:** mobile-light-client J7.
+- **Scope:** `backend/src/services/posts/posting.rs`,
+  `backend/src/services/push_notifications.rs`,
+  `backend/src/services/unreads.rs` (read-only reuse), email enqueue path.
+- **Deliverable:** DM/mention/`all_activity` decisions honour `notify_props` for
+  push and email; email enqueued for eligible recipients.
+- **Tests:** preference matrix (DM, mention, all, none, muted channel); email
+  outbox row created; sender excluded.
+- **Risk:** elevated (notification semantics).
+
+### E1-T6 — Member pin/unpin
+- **Contract:** mobile-light-client J4.
+- **Scope:** `backend/src/api/posts.rs` (v1 pin guards).
+- **Deliverable:** any channel member may pin/unpin; non-members still 403.
+- **Tests:** member allowed, non-member forbidden, admin allowed.
+- **Risk:** standard (v1 path, not v4).
+
+### E1-T7 — Complete WebSocket event mapping
+- **Contract:** realtime-delivery §4; mobile-light-client J2/J8.
+- **Scope:** `backend/src/api/v4/websocket/connection.rs`,
+  `backend/src/realtime/events.rs` (read-only if possible).
+- **Deliverable:** map `channel_created`, `channel_updated`, `channel_deleted`,
+  `channel_restored`, `ephemeral_message`, `call_signal`, `config_updated`,
+  `unread_counts_updated`.
+- **Tests:** table-driven mapping tests asserting event name and payload keys.
+- **Risk:** elevated (v4 + realtime). Approvals: compat co-approval.
+
+### E1-T8 — `posted` identity and thread fidelity
+- **Contract:** mobile-light-client J3/J5.
+- **Scope:** `backend/src/api/v4/websocket/connection.rs`,
+  `backend/src/api/v4/threads.rs`, `backend/src/mattermost_compat/models.rs` /
+  `mappers.rs`.
+- **Deliverable:** `posted` carries real channel display name/name/type/team and
+  sender name; threads return participants; `edit_history` present.
+- **Tests:** posted event for public/private/DM; thread participants non-empty;
+  edit history shape.
+- **Risk:** elevated (v4/compat).
+
+### E1-T9 — Documentation truth pass
+- **Contract:** capability-manifest §7.
+- **Scope:** `README.md`, `docs/admin/email.md`, `docs/admin/push-notifications.md`,
+  `docs/admin/installation.md`, `docs/operations/runbook.md`,
+  `docs/development/testing.md`, `docs/reference/compatibility-matrix.md`,
+  `docs/compatibility-scope.md`.
+- **Deliverable:** remove stale paths/versions/counts; align claims with the
+  manifest and actual behaviour (video, MFA, compliance, audit).
+- **Tests:** docs CI (`npm run docs:check-links`, `check-hygiene`).
+- **Risk:** standard.
+
+## Exit checklist
+
+- [ ] T1 manifest + CI validator merged
+- [ ] T2 no success-shaped stubs remain
+- [ ] T3 config/version derived
+- [ ] T4 push id fixed
+- [ ] T5 notification prefs honoured
+- [ ] T6 member pinning
+- [ ] T7 WS events mapped
+- [ ] T8 posted/thread fidelity
+- [ ] T9 docs truthful
+- [ ] P1 gate demonstrated in CI

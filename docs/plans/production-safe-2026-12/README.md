@@ -1,0 +1,146 @@
+# Production-Safe Program (2026-12)
+
+**Status:** Active
+**Started:** 2026-12-08
+**Owner:** maintainer (`@senolcolak`)
+**Baseline:** `main` @ `1d785ddf`, v0.5.1
+**Source assessment:** `docs/plans/2026-12-08-mattermost-parity-production-readiness.md`
+**Decision records:** [ADR-008](../../adr/ADR-008-revocable-identity-and-session-model.md),
+[ADR-009](../../adr/ADR-009-durable-realtime-delivery-and-replay.md),
+[ADR-010](../../adr/ADR-010-capability-advertisement-and-compatibility-honesty.md)
+
+---
+
+## 1. Goal
+
+Make RustChat safe to run as a real team's communication system, and make a
+light mobile client work end-to-end against it.
+
+This is the **Production-safe** track, not Mattermost-parity GA. Success means a
+team can trust the product with real messages, real accounts and real
+offboarding — not that every Mattermost feature exists.
+
+### In scope
+
+- No false-success API behaviour; unsupported features are advertised as such.
+- Revocable sessions: logout, deactivation and password change terminate access,
+  including live WebSockets.
+- Durable realtime: no *silent* event loss across reconnects, restarts or node
+  failures; explicit `resync_required` when replay is impossible.
+- Correct notifications: push and email honour preferences, deep links resolve.
+- Mobile light-client functions over the v4 surface, proven by contract tests.
+- Verification and operability essentials: real E2E, required integration,
+  enforced compatibility contract, signed/scanned images, traces/alerts,
+  upgrade and restore evidence.
+
+### Explicit non-goals (deferred)
+
+SAML, LDAP, real MFA, compliance export, legal hold, plugin framework, OAuth2
+apps, web video capture, call recording, i18n, full Mattermost parity,
+multi-region, Kubernetes-as-a-hard-requirement (Helm is conditional in E5).
+
+These features must be **advertised as unsupported** (ADR-010), never faked.
+
+### Scope decisions taken
+
+| Decision | Value |
+|---|---|
+| Parity target | Mobile light client + existing web SPA |
+| Enterprise auth | Not built in this program; remove claims |
+| MFA | Not built; advertised unsupported |
+| Video calls | Keep audio-only; correct the README claim |
+| Deployment | Compose is the supported path; Helm conditional |
+| i18n | Later |
+| Data retention | Global job only; per-team/channel deferred |
+
+---
+
+## 2. Definition of done
+
+The program is complete when all of these are demonstrable, not asserted:
+
+| Gate | Requirement | Epic |
+|---|---|---|
+| P1 | Every unsupported route returns 501 with the standard shape; capability manifest drives `/config/client` | E1 |
+| P2 | Logout, deactivation and password change invalidate HTTP and WS access within the SLA | E2 |
+| P3 | Reconnect/restart/node-failure tests show no silent loss and correct resync signalling | E3 |
+| P4 | Mobile light-client journeys pass against a real backend in CI | E6 |
+| P5 | Integration, compatibility contract and real E2E are merge-required | E4 |
+| P6 | Images are signed and scanned; traces, alerts and dashboards exist; upgrade and restore are rehearsed | E5 |
+
+---
+
+## 3. Epics
+
+| Epic | Title | Depends on | Exit gate |
+|---|---|---|---|
+| [E1](epics/E1-honesty-and-correctness.md) | Honesty and correctness (Phase 0) | — | P1 |
+| [E2](epics/E2-identity-and-sessions.md) | Revocable identity and sessions | E1 | P2 |
+| [E3](epics/E3-durable-realtime.md) | Durable realtime delivery | E1, E2 (WS revocation) | P3 |
+| [E4](epics/E4-verification-gates.md) | Verification gates | E1 | P5 |
+| [E5](epics/E5-operability-and-supply-chain.md) | Operability and supply chain | E1 | P6 |
+| [E6](epics/E6-mobile-light-client.md) | Mobile light client | E2, E3, E4 | P4 |
+
+E1, E4 and E5 can run in parallel. E2 follows E1's capability work. E3 follows
+E2's WebSocket revocation. E6 is last because it validates the rest.
+
+---
+
+## 4. Contracts
+
+Every implementation task is governed by these contracts:
+
+| Contract | Binds |
+|---|---|
+| [Agent execution](contracts/agent-execution.md) | How LLM subagents work: scope, branches, tests, evidence, review |
+| [Identity and sessions](contracts/identity-session.md) | Token claims, endpoints, revocation SLA, WS close semantics |
+| [Realtime delivery](contracts/realtime-delivery.md) | Delivery guarantees, replay, `resync_required`, metrics, test matrix |
+| [Capability manifest](contracts/capability-manifest.md) | Manifest schema, `/config/client`, 501 shape, CI checks |
+| [Mobile light client](contracts/mobile-light-client.md) | Supported mobile journeys, endpoints, acceptance criteria |
+
+If a task and a contract disagree, stop and ask. Do not silently reinterpret.
+
+---
+
+## 5. Execution model (LLM subagents)
+
+All implementation is performed by LLM subagents under the
+[agent execution contract](contracts/agent-execution.md). The orchestrator
+(main session) owns sequencing, review and merges; subagents own one task each.
+
+Rules, in short:
+
+1. One task = one branch = one PR. No task spans two epics.
+2. Never merge, never push to `main`, never force-push.
+3. Tests are required and must actually run; record the commands and results.
+4. Gated paths (`backend/src/auth/**`, `backend/src/api/v4/**`,
+   `backend/src/mattermost_compat/**`, `backend/src/realtime/**`,
+   `backend/migrations/**`, `docs/adr/**`, `.governance/**`) need the approvals
+   listed in `.governance/agent-contracts.yml`. The orchestrator obtains them;
+   a subagent must not self-approve.
+5. Stop and report on ambiguity, failing tests, or scope creep.
+
+Branch naming: `prod-safe/<epic>/<task-id>-<slug>`.
+Commit format: Conventional Commits with DCO sign-off (`git commit -s`).
+
+---
+
+## 6. Progress tracking
+
+GitHub milestone **Production-safe** carries one issue per epic. Task state lives
+in the epic file checklists; the orchestrator updates both as work merges.
+
+A task is done only when:
+
+- its acceptance test exists and passes in CI;
+- the contract it implements is satisfied;
+- documentation affected by it is updated;
+- no unrelated file changed.
+
+---
+
+## 7. Change log
+
+| Date | Change |
+|---|---|
+| 2026-12-08 | Program created; ADR-008/009/010 accepted; E1–E6 specified |

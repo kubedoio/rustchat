@@ -7,6 +7,12 @@ maintainer-approved, in-flight plans; completed designs are archived under
 
 ## Active program
 
+- **[Production-Safe (2026-12)](production-safe-2026-12/README.md)** — active
+  program implementing the Production-safe track of the
+  [maturity assessment](2026-12-08-mattermost-parity-production-readiness.md):
+  honesty/correctness, revocable sessions (ADR-008), durable realtime (ADR-009),
+  capability manifest (ADR-010), verification gates, operability, and a mobile
+  light client. Epics E1–E6 under `production-safe-2026-12/epics/`.
 - **[Repository Integrity Hardening](repository-integrity-hardening/README.md)**
   — execution prompts for
   [ADR-006](../adr/ADR-006-repository-integrity-and-maintainability.md) and the
@@ -22,6 +28,9 @@ maintainer-approved, in-flight plans; completed designs are archived under
   WebSocket disconnection UX design and implementation (Completed).
 - `2026-05-30-execution-plan-analysis.md` — historical execution-plan analysis.
 - `2026-05-30-rustchat-next-steps-handoff.md` — historical handoff document.
+- `2026-12-08-mattermost-parity-production-readiness.md` — proposed maturity
+  assessment and phased plan to Mattermost-parity production readiness
+  (awaiting maintainer scope decisions in §9).
 
 ## Conventions
 
