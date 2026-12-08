@@ -312,27 +312,33 @@ async fn send_push_notifications(
         let sender_name = username_for_push;
         let message_preview = truncate_preview(&response.message, 100);
 
-        // Candidate recipients: the other DM/group participants, the mentioned
-        // members, or every channel member for an ordinary message.
+        // Candidate recipients: the other DM/group participants, or every
+        // channel member for a regular channel message (mention or ordinary).
+        // Mention-level members are gated by `mentioned_ids`; `all` members get
+        // every message, including ones that mention somebody else.
         let (candidates, mentioned_ids): (Vec<Uuid>, Vec<Uuid>) = if is_dm {
             let participants = ChannelRepository::new(&state.db)
                 .get_other_dm_participant(channel_id, user_id)
                 .await
                 .unwrap_or_default();
             (participants, Vec::new())
-        } else if !mentions.is_empty() {
-            let usernames = mentions.iter().map(|m| m.as_str()).collect::<Vec<_>>();
-            let mentioned = ChannelRepository::new(&state.db)
-                .get_member_ids_by_usernames(channel_id, &usernames)
-                .await
-                .unwrap_or_default();
-            (mentioned.clone(), mentioned)
         } else {
             let members = ChannelRepository::new(&state.db)
                 .get_all_member_ids(channel_id)
                 .await
                 .unwrap_or_default();
-            (members, Vec::new())
+
+            let mentioned = if mentions.is_empty() {
+                Vec::new()
+            } else {
+                let usernames = mentions.iter().map(|m| m.as_str()).collect::<Vec<_>>();
+                ChannelRepository::new(&state.db)
+                    .get_member_ids_by_usernames(channel_id, &usernames)
+                    .await
+                    .unwrap_or_default()
+            };
+
+            (members, mentioned)
         };
 
         // One bulk query resolves channel- and user-level push preferences.
@@ -1026,6 +1032,51 @@ mod tests {
         assert_eq!(
             select_push_recipients(&candidates, &preferences, true, &[], sender),
             vec![all_member, mention_member, default_all_member]
+        );
+    }
+
+    #[test]
+    fn select_push_recipients_mention_and_all_matrix_for_regular_channels() {
+        let sender = Uuid::new_v4();
+        let mentioned_mention = Uuid::new_v4(); // mentioned, effective `mention`
+        let mentioned_none = Uuid::new_v4(); // mentioned but muted
+        let nonmentioned_all = Uuid::new_v4(); // not mentioned, effective `all`
+        let nonmentioned_mention = Uuid::new_v4(); // not mentioned, `mention`
+
+        let candidates = vec![
+            sender,
+            mentioned_mention,
+            mentioned_none,
+            nonmentioned_all,
+            nonmentioned_mention,
+        ];
+        let preferences = vec![
+            prefs(sender, "all", "all"),
+            prefs(mentioned_mention, "mention", "all"),
+            prefs(mentioned_none, "none", "all"),
+            prefs(nonmentioned_all, "all", "mention"),
+            prefs(nonmentioned_mention, "mention", "all"),
+        ];
+
+        // Mention message: mentioned `mention` members and non-mentioned `all`
+        // members both push; muted mentioned members and non-mentioned
+        // `mention` members do not.
+        assert_eq!(
+            select_push_recipients(
+                &candidates,
+                &preferences,
+                false,
+                &[mentioned_mention, mentioned_none],
+                sender
+            ),
+            vec![mentioned_mention, nonmentioned_all]
+        );
+
+        // Ordinary message: only `all` members push, even if somebody else was
+        // mentioned in the message.
+        assert_eq!(
+            select_push_recipients(&candidates, &preferences, false, &[], sender),
+            vec![nonmentioned_all]
         );
     }
 
