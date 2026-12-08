@@ -8,8 +8,8 @@ use crate::api::AppState;
 use crate::error::ApiResult;
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post, put},
     Json, Router,
 };
@@ -215,6 +215,33 @@ fn stub_not_implemented(id: &str, message: &str, detailed: &str) -> (StatusCode,
             "status_code": 501
         })),
     )
+}
+
+/// Standard `501 Not Implemented` response for an unsupported route.
+///
+/// Implements the capability-manifest contract (§5): every unsupported route
+/// emits this exact body shape plus `x-mm-compat: unsupported`. Converted
+/// success-shaped no-ops must use this helper rather than returning an empty
+/// collection or `{"status":"OK"}`.
+pub(crate) fn unsupported(detailed_error: &str) -> Response {
+    let mut response = (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "id": "api.context.501",
+            "message": "This endpoint is not implemented on this server",
+            "detailed_error": detailed_error,
+            "request_id": "",
+            "status_code": 501
+        })),
+    )
+        .into_response();
+
+    response.headers_mut().insert(
+        axum::http::header::HeaderName::from_static("x-mm-compat"),
+        HeaderValue::from_static("unsupported"),
+    );
+
+    response
 }
 
 // ==========================================

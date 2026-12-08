@@ -1,45 +1,42 @@
-use axum::{body::Bytes, http::HeaderMap, Json};
+use axum::{body::Bytes, http::HeaderMap, response::Response};
 
 use super::MmAuthUser;
+use crate::api::v4::stubs::unsupported;
 use crate::error::ApiResult;
 
+// Personal access tokens are not implemented yet. Every route in this module
+// is a success-shaped no-op today, so all of them report the standard
+// capability-manifest 501 instead of an empty 200.
+
 pub async fn get_user_tokens(
-    auth: MmAuthUser,
-    axum::extract::Path(user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    Ok(Json(vec![]))
+    _auth: MmAuthUser,
+    axum::extract::Path(_user_id): axum::extract::Path<String>,
+) -> ApiResult<Response> {
+    Ok(unsupported("personal_access_tokens"))
 }
 
-pub async fn get_tokens() -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+pub async fn get_tokens() -> ApiResult<Response> {
+    Ok(unsupported("personal_access_tokens"))
 }
 
-pub async fn revoke_token(headers: HeaderMap, body: Bytes) -> ApiResult<Json<serde_json::Value>> {
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid revoke body")?;
-    Ok(super::status_ok())
+pub async fn revoke_token(_headers: HeaderMap, _body: Bytes) -> ApiResult<Response> {
+    Ok(unsupported("personal_access_tokens"))
 }
 
 pub async fn get_token(
     axum::extract::Path(_token_id): axum::extract::Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("personal_access_tokens"))
 }
 
-pub async fn disable_token(headers: HeaderMap, body: Bytes) -> ApiResult<Json<serde_json::Value>> {
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid disable body")?;
-    Ok(super::status_ok())
+pub async fn disable_token(_headers: HeaderMap, _body: Bytes) -> ApiResult<Response> {
+    Ok(unsupported("personal_access_tokens"))
 }
 
-pub async fn enable_token(headers: HeaderMap, body: Bytes) -> ApiResult<Json<serde_json::Value>> {
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid enable body")?;
-    Ok(super::status_ok())
+pub async fn enable_token(_headers: HeaderMap, _body: Bytes) -> ApiResult<Response> {
+    Ok(unsupported("personal_access_tokens"))
 }
 
-pub async fn search_tokens(
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid search body")?;
-    Ok(Json(vec![]))
+pub async fn search_tokens(_headers: HeaderMap, _body: Bytes) -> ApiResult<Response> {
+    Ok(unsupported("personal_access_tokens"))
 }

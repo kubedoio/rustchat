@@ -147,7 +147,9 @@ pub fn router_with_body_limits(
         // WebSocket - no body limit (upgrade request)
         .merge(websocket_router)
         .fallback(not_implemented)
-        .layer(SetResponseHeaderLayer::overriding(
+        // Preserve an explicit `x-mm-compat: unsupported` set by the standard
+        // 501 helper; every other v4 response advertises `1`.
+        .layer(SetResponseHeaderLayer::if_not_present(
             HeaderName::from_static("x-mm-compat"),
             HeaderValue::from_static("1"),
         ))
