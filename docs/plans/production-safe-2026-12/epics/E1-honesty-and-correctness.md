@@ -9,16 +9,29 @@ derived; fixed bugs have regression tests.
 
 ## Tasks
 
-### E1-T1 — Capability manifest and validator
+### E1-T1a — Capability manifest core
 - **Contract:** [capability-manifest](../contracts/capability-manifest.md), ADR-010.
-- **Scope:** `backend/compat/capabilities.json`, `backend/compat/README.md`,
-  `backend/src/api/v4/config_client.rs`, `backend/src/mattermost_compat/mod.rs`,
-  a validator test/script, `.github/workflows/compat.yml`.
-- **Deliverable:** manifest with features and route overrides; embedded loader;
-  CI check for schema, stub coverage, route existence, version consistency.
-- **Tests:** manifest schema test; stub-scan test; `/config/client` mapping test.
+- **Scope:** `backend/compat/capabilities.json` (features only),
+  `backend/src/mattermost_compat/capabilities.rs` (new or existing module),
+  `backend/src/api/v4/config_client.rs`, `backend/src/mattermost_compat/mod.rs`.
+- **Deliverable:** embedded manifest with feature statuses; `/config/client`
+  derives every feature boolean; `MM_VERSION` reads `mm_compat_version`.
+- **Tests:** manifest parses; each feature maps to the expected config field;
+  unsupported features are `"false"`; version consistency test.
 - **Risk:** elevated (v4 + compat). Approvals: compat co-approval.
-- **Size:** ~8 files / 300 lines + data file.
+- **Size:** ~5 files / 250 lines + data.
+
+### E1-T1b — Route inventory and CI validator
+- **Contract:** capability-manifest §2, §6.
+- **Scope:** `backend/compat/capabilities.json` (route overrides),
+  `tools/mm-compat/**` or a Rust test, `.github/workflows/compat.yml`,
+  `backend/compat/README.md`.
+- **Deliverable:** stub scan; every non-implemented route listed in
+  `route_overrides`; CI fails on drift, missing overrides, unknown routes,
+  version mismatch and docs mismatch.
+- **Tests:** deliberate-drift fixtures for each failure mode.
+- **Risk:** elevated (compat tooling). Depends on T1a.
+- **Size:** split further if >300 lines.
 
 ### E1-T2 — Convert success-shaped no-ops to 501
 - **Contract:** capability-manifest §2, §5.
@@ -96,7 +109,8 @@ derived; fixed bugs have regression tests.
 
 ## Exit checklist
 
-- [ ] T1 manifest + CI validator merged
+- [ ] T1a manifest core + derived `/config/client` and version
+- [ ] T1b stub route inventory + CI validator
 - [ ] T2 no success-shaped stubs remain
 - [ ] T3 config/version derived
 - [ ] T4 push id fixed
