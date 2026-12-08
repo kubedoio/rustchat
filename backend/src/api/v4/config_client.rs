@@ -1,7 +1,7 @@
 use crate::api::AppState;
 use crate::error::ApiResult;
 use crate::mattermost_compat::models as mm;
-use crate::mattermost_compat::{id::encode_mm_id, MM_VERSION};
+use crate::mattermost_compat::{capabilities, id::encode_mm_id, mm_version};
 use crate::models::email::MailProviderSettings;
 use crate::models::server_config::{AuthConfig, SiteConfig};
 use axum::{
@@ -85,38 +85,7 @@ pub async fn get_client_license(
     Query(query): Query<LicenseQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let body = if matches!(query.format.as_deref(), Some("old")) {
-        serde_json::json!({
-            "IsLicensed": "true",
-            "LDAP": "true",
-            "LDAPGroups": "true",
-            "MFA": "true",
-            "SAML": "true",
-            "Cluster": "true",
-            "Metrics": "true",
-            "GoogleOAuth": "true",
-            "Office365OAuth": "true",
-            "OpenId": "true",
-            "Compliance": "true",
-            "MHPNS": "true",
-            "Announcement": "true",
-            "Elasticsearch": "true",
-            "DataRetention": "true",
-            "IDLoadedPushNotifications": "true",
-            "EmailNotificationContents": "true",
-            "MessageExport": "true",
-            "CustomPermissionsSchemes": "true",
-            "GuestAccounts": "true",
-            "GuestAccountsPermissions": "true",
-            "CustomTermsOfService": "true",
-            "LockTeammateNameDisplay": "true",
-            "Cloud": "false",
-            "SharedChannels": "true",
-            "RemoteClusterService": "true",
-            "OutgoingOAuthConnections": "true",
-            "SelfHostedProducts": "true",
-            "SkuShortName": "enterprise",
-            "Users": "0"
-        })
+        legacy_license()
     } else {
         serde_json::to_value(mm::License {
             is_licensed: true,
@@ -128,6 +97,41 @@ pub async fn get_client_license(
     };
 
     Ok(Json(body))
+}
+
+/// Capability fields in the `format=old` license payload.
+const LICENSE_FIELDS: &[(&str, &str)] = &[
+    ("LDAP", "ldap"),
+    ("LDAPGroups", "ldap"),
+    ("MFA", "mfa"),
+    ("SAML", "saml"),
+    ("GoogleOAuth", "google_oauth"),
+    ("Office365OAuth", "office365_oauth"),
+    ("OpenId", "oidc"),
+    ("Compliance", "compliance"),
+    ("Elasticsearch", "elasticsearch"),
+    ("DataRetention", "data_retention"),
+    ("SharedChannels", "shared_channels"),
+    ("RemoteClusterService", "remote_cluster"),
+];
+
+/// `format=old` license payload. Capability booleans come from the manifest;
+/// non-capability commercial-license flags keep their previous values.
+fn legacy_license() -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "IsLicensed": "true", "Cluster": "true", "Metrics": "true", "MHPNS": "true",
+        "Announcement": "true", "IDLoadedPushNotifications": "true",
+        "EmailNotificationContents": "true", "MessageExport": "true",
+        "CustomPermissionsSchemes": "true", "GuestAccounts": "true",
+        "GuestAccountsPermissions": "true", "CustomTermsOfService": "true",
+        "LockTeammateNameDisplay": "true", "Cloud": "false",
+        "OutgoingOAuthConnections": "true", "SelfHostedProducts": "true",
+        "SkuShortName": "enterprise", "Users": "0",
+    });
+    for &(field, feature) in LICENSE_FIELDS {
+        body[field] = capabilities::client_flag(feature).into();
+    }
+    body
 }
 
 fn legacy_config(
@@ -150,6 +154,11 @@ fn legacy_config(
         map.insert(key.to_string(), Value::String(value.to_string()));
     };
 
+    // Every capability boolean is derived from the manifest (ADR-010).
+    for &(feature, field) in capabilities::CLIENT_CONFIG_FIELDS {
+        insert(&mut map, field, capabilities::client_flag(feature));
+    }
+
     insert(&mut map, "AboutLink", &site.about_link);
     insert(
         &mut map,
@@ -170,7 +179,7 @@ fn legacy_config(
     insert(&mut map, "BuildEnterpriseReady", "false");
     insert(&mut map, "BuildHash", "");
     insert(&mut map, "BuildHashEnterprise", "none");
-    insert(&mut map, "BuildNumber", MM_VERSION);
+    insert(&mut map, "BuildNumber", mm_version());
     insert(&mut map, "CWSURL", "");
     insert(&mut map, "CustomBrandText", &site.custom_brand_text);
     insert(
@@ -181,7 +190,7 @@ fn legacy_config(
     insert(&mut map, "DefaultClientLocale", &site.default_locale);
     insert(&mut map, "SiteName", &site.site_name);
     insert(&mut map, "SiteURL", &site.site_url);
-    insert(&mut map, "Version", MM_VERSION);
+    insert(&mut map, "Version", mm_version());
     insert(&mut map, "DiagnosticId", diagnostic_id);
     insert(
         &mut map,
@@ -522,5 +531,40 @@ fn bool_str(value: bool) -> &'static str {
         "true"
     } else {
         "false"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{legacy_config, legacy_license, LICENSE_FIELDS};
+    use crate::mattermost_compat::capabilities::{client_flag, CLIENT_CONFIG_FIELDS};
+    use crate::models::server_config::{AuthConfig, SiteConfig};
+
+    #[test]
+    fn client_config_flags_match_manifest() {
+        let config = legacy_config(
+            &SiteConfig::default(),
+            &AuthConfig::default(),
+            None,
+            "",
+            false,
+        );
+        for &(feature, field) in CLIENT_CONFIG_FIELDS {
+            assert_eq!(
+                config[field],
+                client_flag(feature),
+                "`{field}` / `{feature}`"
+            );
+        }
+        assert_eq!(config["SAML"], "false");
+        assert_eq!(config["OpenId"], "true");
+        let license = legacy_license();
+        for &(field, feature) in LICENSE_FIELDS {
+            assert_eq!(
+                license[field],
+                client_flag(feature),
+                "`{field}` / `{feature}`"
+            );
+        }
     }
 }
