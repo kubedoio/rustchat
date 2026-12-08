@@ -49,7 +49,7 @@ It is not presented as a fully mature enterprise communication suite yet. It is 
 <p align="center">
   <img src="images/rustchat-product-proof-collaboration.png" alt="Team collaboration in a release-readiness channel with file sharing and emoji reactions" width="46%">
   &nbsp;&nbsp;
-  <img src="images/rustchat-mobile-continuity.jpeg" alt="Mobile view of the same conversation showing responsive design and full feature parity" width="22%">
+  <img src="images/rustchat-mobile-continuity.jpeg" alt="Mobile view of the same conversation using a narrow responsive layout" width="22%">
   <br><br>
   <em>Desktop collaboration with file sharing · Seamless mobile continuity</em>
 </p>
@@ -77,8 +77,8 @@ RustChat gives your team everything needed for productive communication:
 - **Rich formatting** — Markdown support with code blocks, mentions, and reactions
 - **File sharing** — Drag-and-drop uploads with image previews
 
-### Voice & Video Calls
-- **One-click calls** — Start voice or video calls directly in any channel
+### Voice Calls
+- **One-click calls** — Start voice calls directly in any channel
 - **Screen sharing** — Share your screen during calls
 - **Mobile ringing** — VoIP push notifications for incoming calls on mobile
 
@@ -95,7 +95,7 @@ RustChat gives your team everything needed for productive communication:
 - **Pin messages** — Keep important information visible
 
 ### Administration
-- **Single Sign-On** — OAuth/OIDC integration (GitHub, Google, OIDC). SAML/LDAP compatibility endpoints are present but return not implemented responses in this build.
+- **Single Sign-On** — OAuth/OIDC integration (GitHub, Google, OIDC). SAML and LDAP are not implemented; their compatibility endpoints return `501` where mounted.
 - **Granular permissions** — Role-based access control
 - **Audit logs** — Track user actions and system events
 - **API keys** — Programmatic access for bots and integrations
@@ -220,7 +220,7 @@ Use with appropriate caution for production workloads. Always test in a staging 
 
 | Date | Milestone |
 |------|-----------|
-| 2026-03 | Entity Foundation Complete — API keys, rate limiting, mobile compatibility (95.1%) |
+| 2026-03 | Entity Foundation Complete — API keys, rate limiting, mobile compatibility hardening |
 | 2026-02 | VoIP Push Notifications — Mobile call ringing for Android and iOS |
 | 2026-01 | V4 API Coverage — Broad Mattermost compatibility for mobile clients |
 
@@ -277,7 +277,7 @@ Contributors and AI agents should also read [`AGENTS.md`](AGENTS.md) for the ful
 - User presence and status
 
 ### Calls ✅
-- Voice and video calls
+- Voice calls
 - Screen sharing
 - Mobile VoIP push notifications
 - SFU-based media routing
@@ -310,11 +310,8 @@ See [What rustchat Cannot (Yet) Do](#limitations) for known gaps.
 We believe in honest communication about capabilities:
 
 ### Partial Implementations
-- **Plugins** — Plugin framework exists; most plugins are stubs returning `501`
-- **SAML/LDAP** — Compatibility endpoints exist, but backend SAML/LDAP operations are not implemented
 - **Advanced post actions** — Some Mattermost compatibility actions return explicit `501` until RustChat implements matching behavior
 - **Custom Profile Attributes** — UI exists but backend is limited
-- **OAuth Apps** — Basic structure, not full marketplace
 - **Bots** — Standard bot accounts with API tokens are fully supported; advanced bot management and marketplace integrations are limited
 
 ### Known Limits
@@ -322,9 +319,17 @@ We believe in honest communication about capabilities:
 - **Search** — Full-text search exists but not as advanced as Elasticsearch-backed solutions
 
 ### Not Implemented
+- **Plugins** — No general Mattermost plugin runtime; only the built-in calls compatibility module is present
+- **SAML / LDAP** — No SAML or LDAP login, group sync, or assertion handling
+- **MFA** — No TOTP or WebAuthn factors
+- **Compliance export and data retention** — No compliance export pipeline or retention policy engine
+- **Shared channels and remote clusters** — No shared-channel protocol or cluster membership/sync
+- **OAuth Apps** — No OAuth application store or consent flow
 - **Federation** — No server-to-server messaging
 - **Guest Accounts** — No temporary/external user access
 - **Data Residency** — No geographic data partitioning
+
+Feature status is machine-readable in [`backend/compat/capabilities.json`](backend/compat/capabilities.json); see the [compatibility matrix](docs/reference/compatibility-matrix.md) for the human-readable view.
 
 ---
 

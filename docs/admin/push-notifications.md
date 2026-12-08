@@ -89,28 +89,21 @@ WHERE id = 'default';
 - **Bundle ID**: Your app's bundle identifier (e.g., `com.mattermost.rnbeta`)
 - **Key ID**: From the key you just created
 
-#### Step 3: Configure Backend
+#### Step 3: Configure the push proxy
 
-**Via Environment Variables:**
+Direct APNS delivery runs in the `push-proxy` service, not in the API backend.
+Set these variables for the proxy (see `push-proxy/src/main.rs`):
+
 ```bash
+export APNS_KEY_PATH="./secrets/AuthKey_XXXXXXXXXX.p8"
 export APNS_KEY_ID="your-key-id"
 export APNS_TEAM_ID="your-team-id"
 export APNS_BUNDLE_ID="com.mattermost.rnbeta"
-export APNS_PRIVATE_KEY="-----BEGIN EC PRIVATE KEY-----\n...\n-----END EC PRIVATE KEY-----"
+export APNS_USE_PRODUCTION="false"
 ```
 
-**Via Database:**
-```sql
-UPDATE server_config 
-SET 
-    apns_key_id = 'your-key-id',
-    apns_team_id = 'your-team-id',
-    apns_bundle_id = 'com.mattermost.rnbeta',
-    apns_private_key = '-----BEGIN EC PRIVATE KEY-----
-...
------END EC PRIVATE KEY-----'
-WHERE id = 'default';
-```
+Point the backend at the proxy with `RUSTCHAT_PUSH_PROXY_URL` (for the Compose
+stack this is already `http://push-proxy:3000`).
 
 ## Mobile App Configuration
 
@@ -223,7 +216,8 @@ curl -X POST https://fcm.googleapis.com/v1/projects/YOUR_PROJECT_ID/messages:sen
 
 Enable debug logging to see push notification activity:
 ```bash
-RUST_LOG=debug ./rustchat
+cd backend
+RUST_LOG=debug cargo run
 ```
 
 Look for log messages:
@@ -237,16 +231,16 @@ Look for log messages:
 ### Issue: Push notifications not received
 
 **Checklist:**
-1. ✅ FCM/APNS configured in backend (environment variables or database)
+1. ✅ FCM configured in the backend (environment variables or database) and/or APNS configured in the push proxy
 2. ✅ Device registered with backend (check `user_devices` table)
 3. ✅ Mobile app has notification permission granted
 4. ✅ Device token is valid and not expired
-5. ✅ Backend can reach FCM/APNS servers (no firewall blocking)
+5. ✅ Backend/push proxy can reach FCM/APNS servers (no firewall blocking)
 
 **Debug steps:**
 ```bash
 # Check backend logs
-tail -f /var/log/rustchat/app.log | grep -i "push\|notification"
+docker compose logs -f backend | grep -i "push\|notification"
 
 # Verify device registration
 psql -d rustchat -c "SELECT * FROM user_devices WHERE user_id = '...';"
@@ -268,7 +262,7 @@ curl -H "Authorization: Bearer YOUR_TOKEN" \
 **Debug steps:**
 ```bash
 # Check if ringing event was sent
-tail -f /var/log/rustchat/app.log | grep "broadcast_ringing_event"
+docker compose logs -f backend | grep "broadcast_ringing_event"
 
 # Check dismissed notifications
 # Look for calls_user_dismissed_notification events in logs
@@ -284,10 +278,10 @@ tail -f /var/log/rustchat/app.log | grep "broadcast_ringing_event"
 **Debug steps:**
 ```bash
 # Check if mentions are parsed
-tail -f /var/log/rustchat/app.log | grep "mention"
+docker compose logs -f backend | grep "mention"
 
 # Verify message creation flow
-tail -f /var/log/rustchat/app.log | grep "create_post"
+docker compose logs -f backend | grep "create_post"
 ```
 
 ## Security Considerations
@@ -320,11 +314,10 @@ tail -f /var/log/rustchat/app.log | grep "create_post"
 ## Future Improvements
 
 1. **Automatic Token Refresh**: Implement OAuth2 token refresh for FCM
-2. **APNS Support**: Full APNS HTTP/2 implementation (currently using FCM as proxy)
-3. **Notification Preferences**: Per-user notification settings
-4. **Rich Notifications**: Images, actions, and custom UI
-5. **Notification History**: Store notification delivery status
-6. **Badge Counts**: Update app badge counts for unread messages
+2. **Notification Preferences**: Per-user notification settings
+3. **Rich Notifications**: Images, actions, and custom UI
+4. **Notification History**: Store notification delivery status
+5. **Badge Counts**: Update app badge counts for unread messages
 
 ## References
 

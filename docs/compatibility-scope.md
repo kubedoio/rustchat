@@ -6,11 +6,11 @@ This page is the canonical entry point for Mattermost compatibility expectations
 
 RustChat prioritizes compatibility with Mattermost mobile and desktop clients on `/api/v4/*` and `/api/v4/websocket`.
 
-## Current Headline Coverage
+## Current Coverage
 
-| Scope | Coverage | Last Audited |
-|---|---:|---|
-| Mobile-critical endpoints | 41/41 implemented | 2026-05-22 |
+Coverage is defined by [`backend/compat/capabilities.json`](../backend/compat/capabilities.json)
+and summarised in the [compatibility matrix](./reference/compatibility-matrix.md).
+This page does not publish hand-typed endpoint or event totals.
 
 Previously tracked gaps now implemented:
 - `POST /api/v4/emoji`
@@ -20,7 +20,7 @@ Known limitations:
 - Post search is currently a basic message search implementation, not full Mattermost advanced search parity.
 - Advanced post action endpoints that RustChat does not implement return explicit Mattermost-shaped `501` responses instead of success-shaped no-ops.
 - Unread mention counting uses token-boundary matching for `@user`, `@all`, `@channel`, and `@here`; persisted mention-target storage and full Mattermost notification preference parity remain future work.
-- Plugin, LDAP, SAML, compliance, and some enterprise/admin APIs remain compatibility stubs or intentionally scoped out.
+- Plugins, LDAP, SAML, MFA, compliance export, data retention, shared channels, remote clusters, and OAuth apps are unsupported. Their compatibility endpoints return `501` (or are absent) and `/api/v4/config/client` reports them as disabled.
 
 ## Protected Compatibility Surface
 

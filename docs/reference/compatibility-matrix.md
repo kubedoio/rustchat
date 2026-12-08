@@ -6,13 +6,17 @@ For implementation details, protected paths, and contract testing workflow:
 - See [Compatibility Scope](../compatibility-scope.md)
 - See [Development Compatibility Guide](../development/compatibility.md)
 
-## Current Headline Coverage
+## Coverage Source
 
-| Scope | Coverage | Last Audited |
-|---|---:|---|
-| Mobile-critical endpoints | 41/41 implemented | 2026-05-22 |
-| WebSocket event parity | 8/8 core events | 2026-04-21 |
-| Push notification deep-link payload | ✅ Implemented | 2026-04-21 |
+Coverage is defined by [`backend/compat/capabilities.json`](../../backend/compat/capabilities.json).
+That manifest is authoritative; this page does not publish hand-typed totals.
+Do not copy endpoint or event counts into documentation; the manifest is
+authoritative and CI validation is defined by the capability-manifest contract.
+
+Unsupported feature families in the current manifest include MFA, SAML, LDAP,
+compliance export, data retention, plugins, shared channels, remote clusters,
+OAuth apps, and Elasticsearch-backed search. Their v4 endpoints return `501`
+(or are absent); `/api/v4/config/client` reports them as disabled.
 
 ## Current Notes
 
