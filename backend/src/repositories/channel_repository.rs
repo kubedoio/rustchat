@@ -44,6 +44,18 @@ pub struct ChannelWithTeamDataResponse {
     pub team_update_at: i64,
 }
 
+/// Push notification preferences for a channel member.
+///
+/// `channel_push` and `user_push` are the raw Mattermost `notify_props.push`
+/// values (possibly empty when absent). Interpreting them is the caller's job so
+/// the decision matrix stays pure and unit-testable.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct MemberPushPrefs {
+    pub user_id: Uuid,
+    pub channel_push: String,
+    pub user_push: String,
+}
+
 /// Row returned from channel bookmark queries
 #[derive(sqlx::FromRow)]
 pub struct BookmarkRow {
@@ -1347,6 +1359,34 @@ impl<'a> ChannelRepository<'a> {
         )
         .bind(channel_id)
         .bind(usernames)
+        .fetch_all(self.pool)
+        .await
+    }
+
+    /// Get push notification preferences for a set of channel members in one query.
+    ///
+    /// Joins `channel_members` (channel-level `notify_props.push`) with `users`
+    /// (user-level `notify_props.push`). Returns one row per requested member that
+    /// actually belongs to the channel.
+    pub async fn get_push_prefs_for_members(
+        &self,
+        channel_id: Uuid,
+        user_ids: &[Uuid],
+    ) -> Result<Vec<MemberPushPrefs>, sqlx::Error> {
+        sqlx::query_as::<_, MemberPushPrefs>(
+            r#"
+            SELECT
+                cm.user_id,
+                COALESCE(cm.notify_props ->> 'push', '') AS channel_push,
+                COALESCE(u.notify_props ->> 'push', '') AS user_push
+            FROM channel_members cm
+            JOIN users u ON u.id = cm.user_id
+            WHERE cm.channel_id = $1
+              AND cm.user_id = ANY($2)
+            "#,
+        )
+        .bind(channel_id)
+        .bind(user_ids)
         .fetch_all(self.pool)
         .await
     }
