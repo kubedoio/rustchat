@@ -63,9 +63,9 @@ Add `user_sessions` as the source of truth for session validity:
 | `id UUID PK` | Session id (`sid` claim) |
 | `user_id UUID NOT NULL` | Owner, FK `users(id) ON DELETE CASCADE` |
 | `token_version BIGINT NOT NULL` | Snapshot of `users.token_version` at issue time |
-| `created_at`, `last_seen_at`, `expires_at` | Lifecycle |
+| `created_at`, `last_activity_at`, `expires_at` | Lifecycle |
 | `revoked_at`, `revoked_reason` | Revocation record |
-| `user_agent`, `ip`, `client_id` | Session list UI / audit |
+| `user_agent`, `ip_address` | Session list UI / audit (`client_id` can be added later) |
 
 Add `users.token_version BIGINT NOT NULL DEFAULT 0`. Bumping it invalidates
 every session for that user at once.
