@@ -3,7 +3,7 @@
 -- No destructive statements; safe to apply to an existing database.
 
 ALTER TABLE users
-    ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS token_version BIGINT NOT NULL DEFAULT 0;
 
 COMMENT ON COLUMN users.token_version IS
     'Bumped to invalidate every issued session for the user (ADR-008).';
@@ -11,7 +11,7 @@ COMMENT ON COLUMN users.token_version IS
 CREATE TABLE IF NOT EXISTS user_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_version INTEGER NOT NULL,
+    token_version BIGINT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL,
     last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

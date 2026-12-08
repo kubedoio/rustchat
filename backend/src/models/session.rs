@@ -15,7 +15,7 @@ pub struct UserSession {
     pub id: Uuid,
     pub user_id: Uuid,
     /// Snapshot of `users.token_version` at issue time.
-    pub token_version: i32,
+    pub token_version: i64,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub last_activity_at: DateTime<Utc>,
@@ -66,7 +66,7 @@ impl UserToken {
 #[derive(Debug, Clone)]
 pub struct NewUserSession {
     pub user_id: Uuid,
-    pub token_version: i32,
+    pub token_version: i64,
     pub expires_at: DateTime<Utc>,
     pub user_agent: Option<String>,
     pub ip_address: Option<String>,
