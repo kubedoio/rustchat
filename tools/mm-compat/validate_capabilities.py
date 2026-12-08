@@ -39,6 +39,7 @@ REAL_WORK = re.compile(
 )
 STATUS_OK = re.compile(r"(?<![A-Za-z0-9_])status_ok\s*\(\s*\)")
 UNSUPPORTED = re.compile(r"(?<![A-Za-z0-9_])unsupported\s*\(")
+REAL_501_MARKERS = {"stub_not_implemented", "unimplemented", "unsupported", "not_implemented"}
 class ValidationError(Exception):
     pass
 def clean(source: str) -> str:
@@ -144,6 +145,7 @@ def classify(body: str, method: str) -> list[str]:
     if REAL_WORK.search(body): return []
     markers: list[str] = []
     if "stub_not_implemented(" in body: markers.append("stub_not_implemented")
+    if "unimplemented(" in body: markers.append("unimplemented")
     if "stubs::unsupported(" in body or UNSUPPORTED.search(body): markers.append("unsupported")
     if "StatusCode::NOT_IMPLEMENTED" in body: markers.append("not_implemented")
     if EMPTY_RESULT.search(body): markers.append("empty_result")
@@ -203,6 +205,8 @@ def check_schema(manifest: object, errors: list[str]) -> None:
             bad(f"route_overrides[{key!r}] requires a reason")
         elif "replaces" in override and not isinstance(override["replaces"], str):
             bad(f"route_overrides[{key!r}] replaces must be a string")
+        if isinstance(override, dict) and not isinstance(override.get("enforced"), bool):
+            bad(f"route_overrides[{key!r}] requires boolean enforced")
 def check_config(manifest: dict, errors: list[str]) -> None:
     features = manifest.get("features", {})
     for key in CONFIG_MAPPING:
@@ -216,6 +220,8 @@ def check_config(manifest: dict, errors: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="validate (default)")
+    parser.add_argument("--strict", action="store_true",
+                        help="fail while any enforced=false override remains")
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--src", type=Path, default=SRC)
     args = parser.parse_args(argv)
@@ -234,25 +240,47 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(overrides, dict):
         for key in sorted(set(overrides) - set(routes)):
             errors.append(f"unknown route_overrides key: {key}")
-    stubs: list[str] = []
+    markers: dict[str, set[str]] = {}
+    for key, (handler, route_file) in routes.items():
+        try:
+            _, body = resolve_handler(handler, route_file, args.src, functions)
+        except ValidationError as exc:
+            errors.append(str(exc)); continue
+        markers[key] = set(classify(body, key.split(" ", 1)[0]))
+    stubs = [key for key, found in markers.items() if found]
     if isinstance(manifest, dict) and isinstance(manifest.get("features"), dict):
-        for key, (handler, route_file) in routes.items():
-            try:
-                _, body = resolve_handler(handler, route_file, args.src, functions)
-            except ValidationError as exc:
-                errors.append(str(exc)); continue
-            method = key.split(" ", 1)[0]
-            if classify(body, method): stubs.append(key)
         if isinstance(overrides, dict):
             for key in sorted(set(stubs) - set(overrides)):
                 errors.append(f"missing route_overrides entry: {key}")
         check_config(manifest, errors)
+    enforced_count = pending_count = 0
+    if isinstance(overrides, dict):
+        for key, override in overrides.items():
+            if key not in routes or not isinstance(override, dict):
+                continue
+            enforced = override.get("enforced")
+            if not isinstance(enforced, bool):
+                continue
+            returns_501 = bool(markers.get(key, set()) & REAL_501_MARKERS)
+            if enforced and not returns_501:
+                errors.append(
+                    f"route override `{key}` is enforced but its handler is success-shaped"
+                )
+            elif returns_501 and not enforced:
+                errors.append(
+                    f"route override `{key}` is pending but its handler already returns 501"
+                )
+        enforced_count = sum(1 for o in overrides.values() if isinstance(o, dict) and o.get("enforced") is True)
+        pending_count = sum(1 for o in overrides.values() if isinstance(o, dict) and o.get("enforced") is False)
+        if args.strict and pending_count:
+            errors.append(
+                f"strict mode: {pending_count} route overrides are still success-shaped stubs pending E1-T2"
+            )
     if errors:
         for message in sorted(set(errors)):
             print(f"error: {message}", file=sys.stderr)
-        return 1
-    print(f"capability manifest OK: {len(routes)} routes, "
-          f"{len(overrides)} overrides, {len(stubs)} stubs")
-    return 0
+    print(f"manifest OK: {len(routes)} routes, {len(overrides)} overrides "
+          f"({enforced_count} enforced, {pending_count} pending E1-T2)")
+    return 1 if errors else 0
 if __name__ == "__main__":
     raise SystemExit(main())

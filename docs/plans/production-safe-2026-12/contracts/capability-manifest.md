@@ -23,6 +23,7 @@ Canonical file: `backend/compat/capabilities.json`, embedded with
   "route_overrides": {
     "<METHOD> <path template>": {
       "status": "unsupported",
+      "enforced": false,
       "reason": "why",
       "replaces": "success-shaped no-op removed in E1-T2"
     }
@@ -33,6 +34,9 @@ Canonical file: `backend/compat/capabilities.json`, embedded with
 Enums:
 
 - `status`: `supported` | `partial` | `unsupported`.
+- `enforced`: required boolean on every override. `true` means the handler
+  already returns the standard `501`; `false` means the route is declared
+  `unsupported` but the handler is still a success-shaped stub (see §2).
 - `contract_test`: required for `supported`, optional for `partial`, forbidden
   for `unsupported`.
 - `since`: required for `supported` and `partial`.
@@ -47,6 +51,13 @@ Enums:
   client misbehave).
 - `unsupported` — returns `501` with the standard shape and
   `x-mm-compat: unsupported`. Never returns `200` with an empty body.
+
+**Transitional rule (until E1-T2 completes):** every override must carry
+`enforced`. `true` means the handler already returns the standard `501`.
+`false` means the route is declared `unsupported` while the handler still
+returns a success-shaped stub; it must be converted to `501` by E1-T2, and
+`validate_capabilities.py --strict` must pass before GA. The status enum is
+unchanged.
 
 Every v4 route must resolve to exactly one status:
 

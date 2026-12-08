@@ -39,6 +39,8 @@ pub struct RouteOverride {
     pub reason: String,
     #[serde(default)]
     pub replaces: Option<String>,
+    #[serde(default)]
+    pub enforced: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -231,6 +233,12 @@ mod tests {
             .replaces
             .as_deref()
             .is_some_and(|v| v.contains("E1-T2")));
+        assert!(!entry.enforced);
+        let enforced = manifest
+            .route_overrides
+            .get("POST /ldap/sync")
+            .expect("enforced override must exist");
+        assert!(enforced.enforced);
     }
 
     #[test]
