@@ -5,11 +5,12 @@ use tracing::{info, warn};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Install default rustls crypto provider (required for rustls 0.23+)
-    // This must be done before any TLS connections are made
-    rustls::crypto::ring::default_provider()
+    // Install the process-wide rustls crypto provider (required for rustls 0.23+).
+    // aws-lc-rs is the provider recommended by rustls: it supports post-quantum
+    // key exchange and is already linked through the AWS SDK's HTTP client.
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
-        .expect("Failed to install rustls ring crypto provider");
+        .expect("Failed to install rustls aws-lc-rs crypto provider");
 
     // Load environment from .env file if present
     dotenvy::dotenv().ok();
