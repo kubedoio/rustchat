@@ -927,3 +927,97 @@ async fn outsider_cannot_read_thread_detail_or_see_it_in_the_list() {
     assert_eq!(threads.len(), 1, "members still see the thread");
     assert_eq!(threads[0]["participants"].as_array().map(Vec::len), Some(2));
 }
+
+#[tokio::test]
+async fn team_thread_list_filters_channel_membership_before_pagination() {
+    let app = spawn_app().await;
+    let (org_id, team_id) = create_org_and_team(&app).await;
+    let alice = register_user(&app, org_id, "e1t8pagealice").await;
+    let bob = register_user(&app, org_id, "e1t8pagebob").await;
+    add_to_team(&app, team_id, alice.uuid).await;
+    add_to_team(&app, team_id, bob.uuid).await;
+
+    let accessible = insert_channel(&app, team_id, "e1t8-page-old", "Old", "public").await;
+    let inaccessible = insert_channel(&app, team_id, "e1t8-page-new", "New", "private").await;
+    add_channel_member(&app, accessible, alice.uuid).await;
+    add_channel_member(&app, inaccessible, bob.uuid).await;
+
+    let accessible_root = Uuid::new_v4();
+    let inaccessible_root = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO posts (id, channel_id, user_id, message, created_at) VALUES ($1, $2, $3, 'old root', NOW() - INTERVAL '2 hours')",
+    )
+    .bind(accessible_root)
+    .bind(accessible)
+    .bind(alice.uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("accessible root");
+    sqlx::query(
+        "INSERT INTO posts (id, channel_id, user_id, message, created_at) VALUES ($1, $2, $3, 'new root', NOW())",
+    )
+    .bind(inaccessible_root)
+    .bind(inaccessible)
+    .bind(bob.uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("inaccessible root");
+
+    // Alice still follows both threads, but only remains a member of the older channel.
+    for root_id in [accessible_root, inaccessible_root] {
+        sqlx::query(
+            "INSERT INTO thread_memberships (user_id, post_id, following) VALUES ($1, $2, true)",
+        )
+        .bind(alice.uuid)
+        .bind(root_id)
+        .execute(&app.db_pool)
+        .await
+        .expect("thread membership");
+    }
+
+    let list: serde_json::Value = app
+        .api_client
+        .get(format!(
+            "{}/api/v4/users/{}/teams/{}/threads?per_page=1",
+            app.address, alice.mm_id, team_id
+        ))
+        .header("Authorization", format!("Bearer {}", alice.token))
+        .send()
+        .await
+        .expect("thread list")
+        .json()
+        .await
+        .expect("thread list json");
+
+    let threads = list["threads"].as_array().expect("threads");
+    assert_eq!(
+        threads.len(),
+        1,
+        "membership filtering must happen before LIMIT: {list}"
+    );
+    assert_eq!(
+        threads[0]["id"],
+        encode_mm_id(accessible_root),
+        "the accessible older thread must occupy the page"
+    );
+    assert_eq!(list["total"], 1, "total must match the visible threads");
+
+    let outsider_detail = app
+        .api_client
+        .get(format!(
+            "{}/api/v4/users/{}/teams/{}/threads/{}",
+            app.address,
+            alice.mm_id,
+            team_id,
+            encode_mm_id(inaccessible_root)
+        ))
+        .header("Authorization", format!("Bearer {}", alice.token))
+        .send()
+        .await
+        .expect("outsider detail");
+    assert_eq!(
+        403,
+        outsider_detail.status().as_u16(),
+        "outsider must still be denied the inaccessible thread"
+    );
+}

@@ -1134,6 +1134,7 @@ impl PostRepository {
                 FROM posts p
                 JOIN thread_memberships tm ON tm.post_id = p.id
                 JOIN channels c ON p.channel_id = c.id
+                JOIN channel_members cm ON cm.channel_id = p.channel_id AND cm.user_id = $1
                 WHERE tm.user_id = $1
                   AND tm.following = true
                   AND c.team_id = $2
@@ -1159,6 +1160,7 @@ impl PostRepository {
                 FROM posts p
                 JOIN thread_memberships tm ON tm.post_id = p.id
                 JOIN channels c ON p.channel_id = c.id
+                JOIN channel_members cm ON cm.channel_id = p.channel_id AND cm.user_id = $1
                 WHERE tm.user_id = $1
                   AND tm.following = true
                   AND c.team_id = $2
