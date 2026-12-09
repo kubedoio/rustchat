@@ -2,11 +2,12 @@ use axum::{
     body::Bytes,
     extract::{Json, State},
     http::HeaderMap,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 
 use super::MmAuthUser;
+use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
 use crate::auth::clear_auth_cookie;
 use crate::error::{ApiResult, AppError};
@@ -171,8 +172,8 @@ pub async fn detach_device(
     Ok(Json(serde_json::json!({"status": "OK"})))
 }
 
-pub async fn get_sessions() -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+pub async fn get_sessions() -> ApiResult<Response> {
+    Ok(unsupported("user_sessions"))
 }
 
 pub async fn logout(State(state): State<AppState>) -> ApiResult<impl IntoResponse> {
@@ -186,32 +187,28 @@ pub async fn logout(State(state): State<AppState>) -> ApiResult<impl IntoRespons
 }
 
 pub async fn get_user_sessions(
-    auth: MmAuthUser,
-    axum::extract::Path(user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    Ok(Json(vec![]))
+    _auth: MmAuthUser,
+    axum::extract::Path(_user_id): axum::extract::Path<String>,
+) -> ApiResult<Response> {
+    Ok(unsupported("user_sessions"))
 }
 
 pub async fn revoke_user_session(
-    auth: MmAuthUser,
-    axum::extract::Path(user_id): axum::extract::Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid session body")?;
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    _auth: MmAuthUser,
+    axum::extract::Path(_user_id): axum::extract::Path<String>,
+    _headers: HeaderMap,
+    _body: Bytes,
+) -> ApiResult<Response> {
+    Ok(unsupported("user_sessions"))
 }
 
 pub async fn revoke_user_sessions(
-    auth: MmAuthUser,
-    axum::extract::Path(user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    _auth: MmAuthUser,
+    axum::extract::Path(_user_id): axum::extract::Path<String>,
+) -> ApiResult<Response> {
+    Ok(unsupported("user_sessions"))
 }
 
-pub async fn revoke_all_sessions() -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+pub async fn revoke_all_sessions() -> ApiResult<Response> {
+    Ok(unsupported("user_sessions"))
 }

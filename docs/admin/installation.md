@@ -15,10 +15,12 @@ As a RustChat administrator, you are responsible for:
 - **User Management:** Onboarding users, managing roles, and overseeing system-wide settings.
 
 ### Supported Environments
-RustChat is designed to be highly portable:
-- **Bare Metal:** High-performance direct deployment on Linux servers.
-- **Docker Compose:** Ideal for small teams or development/staging environments.
-- **Kubernetes:** Best for high availability and enterprise-scale deployments using Helm.
+**Docker Compose is the supported deployment path.** The repository ships
+`docker-compose.yml` and `docker-compose.prod.yml`; no Helm chart or Kubernetes
+manifests are published here.
+- **Docker Compose:** Supported for single-node and small-team deployments.
+- **Bare Metal:** Possible by building the backend and serving the frontend build with your own process manager and reverse proxy; this is operator-managed.
+- **Kubernetes:** Not officially supported. You may adapt the container images to your own manifests, but there is no official chart, ingress, or autoscaling configuration in this repository.
 
 ---
 
@@ -56,11 +58,13 @@ For a quick local or small-scale setup:
 
 ### Deployment Targets
 
-#### Kubernetes
-For enterprise production environments, deploy RustChat with your standard Kubernetes manifests and ingress stack.
-- **TLS:** Terminate TLS at ingress (for example with Cert-Manager managed certificates).
-- **Auto-Scaling:** Configure HPA for backend and frontend workloads.
-- **Note:** This repository does not currently ship an official `helm/` chart directory.
+#### Kubernetes (self-managed, no official chart)
+Kubernetes is not an officially supported deployment target. This repository
+does not ship a Helm chart or Kubernetes manifests (`deploy/helm` does not
+exist). If you adapt the images to your own cluster:
+- **TLS:** Terminate TLS at your own ingress (for example with Cert-Manager managed certificates).
+- **Auto-Scaling:** Configure HPA yourself for backend and frontend workloads.
+- **Support:** Chart, ingress, and autoscaling configuration are your responsibility.
 
 #### Bare Metal / Systemd
 1. Compile the backend: `cargo build --release`.
@@ -83,7 +87,10 @@ RustChat is configured primarily via environment variables with the `RUSTCHAT_` 
 | `RUSTCHAT_S3_BUCKET` | The bucket name for file storage. |
 | `RUSTCHAT_JWT_SECRET` | Secret key for signing session tokens. |
 | `RUSTCHAT_ENCRYPTION_KEY` | Key used to encrypt/decrypt stored sensitive config values (for example OAuth client secrets). |
-| `RUSTCHAT_SMTP_HOST` | Host for outgoing email notifications. |
+
+Email/SMTP credentials are stored in the `mail_provider_settings` table and
+managed from the admin console, not through a `RUSTCHAT_SMTP_HOST` environment
+variable. See [Email Configuration](email.md).
 
 Production guidance:
 - Set `RUSTCHAT_ENVIRONMENT=production`.

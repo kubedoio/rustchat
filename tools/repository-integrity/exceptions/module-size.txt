@@ -12,4 +12,4 @@
 #
 # "Existing code does it" is not a valid rationale.
 
-# (none currently registered)
+backend/src/services/posts/posting.rs	Push recipient selection, preference precedence, and broadcast-mention expansion are part of the post-creation notification flow	RI-C05 exception accepted for E1-T5a: the decision matrix and its unit tests live beside create_post so push behaviour cannot drift from post creation; focused tests in services::posts::posting and repository_push_prefs	backend/tests/repository_push_prefs.rs, services::posts::posting unit tests

@@ -30,7 +30,7 @@ pub use bookmark_repository::BookmarkRepository;
 pub use category_repository::{CategoryRepository, CategoryRow, SidebarCandidateChannel};
 pub use channel_repository::{
     BookmarkRow, ChannelGroupRow, ChannelRepository, ChannelWithTeamDataResponse,
-    ChannelWithTeamDataRow,
+    ChannelWithTeamDataRow, MemberPushPrefs,
 };
 pub use emoji_repository::{DbEmoji, EmojiRepository};
 pub use file_repository::FileRepository;
