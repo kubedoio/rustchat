@@ -107,16 +107,19 @@ async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
 #[tokio::test]
 async fn session_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
+    // These handlers always answer 501, so the path id is irrelevant. A fixed
+    // placeholder avoids CodeQL treating the returned user id as sensitive data
+    // flowing into the request URL.
     let get_routes = [
         "/api/v4/users/me/sessions".to_string(),
-        format!("/api/v4/users/{user_id}/sessions"),
+        "/api/v4/users/placeholder-user/sessions".to_string(),
     ];
     let post_routes = [
-        format!("/api/v4/users/{user_id}/sessions/revoke"),
-        format!("/api/v4/users/{user_id}/sessions/revoke/all"),
+        "/api/v4/users/placeholder-user/sessions/revoke".to_string(),
+        "/api/v4/users/placeholder-user/sessions/revoke/all".to_string(),
         "/api/v4/users/sessions/revoke/all".to_string(),
     ];
 
@@ -147,11 +150,11 @@ async fn session_routes_return_standard_501() {
 #[tokio::test]
 async fn token_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     let get_routes = [
-        format!("/api/v4/users/{user_id}/tokens"),
+        "/api/v4/users/placeholder-user/tokens".to_string(),
         "/api/v4/users/tokens".to_string(),
         "/api/v4/users/tokens/token123".to_string(),
     ];
