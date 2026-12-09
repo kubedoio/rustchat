@@ -48,12 +48,18 @@ derived; fixed bugs have regression tests.
 
 ### E1-T2 — Convert success-shaped no-ops to 501
 - **Contract:** capability-manifest §2, §5.
-- **Scope:** `backend/src/api/v4/users/sessions.rs`,
-  `backend/src/api/v4/users/tokens.rs`, `backend/src/api/v4/posts.rs`
-  (acknowledgement), other handlers detected by the T1 stub scan.
-- **Deliverable:** no handler returns 200/empty for unimplemented behaviour.
+- **Split:** conversion is staged because the v4 surface is large.
+  - **E1-T2a:** `backend/src/api/v4/users/sessions.rs`,
+    `backend/src/api/v4/users/tokens.rs`, `backend/src/api/v4/posts.rs`
+    (acknowledgement).
+  - **E1-T2b:** every remaining route flagged by the T1b1 stub scan, including
+    the non-empty fake-JSON handlers (SAML certificate status, cluster status,
+    remote-cluster invites, compliance, data retention, license, OAuth app
+    delete, system redirect, IP filtering).
+- **Deliverable:** no handler returns 200/empty for unimplemented behaviour;
+  `validate_capabilities.py --strict` passes (no `enforced: false` overrides).
 - **Tests:** one test per converted route asserting 501 + exact body + header.
-- **Risk:** elevated. Depends on T1.
+- **Risk:** elevated. Depends on T1b1.
 - **Note:** E2 later replaces the session/token 501s with real implementations.
 
 ### E1-T3 — Derive `/config/client` and `MM_VERSION`
@@ -141,7 +147,8 @@ derived; fixed bugs have regression tests.
 - [ ] T1a manifest core + derived `/config/client` and version
 - [ ] T1b1 stub route inventory + CI validator
 - [ ] T1b2 contract-test and docs sync
-- [ ] T2 no success-shaped stubs remain
+- [ ] T2a mobile-critical no-ops converted to 501
+- [ ] T2b all remaining success-shaped stubs converted; `--strict` passes
 - [ ] T3 config/version derived
 - [ ] T4 push id fixed
 - [ ] T5a push preference matrix honoured

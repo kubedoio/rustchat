@@ -58,9 +58,18 @@ implementation contract, with these binding amendments:
 2. **`assigned_seq >= durable_seq` is a hard invariant.** Rebuilding in-memory
    state seeds the sequence counter at
    `max(assigned_seq, client_requested_seq) + 1`.
-3. **Deletions are prefix-only.** Compaction and backpressure remove the oldest
-   sequences first; interior gaps must be impossible. The replay gap check
-   depends on this and must be covered by tests.
+3. **Prefix-only deletion is a hard invariant of the replayable stream, not
+   just compaction.** Compaction, retention trimming and backpressure may delete
+   only the oldest sequences first; an interior hole in the *replayable* stream
+   is forbidden. Backpressure must never advance `durable_seq` across a hole.
+   When unflushed rows are dropped, the writer must persist an explicit replay
+   gap marker — a `gap_floor` equal to the lowest sequence of the remaining
+   contiguous run, or an equivalent gap record — or drop the entire unflushed
+   tail *and* record that loss. Any `requested_seq` below the first contiguously
+   replayable sequence forces `resync_required(durable_gap_truncated)`, and rows
+   persisted above a hole must never be spliced onto the pre-hole prefix and
+   presented as a contiguous replay. The replay gap check depends on this and
+   must be covered by tests.
 4. **Redis Pub/Sub is never the source of truth.** It may wake subscribers and
    propagate live fan-out, but correctness comes from PostgreSQL plus in-memory
    state. A Redis restart must not lose events that were durably flushed.
@@ -114,6 +123,8 @@ exactly as specified in the adopted design (§3.2–§3.4). Summary:
 - Node kill with an unflushed tail yields `resync_required(durable_watermark_behind)`.
 - Redis restart does not lose durably flushed events.
 - Compaction trimming the needed prefix yields `resync_required(durable_gap_truncated)`.
+- Backpressure hole: flush 1-10, drop 11-64, persist 65-128; a reconnect at 10
+  yields `resync_required(durable_gap_truncated)` and never replays 65-128.
 - Duplicate flush is idempotent; `(connection_id, seq)` cannot duplicate.
 - Sequence-counter seeding never reuses a persisted sequence.
 - Long replays that race compaction abort cleanly rather than returning a gap.
