@@ -5,12 +5,11 @@
 //! revocation queries belong in repositories.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
 /// Server-side session row. The `id` is the `sid` claim of an issued JWT.
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, FromRow)]
 pub struct UserSession {
     pub id: Uuid,
     pub user_id: Uuid,
@@ -27,18 +26,21 @@ pub struct UserSession {
 }
 
 impl UserSession {
-    /// A session is usable while it is neither revoked nor expired.
+    /// Row-local convenience predicate: usable while neither revoked nor expired.
+    ///
+    /// This only looks at the row itself. Authoritative validation must also
+    /// check `users.token_version`, `users.is_active`, and `users.deleted_at`
+    /// using database time.
     pub fn is_active(&self) -> bool {
         self.revoked_at.is_none() && self.expires_at > Utc::now()
     }
 }
 
 /// Personal access token row. Only the hash of the secret is stored.
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, FromRow)]
 pub struct UserToken {
     pub id: Uuid,
     pub user_id: Uuid,
-    #[serde(skip_serializing)]
     pub token_hash: String,
     pub token_prefix: String,
     pub description: String,
@@ -56,7 +58,11 @@ impl UserToken {
             .unwrap_or(false)
     }
 
-    /// A token is usable while it is active and not past its expiry.
+    /// Row-local convenience predicate: usable while active and not past expiry.
+    ///
+    /// This only looks at the row itself. Authoritative validation must also
+    /// check `users.token_version`, `users.is_active`, and `users.deleted_at`
+    /// using database time.
     pub fn is_valid(&self) -> bool {
         self.is_active && !self.is_expired()
     }

@@ -126,3 +126,91 @@ async fn not_null_constraints_are_enforced() {
         "user_tokens.token_hash must reject NULL"
     );
 }
+
+#[tokio::test]
+async fn token_version_column_contract() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e2t1-token-version").await;
+
+    // New users start at version 0, and the column must decode as i64 (BIGINT).
+    let token_version: i64 = sqlx::query_scalar("SELECT token_version FROM users WHERE id = $1")
+        .bind(user.id)
+        .fetch_one(&app.db_pool)
+        .await
+        .expect("users.token_version should be readable as i64");
+    assert_eq!(token_version, 0, "new users must start at token_version 0");
+
+    for (table, column) in [
+        ("users", "token_version"),
+        ("user_sessions", "token_version"),
+    ] {
+        let data_type: String = sqlx::query_scalar(
+            "SELECT data_type FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(&app.db_pool)
+        .await
+        .expect("column metadata should exist");
+        assert_eq!(
+            data_type, "bigint",
+            "{table}.{column} must be BIGINT, not a narrower integer type"
+        );
+    }
+
+    let (is_nullable, column_default): (String, Option<String>) = sqlx::query_as(
+        "SELECT is_nullable, column_default FROM information_schema.columns \
+         WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'token_version'",
+    )
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("users.token_version metadata should be queryable");
+    assert_eq!(is_nullable, "NO", "users.token_version must be NOT NULL");
+    assert_eq!(
+        column_default.as_deref(),
+        Some("0"),
+        "users.token_version must default to 0"
+    );
+}
+
+#[tokio::test]
+async fn session_props_is_jsonb() {
+    let app = spawn_app().await;
+
+    let data_type: String = sqlx::query_scalar(
+        "SELECT data_type FROM information_schema.columns \
+         WHERE table_schema = 'public' AND table_name = 'user_sessions' AND column_name = 'props'",
+    )
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("user_sessions.props metadata should exist");
+    assert_eq!(
+        data_type, "jsonb",
+        "user_sessions.props must be JSONB, not text or json"
+    );
+}
+
+#[tokio::test]
+async fn duplicate_token_hash_is_rejected() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e2t1-duplicate-hash").await;
+    let token_hash = format!("hash-{}", Uuid::new_v4());
+
+    sqlx::query("INSERT INTO user_tokens (user_id, token_hash) VALUES ($1, $2)")
+        .bind(user.id)
+        .bind(&token_hash)
+        .execute(&app.db_pool)
+        .await
+        .expect("first token insert should succeed");
+
+    let duplicate = sqlx::query("INSERT INTO user_tokens (user_id, token_hash) VALUES ($1, $2)")
+        .bind(user.id)
+        .bind(&token_hash)
+        .execute(&app.db_pool)
+        .await;
+    assert!(
+        duplicate.is_err(),
+        "user_tokens.token_hash must be UNIQUE and reject duplicates"
+    );
+}

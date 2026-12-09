@@ -44,8 +44,11 @@ CREATE TABLE IF NOT EXISTS user_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_user_tokens_user_id
     ON user_tokens (user_id);
+-- Cheap filtering for active-token lookups; expiry is checked row-locally.
 CREATE INDEX IF NOT EXISTS idx_user_tokens_active
     ON user_tokens (user_id) WHERE is_active;
+CREATE INDEX IF NOT EXISTS idx_user_tokens_expires_at
+    ON user_tokens (expires_at);
 
 COMMENT ON TABLE user_sessions IS
     'Server-side session rows (sid claim) validated on every authenticated request.';
