@@ -204,6 +204,11 @@ pub fn brand_router() -> Router<AppState> {
 // Helper functions
 // ==========================================
 
+/// Legacy `501` helper kept for stub-specific ids/messages.
+///
+/// The v4 normalization middleware rewrites every `501` to the standard
+/// capability-manifest §5 body and sets `x-mm-compat: unsupported`, so the
+/// legacy id/message here never reach the wire.
 fn stub_not_implemented(id: &str, message: &str, detailed: &str) -> (StatusCode, Json<Value>) {
     (
         StatusCode::NOT_IMPLEMENTED,
@@ -223,6 +228,10 @@ fn stub_not_implemented(id: &str, message: &str, detailed: &str) -> (StatusCode,
 /// emits this exact body shape plus `x-mm-compat: unsupported`. Converted
 /// success-shaped no-ops must use this helper rather than returning an empty
 /// collection or `{"status":"OK"}`.
+///
+/// The v4 response-normalization middleware rewrites every `501` to this same
+/// shape, so the wire contract holds even for legacy helpers. This helper is
+/// idempotent under that middleware: it already emits the standard body.
 pub(crate) fn unsupported(detailed_error: &str) -> Response {
     let mut response = (
         StatusCode::NOT_IMPLEMENTED,

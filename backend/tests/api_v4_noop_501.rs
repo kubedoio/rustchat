@@ -11,8 +11,14 @@ mod common;
 const DETAIL_SESSIONS: &str = "user_sessions";
 const DETAIL_TOKENS: &str = "personal_access_tokens";
 const DETAIL_ACK: &str = "post_acknowledgements";
+const DETAIL_LDAP: &str =
+    "LDAP endpoints are available but backend LDAP operations are not implemented.";
+const DETAIL_CUSTOM_PROFILE: &str =
+    "The compatibility surface is present, but this operation is not implemented in this build.";
+const DETAIL_FALLBACK: &str =
+    "The requested Mattermost v4 endpoint is not available in this build.";
 
-async fn setup_user(app: &common::TestApp) -> (String, String) {
+async fn setup_user(app: &common::TestApp) -> (String, String, String) {
     let org_id = Uuid::new_v4();
     sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
         .bind(org_id)
@@ -71,7 +77,7 @@ async fn setup_user(app: &common::TestApp) -> (String, String) {
         .expect("current user id should be present")
         .to_string();
 
-    (token, user_id)
+    (token, user_id, email)
 }
 
 async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
@@ -101,7 +107,7 @@ async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
 #[tokio::test]
 async fn session_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, user_id) = setup_user(&app).await;
+    let (token, user_id, _email) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     let get_routes = [
@@ -141,7 +147,7 @@ async fn session_routes_return_standard_501() {
 #[tokio::test]
 async fn token_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, user_id) = setup_user(&app).await;
+    let (token, user_id, _email) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     let get_routes = [
@@ -183,7 +189,7 @@ async fn token_routes_return_standard_501() {
 #[tokio::test]
 async fn post_ack_route_returns_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id) = setup_user(&app).await;
+    let (token, _user_id, _email) = setup_user(&app).await;
 
     let response = app
         .api_client
@@ -199,4 +205,83 @@ async fn post_ack_route_returns_standard_501() {
         .unwrap();
 
     assert_unsupported(response, DETAIL_ACK).await;
+}
+
+#[tokio::test]
+async fn legacy_helpers_and_fallback_are_normalized_to_standard_501() {
+    let app = spawn_app().await;
+    let (token, _user_id, email) = setup_user(&app).await;
+
+    // Legacy `stub_not_implemented` route (LDAP).
+    let ldap_response = app
+        .api_client
+        .post(format!("{}/api/v4/ldap/test", app.address))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(ldap_response, DETAIL_LDAP).await;
+
+    // Legacy `mm_not_implemented` route (custom profile fields) needs a
+    // system-manager role, so promote the user and re-login for a fresh token.
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("Failed to promote user to system_admin");
+
+    let login = app
+        .api_client
+        .post(format!("{}/api/v4/users/login", app.address))
+        .json(&json!({"login_id": email, "password": "Password123!"}))
+        .send()
+        .await
+        .expect("Failed to log in as system admin");
+    assert_eq!(200, login.status().as_u16());
+    let admin_token = login
+        .headers()
+        .get("Token")
+        .expect("login should return a Token header")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let custom_profile_response = app
+        .api_client
+        .post(format!(
+            "{}/api/v4/custom_profile_attributes/fields",
+            app.address
+        ))
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .json(&json!({"name": "Department", "type": "text"}))
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(custom_profile_response, DETAIL_CUSTOM_PROFILE).await;
+
+    // Router fallback for an unknown v4 route.
+    let fallback_response = app
+        .api_client
+        .get(format!("{}/api/v4/this-route-does-not-exist", app.address))
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(fallback_response, DETAIL_FALLBACK).await;
+
+    // A normal 200 route still advertises the generic compatibility marker.
+    let ok_response = app
+        .api_client
+        .get(format!("{}/api/v4/config/client?format=old", app.address))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, ok_response.status().as_u16());
+    assert_eq!(
+        Some("1"),
+        ok_response
+            .headers()
+            .get("x-mm-compat")
+            .and_then(|value| value.to_str().ok()),
+        "non-501 v4 routes must advertise x-mm-compat: 1"
+    );
 }
