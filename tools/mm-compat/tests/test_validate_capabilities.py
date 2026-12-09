@@ -198,6 +198,23 @@ class ValidatorTest(unittest.TestCase):
         code, stderr = self.run_validator(manifest)
         self.assertEqual(code, 0, stderr)
 
+    def test_cfg_test_modules_are_not_scanned_as_routes(self) -> None:
+        source = ROUTE_SRC + """
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_router() -> Router<()> {
+        Router::new().route("/test-only", get(real_handler))
+    }
+}
+"""
+        manifest = base_manifest()
+        manifest["route_overrides"] = valid_override()
+        code, stderr = self.run_validator(manifest, source=source)
+        self.assertEqual(code, 0, stderr)
+
     def test_delegated_501_helper_is_detected(self) -> None:
         manifest = base_manifest()
         overrides = valid_override()

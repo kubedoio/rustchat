@@ -16,7 +16,8 @@ supported.
 Runtime ``GET /api/v4/config/client`` output is covered by Rust tests in
 ``backend/src/mattermost_compat``; this validator only checks that the manifest
 and the route inventory agree and that the documented client mapping is
-internally consistent.
+internally consistent. Routes registered inside ``#[cfg(test)]`` modules are
+ignored because they are test fixtures, not production endpoints.
 
 Standard library only; exits non-zero on schema, route, stub or version drift.
 """
@@ -55,6 +56,10 @@ LITERAL_VALUE = re.compile(
     re.S,
 )
 STATUS_501 = re.compile(r"StatusCode::from_u16\s*\(\s*501\s*\)|\(\s*501\s*,")
+# Test-only modules register throwaway routers; they are not production routes.
+CFG_TEST_MOD = re.compile(
+    r"#\[cfg\s*\(\s*test\s*\)\]\s*(?:pub\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
+)
 WORK = re.compile(
     r"sqlx::|Repository|repo\.|state\.|\.fetch_|\.execute\("
     r"|\.query\(|WsBroadcast|services::|service\."
@@ -75,6 +80,21 @@ def clean(source: str) -> str:
         if m.group(0).startswith(("//", "/*")) else m.group(0), source)
 def mask_literals(text: str) -> str:
     return LITERAL.sub(lambda m: " " * len(m.group(0)), text)
+def test_module_ranges(code_text: str) -> list[tuple[int, int]]:
+    """Byte ranges of `#[cfg(test)]` modules, which contain no production routes."""
+    ranges: list[tuple[int, int]] = []
+    for match in CFG_TEST_MOD.finditer(code_text):
+        brace = code_text.find("{", match.start())
+        end = match_pair(code_text, brace, "{", "}")
+        if end >= 0:
+            ranges.append((match.start(), end))
+    return ranges
+
+
+def in_ranges(position: int, ranges: list[tuple[int, int]]) -> bool:
+    return any(start <= position <= end for start, end in ranges)
+
+
 def match_pair(code_text: str, start: int, opening: str, closing: str) -> int:
     depth = 0
     for i in range(start, len(code_text)):
@@ -208,7 +228,10 @@ def scan_source(
         code_text = mask_literals(clean_text)
         if re.search(r"\.nest\s*\(", code_text):
             raise ValidationError(f"{path}: .nest() is not supported by this validator")
+        test_ranges = test_module_ranges(code_text)
         for call in re.finditer(r"\.route\s*\(", code_text):
+            if in_ranges(call.start(), test_ranges):
+                continue
             open_paren = code_text.find("(", call.start())
             close_paren = match_pair(code_text, open_paren, "(", ")")
             if close_paren < 0: raise ValidationError(f"{path}: unterminated .route() call")
@@ -233,6 +256,8 @@ def scan_source(
             if not found:
                 raise ValidationError(f"{path}: no method router for {route_path!r}")
         for match in re.finditer(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)", code_text):
+            if in_ranges(match.start(), test_ranges):
+                continue
             brace = code_text.find("{", match.end())
             if brace < 0 or ";" in code_text[match.end():brace]: continue
             end = match_pair(code_text, brace, "{", "}")

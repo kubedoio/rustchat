@@ -223,10 +223,11 @@ mod tests {
     fn route_overrides_parse() {
         let manifest = parse_manifest(EMBEDDED_MANIFEST).expect("embedded manifest must parse");
         assert!(!manifest.route_overrides.is_empty());
+        // A still-pending route keeps the pre-enforcement metadata shape.
         let entry = manifest
             .route_overrides
-            .get("GET /users/me/sessions")
-            .expect("session override must exist");
+            .get("POST /notifications/ack")
+            .expect("pending override must exist");
         assert_eq!(entry.status, Unsupported);
         assert!(!entry.reason.trim().is_empty());
         assert!(entry
@@ -234,6 +235,12 @@ mod tests {
             .as_deref()
             .is_some_and(|v| v.contains("E1-T2")));
         assert!(!entry.enforced);
+        // Session routes converted in E1-T2a are enforced.
+        let converted = manifest
+            .route_overrides
+            .get("GET /users/me/sessions")
+            .expect("session override must exist");
+        assert!(converted.enforced);
         let enforced = manifest
             .route_overrides
             .get("POST /ldap/sync")
