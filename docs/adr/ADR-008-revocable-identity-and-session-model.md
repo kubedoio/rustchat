@@ -63,9 +63,9 @@ Add `user_sessions` as the source of truth for session validity:
 | `id UUID PK` | Session id (`sid` claim) |
 | `user_id UUID NOT NULL` | Owner, FK `users(id) ON DELETE CASCADE` |
 | `token_version BIGINT NOT NULL` | Snapshot of `users.token_version` at issue time |
-| `created_at`, `last_seen_at`, `expires_at` | Lifecycle |
+| `created_at`, `last_activity_at`, `expires_at` | Lifecycle |
 | `revoked_at`, `revoked_reason` | Revocation record |
-| `user_agent`, `ip`, `client_id` | Session list UI / audit |
+| `user_agent`, `ip_address` | Session list UI / audit (`client_id` can be added later) |
 
 Add `users.token_version BIGINT NOT NULL DEFAULT 0`. Bumping it invalidates
 every session for that user at once.
@@ -86,11 +86,16 @@ Every authenticated HTTP request and every WebSocket handshake must verify:
 3. `ver` equals `users.token_version`,
 4. the user is active and not deleted.
 
-The check is cached under `sess:{sid}` for a short TTL (default 60s, config).
-Revocation writes the database row, **deletes/invalidates the cache entry**, and
-publishes `auth:revoke` on Redis. Every node consumes that event and closes
-matching sockets with a documented close code. Long-lived sockets additionally
-revalidate every 5 minutes as a backstop.
+The check is cached under `sess:{sid}` and the user's current token version
+under `uver:{user_id}`, both for a short TTL (default 60s, config). Revocation
+writes the database row, **deletes/invalidates both `sess:{sid}` and
+`uver:{user_id}` on the local node**, and publishes `auth:revoke` with
+`{sid, user_id, reason}` on Redis. Every node consuming that event must evict
+`sess:{sid}` and `uver:{user_id}` from its own cache **in addition to** closing
+matching sockets with a documented close code. Closing sockets alone is
+insufficient: a request handled by another node could otherwise be accepted from
+a stale cache for up to the 60s TTL while the SLA claims ≤1s. Long-lived sockets
+additionally revalidate every 5 minutes as a backstop.
 
 Fail-closed rule: if the cache is unavailable, fall back to the database. If
 both are unavailable, reject authenticated requests rather than assume validity.
@@ -145,6 +150,9 @@ only for an orderly migration window and must be removed before GA.
 - Revocation matrix: logout-this-device, logout-all, deactivation, password
   change, token-version bump; each asserted at the HTTP and WebSocket layers.
 - Cache invalidation and Redis-unavailable fallback.
+- Two-node revocation: revoke a session on node A; the next HTTP request on
+  node B is rejected in ≤1s with healthy Redis, proving both nodes evicted
+  `sess:{sid}` and `uver:{user_id}` (not just closed sockets).
 - Legacy token rejection and the escape-hatch flag.
 - Session listing scoping (a user cannot list or revoke another user's sessions).
 - Audit entries for login, logout, revoke, deactivate.
