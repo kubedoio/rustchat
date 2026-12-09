@@ -49,8 +49,8 @@ done
 for node in node1 node2 node3; do
   echo "Updating ${node}..."
   
-  # Drain connections (if using a load balancer)
-  curl -X POST http://lb/admin/drain/${node}
+  # Drain connections using your load balancer's own drain/disable procedure
+  # (this repository ships no load-balancer admin API).
   
   # Wait for connections to drain
   sleep 30
@@ -63,8 +63,7 @@ for node in node1 node2 node3; do
     sleep 5
   done
   
-  # Re-enable in load balancer
-  curl -X POST http://lb/admin/enable/${node}
+  # Re-enable the node in your load balancer
 done
 ```
 
@@ -87,11 +86,11 @@ done
 ### Health Checks
 
 ```bash
-# Liveness (Kubernetes)
+# Liveness probe
 curl http://localhost:3000/api/v1/health/live
-# Expected: {"status":"ok","version":"0.5.0","uptime_seconds":3600}
+# Expected: {"status":"ok","version":"<build version>","uptime_seconds":3600}
 
-# Readiness (Kubernetes)
+# Readiness probe
 curl http://localhost:3000/api/v1/health/ready
 # Expected: 200 OK with all checks passing
 
@@ -108,22 +107,22 @@ curl http://localhost:3000/api/v1/health/stats
 
 ```bash
 # Error spikes
-kubectl logs -l app=rustchat | jq 'select(.level=="ERROR")'
+docker compose logs --no-log-prefix backend | jq 'select(.level=="ERROR")'
 
 # Slow queries
-kubectl logs -l app=rustchat | jq 'select(.fields.latency_ms > 1000)'
+docker compose logs --no-log-prefix backend | jq 'select(.fields.latency_ms > 1000)'
 
 # Authentication failures
-kubectl logs -l app=rustchat | jq 'select(.message | contains("Unauthorized"))'
+docker compose logs --no-log-prefix backend | jq 'select(.message | contains("Unauthorized"))'
 
 # WebSocket events
-kubectl logs -l app=rustchat | jq 'select(.span.name=="ws_handler")'
+docker compose logs --no-log-prefix backend | jq 'select(.span.name=="ws_handler")'
 
 # Agent runtime events
-kubectl logs -l app=rustchat | jq 'select(.target | contains("agent"))'
+docker compose logs --no-log-prefix backend | jq 'select(.target | contains("agent"))'
 
 # RAG indexing/search events
-kubectl logs -l app=rustchat | jq 'select(.target | contains("knowledge"))'
+docker compose logs --no-log-prefix backend | jq 'select(.target | contains("knowledge"))'
 ```
 
 ---
@@ -160,7 +159,7 @@ systemctl restart rustchat
 
 ```bash
 # 1. Identify error types
-kubectl logs -l app=rustchat | jq -r '.message' | sort | uniq -c | sort -rn | head -20
+docker compose logs --no-log-prefix backend | jq -r '.message' | sort | uniq -c | sort -rn | head -20
 
 # 2. Check database performance
 # Look for slow queries in PostgreSQL logs
@@ -169,10 +168,9 @@ kubectl logs -l app=rustchat | jq -r '.message' | sort | uniq -c | sort -rn | he
 redis-cli --latency -h redis
 
 # 4. Check circuit breaker states
-curl http://localhost:3000/api/v1/health/stats | jq '.circuit_breakers'
+curl -s http://localhost:3000/api/v1/health/metrics | grep circuit_breaker
 
-# 5. Scale up if needed
-kubectl scale deployment rustchat --replicas=6
+# 5. Scale up if needed (add backend replicas behind your load balancer)
 ```
 
 ### P3: Database Connection Exhaustion
@@ -205,13 +203,13 @@ systemctl restart rustchat
 curl http://localhost:3000/api/v1/health/stats | jq '.websocket_connections'
 
 # 2. Check for connection limit violations
-kubectl logs -l app=rustchat | grep "Too many connections"
+docker compose logs --no-log-prefix backend | grep "Too many connections"
 
 # 3. Check Redis pub/sub
 redis-cli PUBSUB CHANNELS | grep rustchat
 
 # 4. Check cluster heartbeat
-kubectl logs -l app=rustchat | grep "cluster heartbeat"
+docker compose logs --no-log-prefix backend | grep "cluster heartbeat"
 
 # 5. Test WebSocket directly
 websocat ws://localhost:3000/api/v1/ws -H "Authorization: Bearer TOKEN"
@@ -223,7 +221,7 @@ websocat ws://localhost:3000/api/v1/ws -H "Authorization: Bearer TOKEN"
 
 ```bash
 # 1. Check circuit breaker state for OIDC
-kubectl logs -l app=rustchat | grep "circuit.*oidc"
+docker compose logs --no-log-prefix backend | grep "circuit.*oidc"
 
 # 2. Test OIDC discovery
 curl https://accounts.google.com/.well-known/openid-configuration | jq '.authorization_endpoint'
@@ -232,7 +230,7 @@ curl https://accounts.google.com/.well-known/openid-configuration | jq '.authori
 # Verify RUSTCHAT_SITE_URL matches registered redirect URI
 
 # 4. Check for state parameter mismatches
-kubectl logs -l app=rustchat | grep "OAuth state"
+docker compose logs --no-log-prefix backend | grep "OAuth state"
 
 # 5. Reset circuit breaker (emergency)
 # Restart affected node or wait for auto-recovery
@@ -246,7 +244,7 @@ IP-based rate limits are hardcoded; they cannot be tuned via environment variabl
 
 ```bash
 # 1. Identify source of high traffic (log-based diagnostics)
-kubectl logs -l app=rustchat | grep -E "Too many (authentication|registration|WebSocket)" | jq -r '.fields.remote_addr // .ip // empty' | sort | uniq -c | sort -rn | head -10
+docker compose logs --no-log-prefix backend | grep -E "Too many (authentication|registration|WebSocket)" | jq -r '.fields.remote_addr // .ip // empty' | sort | uniq -c | sort -rn | head -10
 
 # 2. Tune the per-account login sliding window if needed
 # This only affects per-account auth throttling, not the IP-based middleware.
@@ -260,19 +258,19 @@ systemctl restart rustchat
 
 ```bash
 # 1. Confirm the runtime registered a provider
-kubectl logs -l app=rustchat | grep -E "OpenAI LLM provider registered|agent runtime disabled"
+docker compose logs --no-log-prefix backend | grep -E "OpenAI LLM provider registered|agent runtime disabled"
 
 # 2. Check provider and tool environment
-kubectl exec deploy/rustchat -- printenv | grep -E 'RUSTCHAT_OPENAI_API_KEY|OPENAI_API_KEY|TAVILY_API_KEY'
+docker compose exec backend printenv | grep -E 'RUSTCHAT_OPENAI_API_KEY|OPENAI_API_KEY|TAVILY_API_KEY'
 
 # 3. Check for LLM errors or rate limits
-kubectl logs -l app=rustchat | grep -Ei "agent|llm|rate limit|provider"
+docker compose logs --no-log-prefix backend | grep -Ei "agent|llm|rate limit|provider"
 
 # 4. Verify the agent is assigned to the channel in the admin UI
 # Admin Console > AI Agents > Agent detail > Channels
 
 # 5. Restart after adding provider keys
-kubectl rollout restart deployment/rustchat
+docker compose restart backend
 ```
 
 If the backend logs `No LLM providers configured; agent runtime disabled`, configure `RUSTCHAT_OPENAI_API_KEY` or `OPENAI_API_KEY` and restart the backend.
@@ -289,10 +287,10 @@ psql $RUSTCHAT_DATABASE_URL -c "SELECT extname FROM pg_extension WHERE extname =
 curl http://localhost:3000/api/v1/health/metrics | grep rag
 
 # 3. Check backend logs for ingestion failures
-kubectl logs -l app=rustchat | grep -Ei "knowledge|embedding|vector|sync source"
+docker compose logs --no-log-prefix backend | grep -Ei "knowledge|embedding|vector|sync source"
 
 # 4. Verify S3 access from backend configuration
-kubectl logs -l app=rustchat | grep -Ei "s3|storage"
+docker compose logs --no-log-prefix backend | grep -Ei "s3|storage"
 
 # 5. Retry sync from Admin Console > Knowledge Bases
 ```
@@ -305,7 +303,7 @@ Large RustShare folders can take seconds to minutes to index. If indexing repeat
 
 ```bash
 # 1. Check agent-related logs
-kubectl logs -l app=rustchat --since=1h | grep -Ei "agent|tokens|usage"
+docker compose logs --no-log-prefix --since 1h backend | grep -Ei "agent|tokens|usage"
 
 # 2. Disable optional web search tool if needed
 unset TAVILY_API_KEY
@@ -330,7 +328,7 @@ NEW_JWT_SECRET="$(openssl rand -base64 48)"
 # Users will be logged out as tokens become invalid
 
 # 3. Monitor for auth errors
-watch 'kubectl logs -l app=rustchat | grep -c "Invalid token"'
+watch 'docker compose logs --no-log-prefix backend | grep -c "Invalid token"'
 
 # 4. Users will naturally re-authenticate
 ```
@@ -460,7 +458,7 @@ grep -E 'RUSTCHAT_OPENAI_API_KEY|OPENAI_API_KEY|TAVILY_API_KEY|RUSTCHAT_AGENT_' 
 psql $RUSTCHAT_DATABASE_URL -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
 # Review recent agent runtime errors
-kubectl logs -l app=rustchat --since=24h | grep -Ei "agent|llm|knowledge|embedding|tool"
+docker compose logs --no-log-prefix --since 24h backend | grep -Ei "agent|llm|knowledge|embedding|tool"
 ```
 
 Maintenance checklist:
@@ -507,8 +505,8 @@ UPDATE server_config
 SET site = jsonb_set(site, '{max_simultaneous_connections}', '10')
 WHERE id = 'default';
 
-# Scale horizontally instead of vertically
-kubectl scale deployment rustchat --replicas=10
+# Scale horizontally instead of vertically by running backend replicas behind
+# your own load balancer. A single Compose host publishes the backend port once.
 ```
 
 ---
@@ -519,18 +517,18 @@ kubectl scale deployment rustchat --replicas=10
 
 1. **Immediate Actions**:
    ```bash
-   # Rotate all secrets immediately
-   kubectl create secret generic rustchat-secrets --from-literal=jwt=$(openssl rand -base64 48) --dry-run -o yaml | kubectl apply -f -
-   kubectl rollout restart deployment/rustchat
+   # Rotate all secrets immediately: update JWT/encryption keys in .env
+   # (or your secret manager), then recreate the backend container:
+   docker compose up -d backend
    ```
 
 2. **Audit**:
    ```bash
    # Check auth logs
-   kubectl logs -l app=rustchat --since=24h | jq 'select(.message | contains("auth"))'
+   docker compose logs --no-log-prefix --since 24h backend | jq 'select(.message | contains("auth"))'
    
    # Check for unusual access patterns
-   kubectl logs -l app=rustchat | jq 'select(.fields.status | tonumber > 400)'
+   docker compose logs --no-log-prefix backend | jq 'select(.fields.status | tonumber > 400)'
    ```
 
 3. **Notify**:

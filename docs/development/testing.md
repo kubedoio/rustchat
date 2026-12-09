@@ -1,6 +1,6 @@
 # Testing Model
 
-**Last updated:** 2026-05-30
+**Last updated:** 2026-12-08
 
 ---
 
@@ -12,7 +12,7 @@ rustchat uses several test layers. Backend library tests can run without live in
 |---|---|---|---|
 | Backend unit | `backend/src/` | Pure logic, mappers, auth helpers, config, realtime helpers | None |
 | Backend integration | `backend/tests/` | HTTP API, services, DB queries | PostgreSQL + Redis + S3 |
-| Compat contract | `backend/compat/tests/` | Mattermost v4 response shape validation utilities | Called from integration tests |
+| Compat contract | `backend/compat/tests/` | Mattermost v4 response shape validation helpers | None (helpers only; not a runnable test target) |
 | Frontend unit/component | `frontend/src/**/*.test.ts` | Stores, components, API behavior | None |
 | Frontend E2E | `frontend/e2e/` | Playwright browser automation | Running full stack |
 | Frontend build | `frontend` | TypeScript compilation + Vite build | None |
@@ -36,7 +36,6 @@ cargo test --lib
 ## 2. Backend Integration Tests
 
 **Location:** `backend/tests/`
-**Count:** ~170 tests (as of 2026-03-22)
 **Framework:** Rust `tokio::test`
 
 These tests start real HTTP servers against a real database and assert on full request/response cycles. They are not mocked.
@@ -78,18 +77,23 @@ cargo test -- --nocapture 2>&1 | head -100
 **Location:** `backend/compat/tests/contract_validation.rs`
 **Purpose:** Validation utility functions that check Mattermost v4 JSON response shapes
 
-This file contains helper functions (e.g., `validate_user_response`, `validate_channel_response`) that validate response field presence and format. They are **not** runnable Cargo test binaries — they are utility functions intended to be called from integration tests.
+This file contains helper functions (e.g., `validate_user_response`, `validate_channel_response`) that validate response field presence and format. They are **not** runnable Cargo test binaries and are not currently wired into an integration test target.
 
-**The actual compat CI check is the `compat.yml` workflow**, which runs an OpenAPI diff between rustchat's API spec and the Mattermost v4 spec:
+**The compat workflow (`compat.yml`)** runs on pull requests and pushes to `main` and has two jobs:
+
+- **`capabilities` (blocking):** runs `python3 tools/mm-compat/validate_capabilities.py --check`, which validates `backend/compat/capabilities.json` against the v4 route inventory and **fails on drift** between the manifest and the implemented routes.
+- **`analyze` (informational):** downloads the Mattermost OpenAPI baseline, extracts paths, and generates a path-coverage report under `tools/mm-compat/output/`. It archives the report as an artifact and **does not fail the build**.
 
 ```bash
-# compat.yml runs this automatically on PRs
-# To run the OpenAPI diff locally, see tools/mm-compat/
+cd tools/mm-compat
+./openapi/download_openapi.sh
+python openapi/extract_paths.py
+python report/merge_and_diff.py
 ```
 
-Contract schemas: `backend/compat/contracts/` — JSON/YAML schema definitions per entity type.
+Contract schemas: `backend/compat/contracts/` — JSON schema definitions per entity type.
 
-When the compat surface changes, check whether the OpenAPI diff in `compat.yml` still passes. Do not merge compat surface changes without reviewing the compat.yml output. See `docs/compatibility-scope.md` for the full compat surface definition.
+Feature availability is defined by `backend/compat/capabilities.json`, not by the report. See the capability-manifest contract at `docs/plans/production-safe-2026-12/contracts/capability-manifest.md`, plus `docs/compatibility-scope.md` and `docs/reference/compatibility-matrix.md`, for the compatibility surface definition.
 
 ---
 
@@ -141,25 +145,25 @@ Expected: exits 0 with no TypeScript errors.
 
 ---
 
-## 5. CI Gates
+## 6. CI Gates
 
 | Workflow | What it runs | Required to merge | Triggers |
 |---|---|---|---|
-| `ci.yml` | `cargo fmt`, `cargo clippy`, `cargo test --lib`, `cargo build`, frontend install/build/test, Docker validation | Yes | PR + push to `main` |
+| `ci.yml` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --lib`, frontend dependency policy/format/lint/unit/build, Docker Compose validation and image dry-runs, frontend E2E | Yes | PR + push to `main` |
 | `security.yml` | CodeQL, cargo audit, cargo deny, npm audit, dependency review | Yes | PR + push to `main` + weekly |
-| `compat.yml` | OpenAPI diff report against Mattermost v4 spec | Informational (not blocking) | PR + push to `main` |
+| `compat.yml` | Capability manifest validation (blocking) + Mattermost v4 path-coverage report artifact (informational) | Yes (capabilities job); path-coverage is informational | PR + push to `main` |
 | `dco.yml` | DCO sign-off verification | Yes | PR + push to `main` |
-| `integration.yml` | Full backend integration tests (~170 tests) with live DB/Redis/S3 | No (post-merge + nightly) | Push to `main` + nightly schedule + manual |
+| `integration.yml` | Full backend integration tests with live DB/Redis/S3 | Advisory on PRs; not merge-required | PR (backend paths) + push to `main` + nightly schedule + manual |
 | `docker-publish.yml` | Multi-arch Docker build + push to GHCR | N/A | Push to `main` and tag push |
 | `release.yml` | Changelog generation + GitHub Release + container images | N/A | `v*` tag push only |
 
 RustSec advisory checks in `security.yml` run against a pinned database; see [advisory-refresh.md](./advisory-refresh.md) for the pin, the scheduled drift report, and the refresh procedure.
 
-**Why integration tests are not required on PRs:** The full integration test suite takes several minutes and requires live infrastructure. PRs run `cargo test --lib` (unit tests) for fast feedback. Integration tests run automatically after merge to `main` and on the nightly schedule to catch regressions without slowing down the contribution flow.
+**Why integration tests are not required on PRs:** The full integration test suite takes several minutes and requires live infrastructure. PRs run `cargo test --lib` (unit tests) for fast feedback. `integration.yml` also starts the live stack for PRs that touch `backend/**` or `docker-compose.integration.yml`, but that check is advisory for merge; it runs after merge to `main` and on the nightly schedule as well.
 
 ---
 
-## 6. Test Requirements by Risk Tier
+## 7. Test Requirements by Risk Tier
 
 Per `.governance/risk-tiers.yml`:
 
@@ -173,7 +177,7 @@ For elevated changes to the compat surface: compat contract tests must pass. For
 
 ---
 
-## 7. Running the Full Test Suite Locally
+## 8. Running the Full Test Suite Locally
 
 ### Fast checks (no infrastructure needed)
 
@@ -182,7 +186,7 @@ For elevated changes to the compat surface: compat contract tests must pass. For
 cd backend && cargo test --lib
 
 # Backend formatting + linting
-cd backend && cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings
+cd backend && cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D warnings
 
 # Frontend build check
 cd frontend && npm ci --ignore-scripts && npm run apply:dependency-patches && npm run build
@@ -195,9 +199,9 @@ cd frontend && npm ci --ignore-scripts && npm run apply:dependency-patches && np
 docker compose -f docker-compose.integration.yml up -d
 
 # 2. Wait for services (or use your own wait tool)
-# PostgreSQL on localhost:55432
-# Redis on localhost:56379
-# S3 (RustFS) on localhost:59000
+# PostgreSQL on 127.0.0.1:55432
+# Redis on 127.0.0.1:56379
+# S3 (RustFS) on 127.0.0.1:59000
 
 # 3. Run backend integration tests
 cd backend
