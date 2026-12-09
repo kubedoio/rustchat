@@ -2,6 +2,7 @@
 //! automation and push notifications, plus playbook trigger handling.
 
 use crate::mattermost_compat::models as mm;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::api::AppState;
@@ -11,7 +12,8 @@ use crate::models::{
 };
 use crate::realtime::{EventType, WsBroadcast, WsEnvelope};
 use crate::repositories::{
-    ChannelRepository, FileRepository, PlaybookRepository, PostRepository, UserRepository,
+    ChannelRepository, FileRepository, MemberPushPrefs, PlaybookRepository, PostRepository,
+    UserRepository,
 };
 use crate::services::activity;
 use crate::services::posts::parse_mentions;
@@ -208,6 +210,147 @@ async fn run_post_automation(
     }
 }
 
+/// Normalise a raw push preference value.
+///
+/// `all` and `none` are preserved; everything else (`mention`, `mentions`, empty
+/// strings, unknown values) normalises to `mention`.
+fn normalize_push_level(raw: &str) -> &'static str {
+    let value = raw.trim();
+    if value.eq_ignore_ascii_case("all") {
+        "all"
+    } else if value.eq_ignore_ascii_case("none") {
+        "none"
+    } else {
+        "mention"
+    }
+}
+
+/// Resolve the effective push level for a user.
+///
+/// The product writes notification settings to several stores, so precedence is
+/// explicit and documented:
+///
+/// 1. channel `channel_members.notify_props.push`, if set and not `default`;
+/// 2. `users.notify_props.push`, if set and non-empty (v4 profile patch);
+/// 3. `user_preferences.notify_push` (web notification settings) — `all` →
+///    `all`, `mentions`/`mention` → `mention`, `none` → `none`; auto-created
+///    rows default to `mention`/`mentions`, not `all`;
+/// 4. `mention`, matching Mattermost's fallback.
+fn effective_push_level(
+    channel_push: &str,
+    user_profile_push: &str,
+    user_pref_push: Option<&str>,
+) -> &'static str {
+    let channel = channel_push.trim();
+    if !channel.is_empty() && !channel.eq_ignore_ascii_case("default") {
+        return normalize_push_level(channel);
+    }
+
+    let profile = user_profile_push.trim();
+    if !profile.is_empty() {
+        return normalize_push_level(profile);
+    }
+
+    if let Some(pref) = user_pref_push {
+        let pref = pref.trim();
+        if !pref.is_empty() {
+            return normalize_push_level(pref);
+        }
+    }
+
+    "mention"
+}
+
+/// Detect the legacy web/who mute state.
+///
+/// Those flows persist `channel_members.notify_props.mark_unread = "mention"`
+/// (and `"all"` on unmute) instead of writing `push:none`. A channel muted this
+/// way must never push, regardless of any push level.
+fn is_legacy_muted(mark_unread: &str) -> bool {
+    mark_unread.trim().eq_ignore_ascii_case("mention")
+}
+
+/// Decide whether a single user should receive a push notification.
+///
+/// * a legacy `mark_unread = mention` mute never pushes;
+/// * `none` (muted) never pushes, not even for direct messages or mentions;
+/// * `all` always pushes;
+/// * `mention` pushes for direct/group messages and for mentions, but not for
+///   ordinary channel messages.
+fn should_send_push(
+    channel_push: &str,
+    mark_unread: &str,
+    user_profile_push: &str,
+    user_pref_push: Option<&str>,
+    is_dm: bool,
+    is_mention: bool,
+) -> bool {
+    if is_legacy_muted(mark_unread) {
+        return false;
+    }
+
+    match effective_push_level(channel_push, user_profile_push, user_pref_push) {
+        "none" => false,
+        "all" => true,
+        _ => is_dm || is_mention,
+    }
+}
+
+/// Return true when any parsed mention targets the whole channel.
+///
+/// `@all`, `@channel`, and `@here` are broadcast mentions. Username resolution
+/// only handles literal usernames, so callers expand these to every candidate
+/// member. `@here` is treated as channel-wide (best-effort) in this build.
+fn contains_broadcast_mention(mentions: &[String]) -> bool {
+    mentions.iter().any(|mention| {
+        mention.eq_ignore_ascii_case("all")
+            || mention.eq_ignore_ascii_case("channel")
+            || mention.eq_ignore_ascii_case("here")
+    })
+}
+
+/// Filter candidate users down to the ones eligible for a push notification.
+///
+/// Candidates need a matching preference row (i.e. active channel membership);
+/// the sender is always excluded and duplicates are collapsed.
+fn select_push_recipients(
+    candidates: &[Uuid],
+    prefs: &[MemberPushPrefs],
+    is_dm: bool,
+    mentioned_ids: &[Uuid],
+    sender: Uuid,
+) -> Vec<Uuid> {
+    let prefs_by_user: HashMap<Uuid, &MemberPushPrefs> =
+        prefs.iter().map(|p| (p.user_id, p)).collect();
+    let mentioned: HashSet<Uuid> = mentioned_ids.iter().copied().collect();
+
+    let mut seen = HashSet::new();
+    let mut recipients = Vec::new();
+    for &candidate in candidates {
+        if candidate == sender || !seen.insert(candidate) {
+            continue;
+        }
+
+        let Some(pref) = prefs_by_user.get(&candidate) else {
+            // A candidate without a membership/prefs row must not receive a push.
+            continue;
+        };
+
+        if should_send_push(
+            &pref.channel_push,
+            &pref.mark_unread,
+            &pref.user_profile_push,
+            pref.user_pref_push.as_deref(),
+            is_dm,
+            mentioned.contains(&candidate),
+        ) {
+            recipients.push(candidate);
+        }
+    }
+
+    recipients
+}
+
 async fn send_push_notifications(
     state: &AppState,
     channel_id: Uuid,
@@ -217,94 +360,186 @@ async fn send_push_notifications(
     mentions: &[String],
     username_for_push: String,
 ) {
-    // Get channel info for push notifications
-    let channel_info = ChannelRepository::new(&state.db)
+    // Get channel info for push notifications. Push is best-effort: a failed
+    // lookup is logged and skipped, never propagated to the post write.
+    let channel_info = match ChannelRepository::new(&state.db)
         .get_channel_push_info(channel_id)
         .await
-        .ok()
-        .flatten();
+    {
+        Ok(Some(info)) => info,
+        Ok(None) => {
+            tracing::warn!(
+                channel_id = %channel_id,
+                post_id = %post_id,
+                "Skipping push notifications: channel not found"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(
+                channel_id = %channel_id,
+                post_id = %post_id,
+                error = %error,
+                "Skipping push notifications: failed to load channel info"
+            );
+            return;
+        }
+    };
 
-    if let Some((channel_name, channel_display_name, channel_type)) = channel_info {
-        let is_dm = channel_type == "direct";
-        let sender_name = username_for_push;
-        let message_preview = truncate_preview(&response.message, 100);
+    let (channel_name, channel_display_name, channel_type) = channel_info;
 
-        // Get channel members to notify
-        let members_to_notify: Vec<Uuid> = if is_dm {
-            // For DMs, notify the other participant
-            ChannelRepository::new(&state.db)
-                .get_other_dm_participant(channel_id, user_id)
-                .await
-                .unwrap_or_default()
-        } else if !mentions.is_empty() {
-            // For mentions, find the mentioned users who are channel members
-            let usernames = mentions.iter().map(|m| m.as_str()).collect::<Vec<_>>();
-            ChannelRepository::new(&state.db)
-                .get_member_ids_by_usernames(channel_id, &usernames)
-                .await
-                .unwrap_or_default()
-        } else {
-            // No mentions and not a DM - don't send push notification for regular messages
-            vec![]
+    // Direct and group messages share DM notification semantics; only 1:1
+    // DMs change the notification payload/title.
+    let is_dm = channel_type == "direct" || channel_type == "group";
+    let is_direct = channel_type == "direct";
+    let sender_name = username_for_push;
+    let message_preview = truncate_preview(&response.message, 100);
+
+    // Candidate recipients: the other DM/group participants, or every
+    // channel member for a regular channel message (mention or ordinary).
+    // Mention-level members are gated by `mentioned_ids`; `all` members get
+    // every message, including ones that mention somebody else.
+    let (candidates, mentioned_ids): (Vec<Uuid>, Vec<Uuid>) = if is_dm {
+        let participants = match ChannelRepository::new(&state.db)
+            .get_other_dm_participant(channel_id, user_id)
+            .await
+        {
+            Ok(participants) => participants,
+            Err(error) => {
+                tracing::warn!(
+                    channel_id = %channel_id,
+                    post_id = %post_id,
+                    error = %error,
+                    "Skipping push notifications: failed to load DM participants"
+                );
+                return;
+            }
+        };
+        (participants, Vec::new())
+    } else {
+        let members = match ChannelRepository::new(&state.db)
+            .get_all_member_ids(channel_id)
+            .await
+        {
+            Ok(members) => members,
+            Err(error) => {
+                tracing::warn!(
+                    channel_id = %channel_id,
+                    post_id = %post_id,
+                    error = %error,
+                    "Skipping push notifications: failed to load channel members"
+                );
+                return;
+            }
         };
 
-        // Send push notifications asynchronously with bounded concurrency
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(50));
-        for target_user_id in members_to_notify {
-            // Don't notify the sender
-            if target_user_id == user_id {
-                continue;
-            }
-
-            let display_channel_name = if !channel_display_name.is_empty() {
-                channel_display_name.clone()
-            } else {
-                channel_name.clone()
-            };
-
-            let state_clone = state.clone();
-            let sender_name_clone = sender_name.clone();
-            let message_preview_clone = message_preview.clone();
-
-            let permit = semaphore
-                .clone()
-                .acquire_owned()
+        let mentioned = if mentions.is_empty() {
+            Vec::new()
+        } else if contains_broadcast_mention(mentions) {
+            // `@all`, `@channel`, and `@here` mention every channel member.
+            members.clone()
+        } else {
+            let usernames = mentions.iter().map(|m| m.as_str()).collect::<Vec<_>>();
+            match ChannelRepository::new(&state.db)
+                .get_member_ids_by_usernames(channel_id, &usernames)
                 .await
-                .expect("semaphore closed");
-
-            tokio::spawn(async move {
-                let _permit = permit;
-                match crate::services::push_notifications::send_message_notification(
-                    &state_clone,
-                    target_user_id,
-                    channel_id,
-                    display_channel_name,
-                    sender_name_clone,
-                    message_preview_clone,
-                    is_dm,
-                    post_id,
-                )
-                .await
-                {
-                    Ok(count) if count > 0 => {
-                        tracing::debug!(
-                            user_id = %target_user_id,
-                            "Sent push notification for message"
-                        );
-                    }
-                    Ok(_) => {
-                        // No devices to notify
-                    }
-                    Err(e) => {
-                        tracing::debug!(
-                            user_id = %target_user_id,
-                            error = %e,
-                            "Failed to send push notification for message"
-                        );
-                    }
+            {
+                Ok(mentioned) => mentioned,
+                Err(error) => {
+                    tracing::warn!(
+                        channel_id = %channel_id,
+                        post_id = %post_id,
+                        error = %error,
+                        "Skipping push notifications: failed to resolve mentioned members"
+                    );
+                    return;
                 }
-            });
+            }
+        };
+
+        (members, mentioned)
+    };
+
+    // One bulk query resolves channel- and user-level push preferences.
+    let prefs = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        match ChannelRepository::new(&state.db)
+            .get_push_prefs_for_members(channel_id, &candidates)
+            .await
+        {
+            Ok(prefs) => prefs,
+            Err(error) => {
+                tracing::warn!(
+                    channel_id = %channel_id,
+                    post_id = %post_id,
+                    error = %error,
+                    "Skipping push notifications: failed to load member preferences"
+                );
+                return;
+            }
         }
+    };
+
+    let members_to_notify =
+        select_push_recipients(&candidates, &prefs, is_dm, &mentioned_ids, user_id);
+
+    // Send push notifications asynchronously with bounded concurrency
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(50));
+    for target_user_id in members_to_notify {
+        // Don't notify the sender
+        if target_user_id == user_id {
+            continue;
+        }
+
+        let display_channel_name = if !channel_display_name.is_empty() {
+            channel_display_name.clone()
+        } else {
+            channel_name.clone()
+        };
+
+        let state_clone = state.clone();
+        let sender_name_clone = sender_name.clone();
+        let message_preview_clone = message_preview.clone();
+
+        let permit = semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("semaphore closed");
+
+        tokio::spawn(async move {
+            let _permit = permit;
+            match crate::services::push_notifications::send_message_notification(
+                &state_clone,
+                target_user_id,
+                channel_id,
+                display_channel_name,
+                sender_name_clone,
+                message_preview_clone,
+                is_direct,
+                post_id,
+            )
+            .await
+            {
+                Ok(count) if count > 0 => {
+                    tracing::debug!(
+                        user_id = %target_user_id,
+                        "Sent push notification for message"
+                    );
+                }
+                Ok(_) => {
+                    // No devices to notify
+                }
+                Err(e) => {
+                    tracing::debug!(
+                        user_id = %target_user_id,
+                        error = %e,
+                        "Failed to send push notification for message"
+                    );
+                }
+            }
+        });
     }
 }
 
@@ -816,7 +1051,32 @@ async fn check_playbook_triggers(
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_preview;
+    use super::{
+        contains_broadcast_mention, effective_push_level, select_push_recipients, should_send_push,
+        truncate_preview,
+    };
+    use crate::repositories::MemberPushPrefs;
+    use uuid::Uuid;
+
+    fn prefs(user_id: Uuid, channel_push: &str, user_profile_push: &str) -> MemberPushPrefs {
+        prefs_with(user_id, channel_push, "", user_profile_push, None)
+    }
+
+    fn prefs_with(
+        user_id: Uuid,
+        channel_push: &str,
+        mark_unread: &str,
+        user_profile_push: &str,
+        user_pref_push: Option<&str>,
+    ) -> MemberPushPrefs {
+        MemberPushPrefs {
+            user_id,
+            channel_push: channel_push.to_string(),
+            mark_unread: mark_unread.to_string(),
+            user_profile_push: user_profile_push.to_string(),
+            user_pref_push: user_pref_push.map(str::to_string),
+        }
+    }
 
     #[test]
     fn truncate_preview_keeps_valid_utf8_boundaries() {
@@ -824,5 +1084,316 @@ mod tests {
         let truncated = truncate_preview(&input, 100);
 
         assert_eq!(truncated, format!("{}...", "🙂".repeat(100)));
+    }
+
+    #[test]
+    fn effective_push_level_prefers_channel_then_profile_then_web_settings() {
+        // Channel value wins when set and not `default`.
+        assert_eq!(effective_push_level("all", "none", Some("none")), "all");
+        assert_eq!(effective_push_level("none", "all", Some("all")), "none");
+        assert_eq!(
+            effective_push_level("mention", "all", Some("all")),
+            "mention"
+        );
+
+        // `default`/empty fall through to the v4 profile store.
+        assert_eq!(effective_push_level("default", "all", Some("none")), "all");
+        assert_eq!(effective_push_level("", "none", Some("all")), "none");
+
+        // Empty profile falls through to the web notification setting.
+        assert_eq!(effective_push_level("default", "", Some("all")), "all");
+        assert_eq!(effective_push_level("", "", Some("mentions")), "mention");
+        assert_eq!(effective_push_level("", "", Some("mention")), "mention");
+        assert_eq!(effective_push_level("", "", Some("none")), "none");
+
+        // No store is set: Mattermost's `mention` fallback.
+        assert_eq!(effective_push_level("", "", None), "mention");
+        assert_eq!(effective_push_level("default", "", Some("")), "mention");
+
+        // Case-insensitive and whitespace tolerant.
+        assert_eq!(effective_push_level(" ALL ", "", None), "all");
+        assert_eq!(effective_push_level("", "", Some(" NONE ")), "none");
+        assert_eq!(effective_push_level("", "MeNtIoNs", None), "mention");
+    }
+
+    #[test]
+    fn should_send_push_covers_preference_matrix() {
+        // (channel_level, user_profile_level, is_dm, is_mention, expected)
+        let cases = [
+            // DM / group DM: any level except `none` pushes, including `mention`.
+            ("all", "mention", true, false, true),
+            ("mention", "mention", true, false, true),
+            ("none", "all", true, true, false),
+            ("default", "all", true, false, true),
+            ("default", "mention", true, false, true),
+            ("default", "none", true, false, false),
+            // Mentions: `all` and `mention` push, `none` never does.
+            ("all", "none", false, true, true),
+            ("mention", "none", false, true, true),
+            ("none", "all", false, true, false),
+            ("default", "all", false, true, true),
+            ("default", "mention", false, true, true),
+            ("default", "none", false, true, false),
+            // Ordinary channel messages: only `all` pushes.
+            ("all", "mention", false, false, true),
+            ("mention", "all", false, false, false),
+            ("none", "all", false, false, false),
+            ("default", "all", false, false, true),
+            ("default", "mention", false, false, false),
+            // Absent/unknown values normalise to `mention`.
+            ("", "", false, true, true),
+            ("", "", false, false, false),
+            ("bogus", "bogus", false, true, true),
+            ("bogus", "bogus", false, false, false),
+            ("default", "bogus", false, true, true),
+            ("ALL", "", false, false, true),
+        ];
+
+        for (channel, user, is_dm, is_mention, expected) in cases {
+            assert_eq!(
+                should_send_push(channel, "", user, None, is_dm, is_mention),
+                expected,
+                "channel={channel:?} user={user:?} is_dm={is_dm} is_mention={is_mention}"
+            );
+        }
+    }
+
+    #[test]
+    fn web_notification_settings_apply_when_other_stores_are_unset() {
+        let cases = [
+            (Some("all"), true, false, true),
+            (Some("all"), false, false, true),
+            (Some("mentions"), false, true, true),
+            (Some("mentions"), false, false, false),
+            (Some("mention"), true, false, true),
+            (Some("none"), true, true, false),
+            (None, false, true, true),
+            (Some(""), false, false, false),
+        ];
+
+        for (web, is_dm, is_mention, expected) in cases {
+            assert_eq!(
+                should_send_push("", "", "", web, is_dm, is_mention),
+                expected,
+                "web={web:?} is_dm={is_dm} is_mention={is_mention}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_mark_unread_mute_suppresses_pushes_but_unmute_does_not() {
+        // Web/who mute writes mark_unread=mention without push:none.
+        assert!(!should_send_push(
+            "default",
+            "mention",
+            "all",
+            Some("all"),
+            false,
+            true
+        ));
+        assert!(!should_send_push("", "mention", "", None, true, true));
+
+        // Even an explicit channel/user push level cannot override the mute.
+        assert!(!should_send_push(
+            "all",
+            "mention",
+            "all",
+            Some("all"),
+            false,
+            true
+        ));
+
+        // Unmute writes mark_unread=all; it must not silence the member.
+        assert!(should_send_push("default", "all", "all", None, false, true));
+        assert!(should_send_push(
+            "default", "all", "mention", None, false, true
+        ));
+        assert!(!should_send_push(
+            "default", "all", "mention", None, false, false
+        ));
+    }
+
+    #[test]
+    fn broadcast_mentions_are_detected_case_insensitively() {
+        for mention in ["all", "ALL", "channel", "Channel", "here", "HERE"] {
+            assert!(
+                contains_broadcast_mention(&[mention.to_string()]),
+                "{mention} should be a broadcast mention"
+            );
+        }
+
+        assert!(contains_broadcast_mention(&[
+            "alice".to_string(),
+            "channel".to_string()
+        ]));
+        assert!(!contains_broadcast_mention(&[
+            "alice".to_string(),
+            "bob".to_string()
+        ]));
+        assert!(!contains_broadcast_mention(&[]));
+    }
+
+    #[test]
+    fn select_push_recipients_applies_prefs_and_excludes_sender() {
+        let sender = Uuid::new_v4();
+        let all_member = Uuid::new_v4();
+        let mention_member = Uuid::new_v4();
+        let muted_member = Uuid::new_v4();
+        let default_all_member = Uuid::new_v4();
+        let non_member = Uuid::new_v4();
+
+        let candidates = vec![
+            sender,
+            all_member,
+            mention_member,
+            muted_member,
+            default_all_member,
+            non_member,
+        ];
+        // `non_member` deliberately has no preference row (not a member).
+        let preferences = vec![
+            prefs(sender, "all", "all"),
+            prefs(all_member, "all", "mention"),
+            prefs(mention_member, "mention", "all"),
+            prefs(muted_member, "none", "all"),
+            prefs(default_all_member, "default", "all"),
+        ];
+
+        // Ordinary message: only members at `all`, sender/muted/mention-level excluded.
+        assert_eq!(
+            select_push_recipients(&candidates, &preferences, false, &[], sender),
+            vec![all_member, default_all_member]
+        );
+
+        // Mention: `all` and `mention` members, but never muted or the sender.
+        assert_eq!(
+            select_push_recipients(
+                &candidates,
+                &preferences,
+                false,
+                &[all_member, mention_member, muted_member],
+                sender
+            ),
+            vec![all_member, mention_member, default_all_member]
+        );
+
+        // DM: everyone who has not muted, regardless of mention level.
+        assert_eq!(
+            select_push_recipients(&candidates, &preferences, true, &[], sender),
+            vec![all_member, mention_member, default_all_member]
+        );
+    }
+
+    #[test]
+    fn select_push_recipients_mention_and_all_matrix_for_regular_channels() {
+        let sender = Uuid::new_v4();
+        let mentioned_mention = Uuid::new_v4(); // mentioned, effective `mention`
+        let mentioned_none = Uuid::new_v4(); // mentioned but muted
+        let nonmentioned_all = Uuid::new_v4(); // not mentioned, effective `all`
+        let nonmentioned_mention = Uuid::new_v4(); // not mentioned, `mention`
+
+        let candidates = vec![
+            sender,
+            mentioned_mention,
+            mentioned_none,
+            nonmentioned_all,
+            nonmentioned_mention,
+        ];
+        let preferences = vec![
+            prefs(sender, "all", "all"),
+            prefs(mentioned_mention, "mention", "all"),
+            prefs(mentioned_none, "none", "all"),
+            prefs(nonmentioned_all, "all", "mention"),
+            prefs(nonmentioned_mention, "mention", "all"),
+        ];
+
+        // Mention message: mentioned `mention` members and non-mentioned `all`
+        // members both push; muted mentioned members and non-mentioned
+        // `mention` members do not.
+        assert_eq!(
+            select_push_recipients(
+                &candidates,
+                &preferences,
+                false,
+                &[mentioned_mention, mentioned_none],
+                sender
+            ),
+            vec![mentioned_mention, nonmentioned_all]
+        );
+
+        // Ordinary message: only `all` members push, even if somebody else was
+        // mentioned in the message.
+        assert_eq!(
+            select_push_recipients(&candidates, &preferences, false, &[], sender),
+            vec![nonmentioned_all]
+        );
+    }
+
+    #[test]
+    fn broadcast_mentions_reach_mention_level_members() {
+        let sender = Uuid::new_v4();
+        let mention_member = Uuid::new_v4();
+        let all_member = Uuid::new_v4();
+        let legacy_muted_member = Uuid::new_v4();
+
+        let candidates = vec![sender, mention_member, all_member, legacy_muted_member];
+        let preferences = vec![
+            prefs(sender, "all", "all"),
+            prefs(mention_member, "mention", "all"),
+            prefs(all_member, "all", "all"),
+            prefs_with(legacy_muted_member, "", "mention", "all", None),
+        ];
+
+        // `@all`/`@channel`/`@here` expands to every candidate, so `mention`
+        // members are treated as mentioned. Legacy mute still wins.
+        assert_eq!(
+            select_push_recipients(&candidates, &preferences, false, &candidates, sender),
+            vec![mention_member, all_member]
+        );
+    }
+
+    #[test]
+    fn select_push_recipients_uses_web_notification_preferences() {
+        let sender = Uuid::new_v4();
+        let web_all = Uuid::new_v4();
+        let web_mentions = Uuid::new_v4();
+        let web_none = Uuid::new_v4();
+
+        let candidates = vec![web_all, web_mentions, web_none];
+        let preferences = vec![
+            prefs_with(web_all, "", "", "", Some("all")),
+            prefs_with(web_mentions, "", "", "", Some("mentions")),
+            prefs_with(web_none, "", "", "", Some("none")),
+        ];
+
+        // Ordinary channel message: only web `all` receives.
+        assert_eq!(
+            select_push_recipients(&candidates, &preferences, false, &[], sender),
+            vec![web_all]
+        );
+
+        // Mention: web `all` and `mentions` receive; `none` never does.
+        assert_eq!(
+            select_push_recipients(
+                &candidates,
+                &preferences,
+                false,
+                &[web_all, web_mentions],
+                sender
+            ),
+            vec![web_all, web_mentions]
+        );
+    }
+
+    #[test]
+    fn select_push_recipients_deduplicates_candidates() {
+        let sender = Uuid::new_v4();
+        let member = Uuid::new_v4();
+        let preferences = vec![prefs(member, "all", "all")];
+
+        assert_eq!(
+            select_push_recipients(&[member, member, member], &preferences, false, &[], sender),
+            vec![member]
+        );
     }
 }

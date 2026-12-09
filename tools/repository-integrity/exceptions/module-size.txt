@@ -13,3 +13,4 @@
 # "Existing code does it" is not a valid rationale.
 
 backend/src/api/v4/websocket/connection.rs	Mattermost websocket event mapping is intentionally centralized in one envelope mapper	RI-C05 exception accepted for E1-T7: additional Mattermost event shapes are mapped in the same match to keep envelope, broadcast, and permission context consistent; splitting would duplicate that context	backend/tests/ws_event_mapping.rs
+backend/src/services/posts/posting.rs	Push recipient selection, preference precedence, and broadcast-mention expansion are part of the post-creation notification flow	RI-C05 exception accepted for E1-T5a: the decision matrix and its unit tests live beside create_post so push behaviour cannot drift from post creation; focused tests in services::posts::posting and repository_push_prefs	backend/tests/repository_push_prefs.rs, services::posts::posting unit tests

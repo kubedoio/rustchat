@@ -493,7 +493,7 @@ impl<'a> UserRepository<'a> {
             Some(p) => Ok(p),
             None => {
                 sqlx::query_as::<_, crate::models::UserPreferences>(
-                    r#"INSERT INTO user_preferences (user_id) VALUES ($1) RETURNING *"#,
+                    r#"INSERT INTO user_preferences (user_id, notify_push) VALUES ($1, 'mentions') RETURNING *"#,
                 )
                 .bind(user_id)
                 .fetch_one(self.pool)
@@ -522,7 +522,7 @@ impl<'a> UserRepository<'a> {
                 enable_performance_debugging, unread_scroll_position, sync_drafts
             )
             VALUES (
-                $1, COALESCE($2, 'all'), COALESCE($3, 'all'), COALESCE($4, 'none'), COALESCE($5, true),
+                $1, COALESCE($2, 'all'), COALESCE($3, 'mentions'), COALESCE($4, 'none'), COALESCE($5, true),
                 COALESCE($6, false), COALESCE($7, 'standard'), COALESCE($8, 'unreads_first'), COALESCE($9, '12h'), $10,
                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
                 $24, $25, $26, $27, $28, $29, $30, $31

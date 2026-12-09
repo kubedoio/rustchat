@@ -963,17 +963,11 @@ async fn update_post_message(
 async fn ack_post(
     State(_state): State<AppState>,
     _auth: MmAuthUser,
-    Path(post_id): Path<String>,
-) -> ApiResult<impl IntoResponse> {
-    // Parse and validate the post ID
-    let _post_id = parse_mm_or_uuid(&post_id).ok_or_else(|| AppError::InvalidPostId)?;
-
-    // Acknowledgments are typically used for:
-    // 1. Confirming push notification receipt
-    // 2. Analytics/delivery tracking
-    // For now, we just return success - can be extended to track delivery status
-
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    Path(_post_id): Path<String>,
+) -> ApiResult<axum::response::Response> {
+    // Post acknowledgements are not persisted yet; report the standard 501
+    // instead of pretending the write succeeded.
+    Ok(super::stubs::unsupported("post_acknowledgements"))
 }
 
 #[derive(serde::Deserialize)]
