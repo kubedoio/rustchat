@@ -786,6 +786,52 @@ fn read_i32(bytes: &[u8], idx: &mut usize) -> Option<i32> {
     Some(i32::from_be_bytes(arr))
 }
 
+/// Deserializable subset of the internal channel entity used by channel events.
+/// `crate::models::Channel` is serialize-only, so decode the fields we need here.
+#[derive(serde::Deserialize)]
+struct InternalChannelPayload {
+    id: Uuid,
+    team_id: Uuid,
+    #[serde(rename = "type")]
+    channel_type: crate::models::ChannelType,
+    name: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    purpose: Option<String>,
+    #[serde(default)]
+    header: Option<String>,
+    #[serde(default)]
+    creator_id: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    #[serde(default)]
+    deleted_at: Option<DateTime<Utc>>,
+}
+
+fn channel_payload_to_mm(value: &serde_json::Value) -> Option<mm::Channel> {
+    if let Ok(payload) = serde_json::from_value::<InternalChannelPayload>(value.clone()) {
+        let channel = crate::models::Channel {
+            id: payload.id,
+            team_id: payload.team_id,
+            channel_type: payload.channel_type,
+            name: payload.name,
+            display_name: payload.display_name,
+            purpose: payload.purpose,
+            header: payload.header,
+            is_archived: payload.deleted_at.is_some(),
+            creator_id: payload.creator_id,
+            created_at: payload.created_at,
+            updated_at: payload.updated_at,
+            deleted_at: payload.deleted_at,
+        };
+        return Some(mm::Channel::from(channel));
+    }
+
+    // `channel_restored` already carries an `mm::Channel`.
+    serde_json::from_value::<mm::Channel>(value.clone()).ok()
+}
+
 /// Map internal envelope to Mattermost-compatible message
 pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
     let seq = None; // Will be assigned by actor
@@ -1022,6 +1068,114 @@ pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
                 broadcast: map_broadcast(env.broadcast.as_ref()),
             })
         }
+        "channel_created" => {
+            // Mattermost clients only receive the identifiers for this event and then
+            // fetch the channel plus the caller's membership.
+            let channel_id = extract_mm_id(env.data.get("id"));
+            if channel_id.is_empty() {
+                return None;
+            }
+            let team_id = extract_mm_id(env.data.get("team_id"));
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "channel_created".to_string(),
+                data: json!({
+                    "channel_id": channel_id,
+                    "team_id": team_id,
+                }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "channel_updated" => {
+            let mm_channel = channel_payload_to_mm(&env.data)?;
+            let channel_json = serde_json::to_string(&mm_channel).unwrap_or_default();
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "channel_updated".to_string(),
+                data: json!({ "channel": channel_json }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "channel_deleted" => {
+            // `delete_at` uses milliseconds since epoch, matching Mattermost's channel
+            // model. Producers persist the soft-delete timestamp and include it here;
+            // fall back to 0 so the field is always present.
+            let channel_id = extract_mm_id(env.data.get("channel_id"));
+            let channel_id = if channel_id.is_empty() {
+                env.channel_id.map(encode_mm_id).unwrap_or_default()
+            } else {
+                channel_id
+            };
+            let data = json!({
+                "channel_id": channel_id,
+                "team_id": extract_mm_id(env.data.get("team_id")),
+                "delete_at": env
+                    .data
+                    .get("delete_at")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or_default(),
+            });
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "channel_deleted".to_string(),
+                data,
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "channel_restored" => {
+            let channel_id = extract_mm_id(env.data.get("id"));
+            let channel_id = if channel_id.is_empty() {
+                env.channel_id.map(encode_mm_id).unwrap_or_default()
+            } else {
+                channel_id
+            };
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "channel_restored".to_string(),
+                data: json!({ "channel_id": channel_id }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "ephemeral_message" => {
+            let mm_post = if let Ok(post) = serde_json::from_value::<mm::Post>(env.data.clone()) {
+                post
+            } else if let Ok(post_resp) =
+                serde_json::from_value::<crate::models::post::PostResponse>(env.data.clone())
+            {
+                post_resp.into()
+            } else {
+                return None;
+            };
+            let post_json = serde_json::to_string(&mm_post).unwrap_or_default();
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "ephemeral_message".to_string(),
+                data: json!({ "post": post_json }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "config_updated" => {
+            // RustChat emits a single config category, not Mattermost's full
+            // `config_changed` ClientConfig, so publishing `config_changed` would
+            // replace client config with a partial object. Keep the RustChat event
+            // name (consumed by the SPA) and pass the category payload through.
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "config_updated".to_string(),
+                data: env.data.clone(),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
+        "unread_counts_updated" => {
+            // RustChat extension with no Mattermost equivalent. Keep the UUID ids so
+            // the SPA unread store (keyed by normalized UUIDs) matches its own state.
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "unread_counts_updated".to_string(),
+                data: env.data.clone(),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
+        }
         "thread_updated" => Some(mm::WebSocketMessage {
             seq,
             event: "thread_updated".to_string(),
@@ -1106,6 +1260,8 @@ pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
             data: env.data.clone(),
             broadcast: map_broadcast(env.broadcast.as_ref()),
         }),
+        // Calls signaling uses this passthrough (`custom_com.mattermost.calls_signal`);
+        // there is no `call_signal` producer to map separately.
         event_name if event_name.starts_with("custom_") => Some(mm::WebSocketMessage {
             seq,
             event: event_name.to_string(),
