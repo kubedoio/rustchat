@@ -17,6 +17,7 @@ Previously tracked gaps now implemented:
 - `POST /api/v4/posts/search`
 
 Known limitations:
+- Post edit history is exposed as an embedded `edit_history` array on `Post` objects (each entry has `timestamp` and `message`). Mattermost 9.5 instead exposes `GET /api/v4/posts/{post_id}/edit_history` returning `Post[]` and does not define an embedded `Post.edit_history` field. RustChat keeps the embedded field for E1-T8 fidelity; clients relying on the Mattermost endpoint still need that route.
 - Post search is currently a basic message search implementation, not full Mattermost advanced search parity.
 - Advanced post action endpoints that RustChat does not implement are declared `unsupported` in the capability manifest. Routes marked `"enforced": true` return explicit Mattermost-shaped `501` responses instead of success-shaped no-ops; routes still marked `"enforced": false` may return success-shaped responses until E1-T2 completes.
 - Unread mention counting uses token-boundary matching for `@user`, `@all`, `@channel`, and `@here`; persisted mention-target storage and full Mattermost notification preference parity remain future work.

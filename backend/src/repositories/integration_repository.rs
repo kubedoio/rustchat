@@ -575,7 +575,7 @@ impl<'a> IntegrationRepository<'a> {
         sqlx::query(
             r#"
             INSERT INTO posts (channel_id, user_id, message, props)
-            VALUES ($1, $2, $3, $4)
+            VALUES ($1, $2, $3, CASE WHEN jsonb_typeof($4) = 'object' THEN $4 - 'edit_history' ELSE $4 END)
             "#,
         )
         .bind(channel_id)

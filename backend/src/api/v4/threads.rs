@@ -136,6 +136,13 @@ fn group_participant_ids(rows: Vec<(Uuid, Uuid)>) -> HashMap<Uuid, Vec<Uuid>> {
     grouped
 }
 
+/// Thread participants are other users, so the sender's email must not leak.
+fn sanitize_participant(mut user: mm::User) -> mm::User {
+    user.email.clear();
+    user.email_verified = false;
+    user
+}
+
 /// Resolve Mattermost user objects for every thread in one database pass.
 pub(super) async fn thread_participants(
     state: &AppState,
@@ -150,10 +157,12 @@ pub(super) async fn thread_participants(
     user_ids.sort_unstable();
     user_ids.dedup();
 
-    let users = UserRepository::new(&state.db).get_by_ids(&user_ids).await?;
+    let users = UserRepository::new(&state.db)
+        .get_by_ids_including_deleted(&user_ids)
+        .await?;
     let users_by_id: HashMap<Uuid, mm::User> = users
         .into_iter()
-        .map(|user| (user.id, user.into()))
+        .map(|user| (user.id, sanitize_participant(user.into())))
         .collect();
 
     Ok(grouped
@@ -184,9 +193,17 @@ pub async fn get_threads_internal(
 
     let repo = PostRepository::new(state.db.clone());
 
-    let threads = repo
+    let mut threads = repo
         .list_threads_for_user_in_team(user_id, team_id, query.unread, per_page, offset)
         .await?;
+
+    let channel_ids: Vec<Uuid> = threads.iter().map(|thread| thread.channel_id).collect();
+    let member_channels: HashSet<Uuid> = repo
+        .get_member_channel_ids(user_id, &channel_ids)
+        .await?
+        .into_iter()
+        .collect();
+    threads.retain(|thread| member_channels.contains(&thread.channel_id));
 
     let total = repo
         .count_threads_for_user_in_team(user_id, team_id)
@@ -246,9 +263,17 @@ pub async fn get_all_threads_internal(
 
     let repo = PostRepository::new(state.db.clone());
 
-    let threads = repo
+    let mut threads = repo
         .list_all_threads_for_user(user_id, per_page, offset)
         .await?;
+
+    let channel_ids: Vec<Uuid> = threads.iter().map(|thread| thread.channel_id).collect();
+    let member_channels: HashSet<Uuid> = repo
+        .get_member_channel_ids(user_id, &channel_ids)
+        .await?
+        .into_iter()
+        .collect();
+    threads.retain(|thread| member_channels.contains(&thread.channel_id));
 
     let total = repo.count_all_threads_for_user(user_id).await?;
 
@@ -299,6 +324,11 @@ pub async fn get_thread_internal(
         .get_thread_for_user_in_team(thread_id, user_id, team_id)
         .await?
         .ok_or_else(|| AppError::ThreadNotFound)?;
+
+    // Same authorization boundary as post detail: a non-member must not be
+    // able to read the thread or its participant list.
+    repo.require_channel_membership(thread.channel_id, auth.user_id)
+        .await?;
 
     let mut participants = thread_participants(&state, &[thread.id]).await?;
 

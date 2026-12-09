@@ -1044,13 +1044,15 @@ async fn create_scheduled_post(
     repo.require_channel_membership(channel_id, auth.user_id)
         .await?;
 
+    let props = crate::mattermost_compat::props::sanitize_client_props(input.props.clone());
+
     let row = repo
         .create_scheduled_post(
             auth.user_id,
             channel_id,
             root_id,
             &input.message,
-            &input.props,
+            &props,
             &file_ids,
             scheduled_at,
         )
@@ -1062,7 +1064,7 @@ async fn create_scheduled_post(
         channel_id: input.channel_id,
         root_id: input.root_id,
         message: input.message,
-        props: input.props,
+        props,
         file_ids: input.file_ids,
         scheduled_at: input.scheduled_at,
         create_at: row.1.timestamp_millis(),
@@ -1126,6 +1128,8 @@ async fn update_scheduled_post(
     repo.require_channel_membership(channel_id, auth.user_id)
         .await?;
 
+    let props = crate::mattermost_compat::props::sanitize_client_props(input.props.clone());
+
     let row = repo
         .update_scheduled_post(
             scheduled_id,
@@ -1133,7 +1137,7 @@ async fn update_scheduled_post(
             channel_id,
             root_id,
             &input.message,
-            &input.props,
+            &props,
             &file_ids,
             scheduled_at,
         )
@@ -1146,7 +1150,7 @@ async fn update_scheduled_post(
         channel_id: input.channel_id,
         root_id: input.root_id,
         message: input.message,
-        props: input.props,
+        props,
         file_ids: input.file_ids,
         scheduled_at: input.scheduled_at,
         create_at: row.0.timestamp_millis(),
@@ -1239,7 +1243,7 @@ async fn create_ephemeral_post(
         original_id: "".to_string(),
         message: input.post.message,
         post_type: "ephemeral".to_string(),
-        props: input.post.props,
+        props: crate::mattermost_compat::props::sanitize_client_props(input.post.props),
         hashtags: "".to_string(),
         file_ids: input.post.file_ids,
         pending_post_id: input.post.pending_post_id,

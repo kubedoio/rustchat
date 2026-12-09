@@ -91,6 +91,19 @@ pub static WS_DROPPED_MESSAGES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(||
     .expect("metric can be created")
 });
 
+/// Best-effort identity lookups that failed while building `posted` events.
+///
+/// Missing records are expected and do not increment this counter; only real
+/// database errors do.
+pub static POSTED_IDENTITY_LOOKUP_FAILURES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    register_int_counter_vec!(
+        "rustchat_posted_identity_lookup_failures_total",
+        "Failed database lookups while enriching posted events",
+        &["field"]
+    )
+    .expect("metric can be created")
+});
+
 /// WebSocket broadcast duration
 pub static WS_BROADCAST_DURATION: LazyLock<Histogram> = LazyLock::new(|| {
     register_histogram!(

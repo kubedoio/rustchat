@@ -58,17 +58,24 @@ pub async fn build_posted_data(
         .await
     {
         Ok(Some(channel)) => channel_identity(channel),
-        Ok(None) | Err(_) => ChannelIdentity {
-            display_name: String::new(),
-            name: String::new(),
-            channel_type: String::new(),
-            team_id: String::new(),
-        },
+        Ok(None) => ChannelIdentity::empty(),
+        Err(error) => {
+            crate::telemetry::metrics::POSTED_IDENTITY_LOOKUP_FAILURES_TOTAL
+                .with_label_values(&["channel"])
+                .inc();
+            tracing::warn!(
+                post_id = %post.id,
+                channel_id = %channel_id,
+                error = %error,
+                "failed to resolve posted channel identity; event will carry empty channel fields"
+            );
+            ChannelIdentity::empty()
+        }
     };
 
     let sender_name = match sender_name.filter(|name| !name.trim().is_empty()) {
         Some(name) => name,
-        None => resolve_username(db, &post.user_id).await,
+        None => resolve_username(db, &post.id, &post.user_id).await,
     };
 
     PostedData {
@@ -81,17 +88,38 @@ pub async fn build_posted_data(
     }
 }
 
-async fn resolve_username(db: &PgPool, encoded_user_id: &str) -> String {
+impl ChannelIdentity {
+    fn empty() -> Self {
+        Self {
+            display_name: String::new(),
+            name: String::new(),
+            channel_type: String::new(),
+            team_id: String::new(),
+        }
+    }
+}
+
+async fn resolve_username(db: &PgPool, post_id: &str, encoded_user_id: &str) -> String {
     let Some(user_id) = parse_mm_or_uuid(encoded_user_id) else {
         return String::new();
     };
 
-    UserRepository::new(db)
-        .get_username(user_id)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    match UserRepository::new(db).get_username(user_id).await {
+        Ok(Some(username)) => username,
+        Ok(None) => String::new(),
+        Err(error) => {
+            crate::telemetry::metrics::POSTED_IDENTITY_LOOKUP_FAILURES_TOTAL
+                .with_label_values(&["author"])
+                .inc();
+            tracing::warn!(
+                post_id = %post_id,
+                user_id = %user_id,
+                error = %error,
+                "failed to resolve posted sender name; event will carry an empty sender name"
+            );
+            String::new()
+        }
+    }
 }
 
 #[cfg(test)]

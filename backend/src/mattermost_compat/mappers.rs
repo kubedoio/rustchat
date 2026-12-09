@@ -23,16 +23,16 @@ fn post_type_from_props(props: &serde_json::Value) -> String {
 /// mapper only surfaces history that was actually recorded. Missing or
 /// malformed history is reported as empty rather than invented.
 pub(crate) fn edit_history_from_props(props: &serde_json::Value) -> Vec<mm::PostEdit> {
-    props
-        .get("edit_history")
-        .and_then(serde_json::Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| serde_json::from_value::<mm::PostEdit>(entry.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(entries) = props.get("edit_history") else {
+        return Vec::new();
+    };
+    if !entries.is_array() {
+        return Vec::new();
+    }
+
+    // Parse the whole trail at once: a malformed entry means the stored value is
+    // not trustworthy, so expose no history rather than a partial one.
+    serde_json::from_value::<Vec<mm::PostEdit>>(entries.clone()).unwrap_or_default()
 }
 
 impl From<User> for mm::User {
@@ -491,5 +491,27 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].get("width"), Some(&serde_json::json!(1280)));
         assert_eq!(files[0].get("height"), Some(&serde_json::json!(720)));
+    }
+
+    #[test]
+    fn edit_history_requires_a_complete_valid_array() {
+        assert!(edit_history_from_props(&serde_json::json!({})).is_empty());
+        assert!(edit_history_from_props(&serde_json::json!({ "edit_history": "nope" })).is_empty());
+        assert!(edit_history_from_props(&serde_json::json!({
+            "edit_history": [
+                { "timestamp": 1, "message": "valid" },
+                { "timestamp": 2 }
+            ]
+        }))
+        .is_empty());
+
+        let history = edit_history_from_props(&serde_json::json!({
+            "edit_history": [
+                { "timestamp": 1, "message": "first" },
+                { "timestamp": 2, "message": "second" }
+            ]
+        }));
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].message, "first");
     }
 }

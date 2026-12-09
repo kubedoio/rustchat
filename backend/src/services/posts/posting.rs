@@ -555,9 +555,13 @@ pub async fn create_post(
     state: &AppState,
     user_id: Uuid,
     channel_id: Uuid,
-    input: CreatePost,
+    mut input: CreatePost,
     client_msg_id: Option<String>,
 ) -> ApiResult<PostResponse> {
+    // `edit_history` is server-owned; clients may round-trip fetched props, so
+    // strip it silently rather than rejecting the request.
+    input.props = crate::mattermost_compat::props::sanitize_optional_client_props(input.props);
+
     let root_post_id = validate_create_post(state, user_id, channel_id, &input).await?;
 
     // Validate and normalize the persisted client_msg_id (covers v4 pending_post_id path).

@@ -32,7 +32,7 @@ async fn create_call_thread_post(
     let post: CallThreadPostRow = sqlx::query_as(
         r#"
         INSERT INTO posts (channel_id, user_id, message, props, file_ids)
-        VALUES ($1, $2, $3, $4, $5)
+        VALUES ($1, $2, $3, CASE WHEN jsonb_typeof($4) = 'object' THEN $4 - 'edit_history' ELSE $4 END, $5)
         RETURNING id, created_at, seq
         "#,
     )

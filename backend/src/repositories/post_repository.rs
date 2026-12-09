@@ -135,7 +135,10 @@ impl PostRepository {
     const UPDATE_POST_WITH_HISTORY: &'static str = r#"
         UPDATE posts
         SET message = $1,
-            edited_at = NOW(),
+            edited_at = CASE
+                WHEN message IS DISTINCT FROM $1 THEN NOW()
+                ELSE edited_at
+            END,
             props = CASE
                 WHEN message IS DISTINCT FROM $1 THEN
                     jsonb_set(
@@ -144,10 +147,13 @@ impl PostRepository {
                             ELSE '{}'::jsonb
                         END,
                         '{edit_history}',
-                        COALESCE(props->'edit_history', '[]'::jsonb) ||
+                        (CASE
+                            WHEN jsonb_typeof(props->'edit_history') = 'array' THEN props->'edit_history'
+                            ELSE '[]'::jsonb
+                        END) ||
                             jsonb_build_array(jsonb_build_object(
                                 'timestamp',
-                                (extract(epoch FROM COALESCE(edited_at, created_at)) * 1000)::bigint,
+                                (floor(extract(epoch FROM COALESCE(edited_at, created_at)) * 1000))::bigint,
                                 'message',
                                 message
                             )),
@@ -642,7 +648,7 @@ impl PostRepository {
         let row = sqlx::query_as(
             r#"
             INSERT INTO scheduled_posts (user_id, channel_id, root_id, message, props, file_ids, scheduled_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, CASE WHEN jsonb_typeof($5) = 'object' THEN $5 - 'edit_history' ELSE $5 END, $6, $7)
             RETURNING id, created_at, updated_at
             "#,
         )
@@ -678,7 +684,7 @@ impl PostRepository {
             SET channel_id = $1,
                 root_id = $2,
                 message = $3,
-                props = $4,
+                props = CASE WHEN jsonb_typeof($4) = 'object' THEN $4 - 'edit_history' ELSE $4 END,
                 file_ids = $5,
                 scheduled_at = $6,
                 updated_at = NOW()
@@ -1054,6 +1060,34 @@ impl PostRepository {
     // Thread queries
     // ========================================================================
 
+    /// Return the subset of channel IDs the user is still a member of.
+    ///
+    /// Used by thread listings to hide threads whose channel membership was
+    /// revoked after the thread was followed.
+    pub async fn get_member_channel_ids(
+        &self,
+        user_id: Uuid,
+        channel_ids: &[Uuid],
+    ) -> ApiResult<Vec<Uuid>> {
+        if channel_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let rows: Vec<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT channel_id
+            FROM channel_members
+            WHERE user_id = $1 AND channel_id = ANY($2)
+            "#,
+        )
+        .bind(user_id)
+        .bind(channel_ids)
+        .fetch_all(&self.db)
+        .await?;
+
+        Ok(rows)
+    }
+
     /// Return `(thread_root_id, author_id)` pairs for the given threads.
     ///
     /// Includes the root post and its non-deleted replies, ordered oldest
@@ -1156,6 +1190,7 @@ impl PostRepository {
             FROM posts p
             JOIN thread_memberships tm ON tm.post_id = p.id
             JOIN channels c ON p.channel_id = c.id
+            JOIN channel_members cm ON cm.channel_id = p.channel_id AND cm.user_id = $1
             WHERE tm.user_id = $1
               AND tm.following = true
               AND c.team_id = $2
@@ -1182,6 +1217,7 @@ impl PostRepository {
             FROM posts p
             JOIN thread_memberships tm ON tm.post_id = p.id
             JOIN channels c ON p.channel_id = c.id
+            JOIN channel_members cm ON cm.channel_id = p.channel_id AND cm.user_id = $1
             WHERE tm.user_id = $1
               AND tm.following = true
               AND c.team_id = $2
@@ -1209,6 +1245,7 @@ impl PostRepository {
             FROM thread_memberships tm
             JOIN posts p ON tm.post_id = p.id
             JOIN channels c ON p.channel_id = c.id
+            JOIN channel_members cm ON cm.channel_id = p.channel_id AND cm.user_id = $1
             WHERE tm.user_id = $1
               AND tm.following = true
               AND c.team_id = $2
@@ -1237,6 +1274,7 @@ impl PostRepository {
                    tm.following, tm.last_read_at, tm.mention_count, tm.unread_replies_count
             FROM posts p
             JOIN thread_memberships tm ON tm.post_id = p.id
+            JOIN channel_members cm ON cm.channel_id = p.channel_id AND cm.user_id = $1
             WHERE tm.user_id = $1
               AND tm.following = true
               AND p.root_post_id IS NULL
@@ -1260,6 +1298,7 @@ impl PostRepository {
             SELECT COUNT(*)
             FROM thread_memberships tm
             JOIN posts p ON tm.post_id = p.id
+            JOIN channel_members cm ON cm.channel_id = p.channel_id AND cm.user_id = $1
             WHERE tm.user_id = $1 AND tm.following = true AND p.deleted_at IS NULL
             "#,
         )
@@ -1362,6 +1401,7 @@ impl PostRepository {
             FROM thread_memberships tm
             JOIN posts p ON tm.post_id = p.id
             JOIN channels c ON p.channel_id = c.id
+            JOIN channel_members cm ON cm.channel_id = p.channel_id AND cm.user_id = $1
             WHERE tm.user_id = $1
               AND tm.following = true
               AND c.team_id = $2
@@ -2045,7 +2085,7 @@ impl PostRepository {
         let post = sqlx::query_as::<_, crate::models::Post>(&format!(
             r#"
             INSERT INTO posts (channel_id, user_id, root_post_id, message, props, file_ids, client_msg_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, CASE WHEN jsonb_typeof($5) = 'object' THEN $5 - 'edit_history' ELSE $5 END, $6, $7)
             RETURNING {}
             "#,
             Self::POST_COLUMNS_NO_USER
@@ -2090,7 +2130,7 @@ impl PostRepository {
         let post = sqlx::query_as::<_, crate::models::Post>(&format!(
             r#"
             INSERT INTO posts (id, channel_id, user_id, root_post_id, message, props, file_ids, client_msg_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            VALUES ($1, $2, $3, $4, $5, CASE WHEN jsonb_typeof($6) = 'object' THEN $6 - 'edit_history' ELSE $6 END, $7, $8)
             RETURNING {}
             "#,
             Self::POST_COLUMNS_NO_USER
@@ -2343,7 +2383,7 @@ impl PostRepository {
         let post = sqlx::query_as::<_, crate::models::Post>(&format!(
             r#"
             INSERT INTO posts (channel_id, user_id, message, props)
-            VALUES ($1, $2, $3, $4)
+            VALUES ($1, $2, $3, CASE WHEN jsonb_typeof($4) = 'object' THEN $4 - 'edit_history' ELSE $4 END)
             RETURNING {}
             "#,
             Self::POST_COLUMNS_NO_USER
@@ -2369,7 +2409,7 @@ impl PostRepository {
         let post = sqlx::query_as::<_, crate::models::Post>(&format!(
             r#"
             INSERT INTO posts (channel_id, user_id, message, props)
-            VALUES ($1, $2, $3, $4)
+            VALUES ($1, $2, $3, CASE WHEN jsonb_typeof($4) = 'object' THEN $4 - 'edit_history' ELSE $4 END)
             RETURNING {}
             "#,
             Self::POST_COLUMNS_NO_USER
@@ -2394,7 +2434,7 @@ impl PostRepository {
         sqlx::query(
             r#"
             INSERT INTO posts (channel_id, user_id, message, props)
-            VALUES ($1, $2, $3, $4)
+            VALUES ($1, $2, $3, CASE WHEN jsonb_typeof($4) = 'object' THEN $4 - 'edit_history' ELSE $4 END)
             "#,
         )
         .bind(channel_id)
