@@ -16,8 +16,9 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY compat ./compat
 COPY migrations ./migrations
-RUN test -f Cargo.toml && test -f Cargo.lock && test -f src/main.rs
+RUN test -f Cargo.toml && test -f Cargo.lock && test -f src/main.rs && test -f compat/capabilities.json
 
 FROM builder AS app-builder
 
@@ -34,6 +35,9 @@ RUN --mount=type=cache,id=backend-cargo-registry,target=/usr/local/cargo/registr
 
 # Copy actual source
 COPY src ./src
+# The capability manifest is embedded with include_str!, so it must be
+# present in the build context at compile time.
+COPY compat ./compat
 COPY migrations ./migrations
 # COPY .sqlx ./.sqlx
 
