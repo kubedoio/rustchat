@@ -313,6 +313,25 @@ class ContractCheckTest(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertIn("tests listed by cargo", stdout)
 
+    def test_cargo_list_ignores_benches_and_merges_listings(self) -> None:
+        listing = (
+            "     Running unittests src/lib.rs (target/debug/deps/rustchat-lib)\n"
+            f"api_v4::oauth::{TEST_NAME}: test\n"
+            f"api_v4::oauth::{TEST_NAME}: test\n"
+            "api_v4::bench::throughput: bench\n"
+            "api_v4::bench::latency: benchmark\n"
+            f"api_v4::other::{TEST_NAME}: test\n"
+            "3 tests, 2 benchmarks\n"
+            "     Running tests/api_oauth.rs (target/debug/deps/api_oauth-bin)\n"
+            "not a harness line\n"
+            f"{TEST_NAME}: test\n"
+            "1 test, 0 benchmarks\n"
+        )
+        self.assertEqual(checker.cargo_test_names(listing), {TEST_NAME})
+        code, stdout, stderr = self.run_check(features(), cargo_list=listing)
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("1 tests listed by cargo", stdout)
+
     def test_cargo_list_missing_test_fails(self) -> None:
         listing = "api_v4::oauth::some_other_test: test\n"
         code, _, stderr = self.run_check(features(), cargo_list=listing)

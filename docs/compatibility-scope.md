@@ -11,8 +11,9 @@ RustChat prioritizes compatibility with Mattermost mobile and desktop clients on
 Coverage is defined by [`backend/compat/capabilities.json`](../backend/compat/capabilities.json)
 and summarised in the [compatibility matrix](./reference/compatibility-matrix.md).
 This page does not publish hand-typed endpoint or event totals. Both pages are
-checked against the manifest in CI by `tools/mm-compat/check_contract_tests.py`;
-update the manifest and these lists together, and CI fails if they disagree.
+checked against the manifest in CI by the `compat` workflow running
+`tools/mm-compat/check_contract_tests.py`; update the manifest and these lists
+together, and CI fails if they disagree.
 
 Previously tracked gaps now implemented:
 - `POST /api/v4/emoji`

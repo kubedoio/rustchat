@@ -27,7 +27,7 @@ python3 tools/mm-compat/validate_capabilities.py --check
 # Fast pre-check: named contract-test functions plus docs/manifest sync
 python3 tools/mm-compat/check_contract_tests.py
 
-# Authoritative: the tests are actually built by Cargo (Backend Check)
+# Authoritative: the tests are actually built by Cargo (Integration Tests)
 cd backend
 cargo test --all-targets -- --list > /tmp/cargo-test-list.txt
 python3 ../tools/mm-compat/check_contract_tests.py --cargo-test-list /tmp/cargo-test-list.txt

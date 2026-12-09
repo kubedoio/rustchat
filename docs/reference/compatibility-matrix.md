@@ -12,10 +12,10 @@ Coverage is defined by [`backend/compat/capabilities.json`](../../backend/compat
 That manifest is authoritative; this page does not publish hand-typed totals.
 Do not copy endpoint or event counts into documentation.
 
-The feature table below is checked against the manifest in CI by
-`tools/mm-compat/check_contract_tests.py` (capability-manifest contract §6
-check 6). Update the manifest and this table together; CI fails if they
-disagree.
+The feature table below is checked against the manifest in CI by the `compat`
+workflow running `tools/mm-compat/check_contract_tests.py` (capability-manifest
+contract §6 check 6). Update the manifest and this table together; CI fails if
+they disagree.
 
 ## Feature Status
 

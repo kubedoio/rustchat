@@ -10,8 +10,9 @@ Two contract-test modes:
   name an existing ``#[test]``/``#[tokio::test]`` function under
   ``backend/tests`` or ``backend/src`` (comments and literals are blanked by
   ``rust_scan``). Functions carrying ``#[ignore]`` are rejected.
-- ``--cargo-test-list PATH``: authoritative check against
-  ``cargo test -- --list`` output. A test that is cfg-disabled or lives in a
+- ``--cargo-test-list PATH``: authoritative built-by-Cargo check against
+  ``cargo test -- --list`` output, run in the ``Integration Tests`` workflow
+  (not a separate required check). A test that is cfg-disabled or lives in a
   target Cargo never builds is absent from that list and fails, which the
   source scan cannot detect.
 
@@ -56,7 +57,7 @@ QUALIFIER = re.compile(
 FEATURE_HEADERS = {"feature", "feature key", "capability", "feature family"}
 SCOPE_HEADERS = {"feature", "feature key", "capability", "capability key", "name"}
 LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
-CARGO_TEST = re.compile(r"^(\S+): test$")
+CARGO_LISTING = re.compile(r"^(\S+): (test|bench|benchmark)$")
 
 
 def rel(path: Path) -> str:
@@ -198,10 +199,16 @@ def check_source_scan(
 
 
 def cargo_test_names(text: str) -> set[str]:
+    """Collect `: test` names from one or more concatenated listings.
+
+    Bench harness lines (`: bench` / `: benchmark`) and any non-harness line
+    (cargo's `Running ...` banners, summary counts) are ignored. Duplicate
+    names from different targets collapse into the set.
+    """
     names: set[str] = set()
     for line in text.splitlines():
-        match = CARGO_TEST.match(line.strip())
-        if match:
+        match = CARGO_LISTING.match(line.strip())
+        if match and match.group(2) == "test":
             names.add(match.group(1).rsplit("::", 1)[-1])
     return names
 
