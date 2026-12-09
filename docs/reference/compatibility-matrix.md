@@ -10,18 +10,44 @@ For implementation details, protected paths, and contract testing workflow:
 
 Coverage is defined by [`backend/compat/capabilities.json`](../../backend/compat/capabilities.json).
 That manifest is authoritative; this page does not publish hand-typed totals.
-Do not copy endpoint or event counts into documentation; the manifest is
-authoritative and CI validation is defined by the capability-manifest contract.
+Do not copy endpoint or event counts into documentation.
 
-Unsupported feature families in the current manifest include MFA, SAML, LDAP,
-compliance export, data retention, plugins, shared channels, remote clusters,
-OAuth apps, and Elasticsearch-backed search. They are declared `unsupported`
-in [`backend/compat/capabilities.json`](../../backend/compat/capabilities.json)
-and advertised as disabled by `/api/v4/config/client`. Routes already converted
-return the standard `501` body plus `x-mm-compat: unsupported`, while routes
-still marked `"enforced": false` in the manifest may still return a
-success-shaped response until E1-T2 completes. The per-route `enforced` flag is
-authoritative; see the capability-manifest contract at
+The feature table below is checked against the manifest in CI by the `compat`
+workflow running `tools/mm-compat/check_contract_tests.py` (capability-manifest
+contract §6 check 6). Update the manifest and this table together; CI fails if
+they disagree.
+
+## Feature Status
+
+| Feature | Status |
+|---|---|
+| `calls` | Partial |
+| `compliance` | Unsupported |
+| `data_retention` | Unsupported |
+| `elasticsearch` | Unsupported |
+| `google_oauth` | Supported |
+| `ldap` | Unsupported |
+| `license` | Partial |
+| `mfa` | Unsupported |
+| `oauth_apps` | Unsupported |
+| `office365_oauth` | Partial |
+| `oidc` | Supported |
+| `plugins` | Unsupported |
+| `post_search` | Partial |
+| `remote_cluster` | Unsupported |
+| `saml` | Unsupported |
+| `shared_channels` | Unsupported |
+
+`/api/v4/config/client` derives its capability booleans from the manifest for
+the features that have a client config field (`CLIENT_CONFIG_FIELDS`).
+`post_search` is intentionally absent: it is search behaviour, not a client
+feature flag. Routes
+already converted to the unsupported contract return the standard `501` body
+plus `x-mm-compat: unsupported`, while routes still marked `"enforced": false`
+in the manifest may still return a success-shaped response until E1-T2
+completes. The per-route `enforced` flag is authoritative. See the
+[compatibility scope](../compatibility-scope.md) for the unsupported feature
+list and the capability-manifest contract at
 `docs/plans/production-safe-2026-12/contracts/capability-manifest.md`.
 
 ## Current Notes
