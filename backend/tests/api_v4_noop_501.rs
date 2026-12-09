@@ -18,7 +18,7 @@ const DETAIL_CUSTOM_PROFILE: &str =
 const DETAIL_FALLBACK: &str =
     "The requested Mattermost v4 endpoint is not available in this build.";
 
-async fn setup_user(app: &common::TestApp) -> (String, String, String) {
+async fn setup_user(app: &common::TestApp) -> (String, String, String, String) {
     let org_id = Uuid::new_v4();
     sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
         .bind(org_id)
@@ -29,7 +29,7 @@ async fn setup_user(app: &common::TestApp) -> (String, String, String) {
 
     let username = format!("noop{}", Uuid::new_v4().simple());
     let email = format!("{username}@example.com");
-    let password = "Password123!";
+    let password = format!("Pass-{}!", Uuid::new_v4().simple());
 
     app.api_client
         .post(format!("{}/api/v1/auth/register", app.address))
@@ -77,7 +77,7 @@ async fn setup_user(app: &common::TestApp) -> (String, String, String) {
         .expect("current user id should be present")
         .to_string();
 
-    (token, user_id, email)
+    (token, user_id, email, password)
 }
 
 async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
@@ -89,6 +89,14 @@ async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
             .get("x-mm-compat")
             .and_then(|value| value.to_str().ok()),
         "unsupported routes must advertise x-mm-compat: unsupported"
+    );
+    assert_eq!(
+        Some("application/json"),
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        "standard 501 responses must be application/json"
     );
 
     let body: Value = response.json().await.expect("response should be JSON");
@@ -107,7 +115,7 @@ async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
 #[tokio::test]
 async fn session_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     // These handlers always answer 501, so the path id is irrelevant. A fixed
@@ -150,7 +158,7 @@ async fn session_routes_return_standard_501() {
 #[tokio::test]
 async fn token_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     let get_routes = [
@@ -192,7 +200,7 @@ async fn token_routes_return_standard_501() {
 #[tokio::test]
 async fn post_ack_route_returns_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
 
     let response = app
         .api_client
@@ -213,7 +221,7 @@ async fn post_ack_route_returns_standard_501() {
 #[tokio::test]
 async fn legacy_helpers_and_fallback_are_normalized_to_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, email) = setup_user(&app).await;
+    let (token, _user_id, email, password) = setup_user(&app).await;
 
     // Legacy `stub_not_implemented` route (LDAP).
     let ldap_response = app
@@ -236,7 +244,7 @@ async fn legacy_helpers_and_fallback_are_normalized_to_standard_501() {
     let login = app
         .api_client
         .post(format!("{}/api/v4/users/login", app.address))
-        .json(&json!({"login_id": email, "password": "Password123!"}))
+        .json(&json!({"login_id": email, "password": password}))
         .send()
         .await
         .expect("Failed to log in as system admin");
@@ -287,4 +295,360 @@ async fn legacy_helpers_and_fallback_are_normalized_to_standard_501() {
             .and_then(|value| value.to_str().ok()),
         "non-501 v4 routes must advertise x-mm-compat: 1"
     );
+}
+
+const DETAIL_SAML: &str = "saml";
+const DETAIL_REMOTE_CLUSTER: &str = "remote_cluster";
+const DETAIL_COMPLIANCE: &str = "compliance";
+const DETAIL_DATA_RETENTION: &str = "data_retention";
+const DETAIL_IP_FILTERING: &str = "ip_filtering";
+const DETAIL_OAUTH_APPS: &str = "oauth_apps";
+const DETAIL_LICENSE: &str = "license";
+const DETAIL_TRIAL_LICENSE: &str = "trial_license";
+const DETAIL_UPGRADE: &str = "upgrade_to_enterprise";
+const DETAIL_REDIRECT: &str = "system_redirect";
+
+/// Fire a request for a stubbed route. Mutation routes send an empty JSON body
+/// so handlers that still extract one keep their signature. Path ids are fixed
+/// placeholders so tainted record ids never flow into the request URL.
+async fn assert_route_unsupported(
+    app: &common::TestApp,
+    auth: &str,
+    method: reqwest::Method,
+    path: &str,
+    detailed_error: &str,
+) {
+    let request = app
+        .api_client
+        .request(method.clone(), format!("{}{path}", app.address))
+        .header("Authorization", auth);
+    let request = if method == reqwest::Method::POST || method == reqwest::Method::PUT {
+        request.json(&json!({}))
+    } else {
+        request
+    };
+    let response = request.send().await.unwrap();
+    assert_unsupported(response, detailed_error).await;
+}
+
+#[tokio::test]
+async fn fake_json_stub_routes_return_standard_501() {
+    let app = spawn_app().await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
+    let auth = format!("Bearer {token}");
+
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+    const PUT: reqwest::Method = reqwest::Method::PUT;
+    const DELETE: reqwest::Method = reqwest::Method::DELETE;
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        // SAML certificate status.
+        (GET, "/api/v4/saml/certificate/status", DETAIL_SAML),
+        (GET, "/api/v4/saml/metadata", DETAIL_SAML),
+        // Cluster and remote-cluster invites.
+        (GET, "/api/v4/cluster/status", DETAIL_REMOTE_CLUSTER),
+        (GET, "/api/v4/remotecluster", DETAIL_REMOTE_CLUSTER),
+        (
+            GET,
+            "/api/v4/remotecluster/placeholder-remote",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            POST,
+            "/api/v4/remotecluster/placeholder-remote/generate_invite",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            POST,
+            "/api/v4/remotecluster/accept_invite",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            GET,
+            "/api/v4/remotecluster/placeholder-remote/sharedchannelremotes",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            POST,
+            "/api/v4/remotecluster/placeholder-remote/channels/placeholder-channel/invite",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            POST,
+            "/api/v4/remotecluster/placeholder-remote/channels/placeholder-channel/uninvite",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        // Compliance.
+        (GET, "/api/v4/compliance/reports", DETAIL_COMPLIANCE),
+        (POST, "/api/v4/compliance/reports", DETAIL_COMPLIANCE),
+        (
+            GET,
+            "/api/v4/compliance/reports/placeholder-report",
+            DETAIL_COMPLIANCE,
+        ),
+        (
+            GET,
+            "/api/v4/compliance/reports/placeholder-report/download",
+            DETAIL_COMPLIANCE,
+        ),
+        // Data retention.
+        (GET, "/api/v4/data_retention/policy", DETAIL_DATA_RETENTION),
+        (
+            GET,
+            "/api/v4/data_retention/policies_count",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/data_retention/policies",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/data_retention/policies/placeholder-policy",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/data_retention/policies/placeholder-policy/teams",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            POST,
+            "/api/v4/data_retention/policies/placeholder-policy/teams",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            POST,
+            "/api/v4/data_retention/policies/placeholder-policy/teams/search",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/data_retention/policies/placeholder-policy/channels",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            POST,
+            "/api/v4/data_retention/policies/placeholder-policy/channels",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            POST,
+            "/api/v4/data_retention/policies/placeholder-policy/channels/search",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/users/placeholder-user/data_retention/team_policies",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/users/placeholder-user/data_retention/channel_policies",
+            DETAIL_DATA_RETENTION,
+        ),
+        // IP filtering.
+        (GET, "/api/v4/ip_filtering", DETAIL_IP_FILTERING),
+        (GET, "/api/v4/ip_filtering/my_ip", DETAIL_IP_FILTERING),
+        // OAuth applications and outgoing connections.
+        (GET, "/api/v4/oauth/apps", DETAIL_OAUTH_APPS),
+        (POST, "/api/v4/oauth/apps", DETAIL_OAUTH_APPS),
+        (GET, "/api/v4/oauth/apps/placeholder-app", DETAIL_OAUTH_APPS),
+        (PUT, "/api/v4/oauth/apps/placeholder-app", DETAIL_OAUTH_APPS),
+        (
+            DELETE,
+            "/api/v4/oauth/apps/placeholder-app",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            GET,
+            "/api/v4/oauth/apps/placeholder-app/info",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            POST,
+            "/api/v4/oauth/apps/placeholder-app/regen_secret",
+            DETAIL_OAUTH_APPS,
+        ),
+        (POST, "/api/v4/oauth/apps/register", DETAIL_OAUTH_APPS),
+        (GET, "/api/v4/oauth/outgoing_connections", DETAIL_OAUTH_APPS),
+        (
+            POST,
+            "/api/v4/oauth/outgoing_connections",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            GET,
+            "/api/v4/oauth/outgoing_connections/placeholder-connection",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            PUT,
+            "/api/v4/oauth/outgoing_connections/placeholder-connection",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            DELETE,
+            "/api/v4/oauth/outgoing_connections/placeholder-connection",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            POST,
+            "/api/v4/oauth/outgoing_connections/validate",
+            DETAIL_OAUTH_APPS,
+        ),
+        // Commercial licence surface that any authenticated member may reach.
+        (GET, "/api/v4/license/load_metric", DETAIL_LICENSE),
+        (POST, "/api/v4/upgrade_to_enterprise", DETAIL_UPGRADE),
+        (GET, "/api/v4/upgrade_to_enterprise/status", DETAIL_UPGRADE),
+        // System redirect payload.
+        (GET, "/api/v4/redirect_location", DETAIL_REDIRECT),
+    ];
+
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &auth, method.clone(), path, detailed_error).await;
+    }
+}
+
+/// `/license/client` is the one honest licence handler: it reports an
+/// unlicensed free build instead of a fabricated commercial entitlement, so it
+/// is classified `partial` and must keep returning 200.
+#[tokio::test]
+async fn license_client_remains_partial_success() {
+    let app = spawn_app().await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
+    let auth = format!("Bearer {token}");
+
+    let current = app
+        .api_client
+        .get(format!("{}/api/v4/license/client", app.address))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, current.status().as_u16());
+    assert_eq!(
+        Some("1"),
+        current
+            .headers()
+            .get("x-mm-compat")
+            .and_then(|value| value.to_str().ok())
+    );
+    let body: Value = current.json().await.expect("license should be JSON");
+    assert_eq!(body["IsLicensed"], json!(false));
+
+    let legacy = app
+        .api_client
+        .get(format!("{}/api/v4/license/client?format=old", app.address))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, legacy.status().as_u16());
+    let body: Value = legacy.json().await.expect("legacy license should be JSON");
+    assert_eq!(body["IsLicensed"], json!("false"));
+    assert_eq!(body["SkuShortName"], json!("free"));
+}
+
+/// Log in as an existing user and return the session token. Used after a test
+/// promotes a member to `system_admin`, because permissions are resolved from
+/// the database at login time.
+async fn login_token(app: &common::TestApp, email: &str, password: &str) -> String {
+    let login = app
+        .api_client
+        .post(format!("{}/api/v4/users/login", app.address))
+        .json(&json!({"login_id": email, "password": password}))
+        .send()
+        .await
+        .expect("admin login request failed")
+        .error_for_status()
+        .expect("admin login should succeed");
+
+    login
+        .headers()
+        .get("Token")
+        .and_then(|value| value.to_str().ok())
+        .expect("login should return a Token header")
+        .to_string()
+}
+
+/// The licence and trial endpoints are `SYSTEM_MANAGE`-gated: a plain member
+/// must get 403 (never the standard 501), while a `system_admin` gets the
+/// standard 501 body. This guards against the earlier regression where the
+/// conversion to a 501 stub silently dropped the authorization check.
+#[tokio::test]
+async fn license_admin_routes_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (reqwest::Method::GET, "/api/v4/license", DETAIL_LICENSE),
+        (
+            reqwest::Method::GET,
+            "/api/v4/license/renewal",
+            DETAIL_LICENSE,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/license/renewal",
+            DETAIL_LICENSE,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/trial-license",
+            DETAIL_TRIAL_LICENSE,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/trial-license/prev",
+            DETAIL_TRIAL_LICENSE,
+        ),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        let request = app
+            .api_client
+            .request(method.clone(), format!("{}{path}", app.address))
+            .header("Authorization", &member_auth);
+        let request = if *method == reqwest::Method::POST {
+            request.json(&json!({}))
+        } else {
+            request
+        };
+        let response = request.send().await.unwrap();
+        assert_eq!(
+            403,
+            response.status().as_u16(),
+            "plain member must be forbidden on {path}"
+        );
+        assert_ne!(
+            Some("unsupported"),
+            response
+                .headers()
+                .get("x-mm-compat")
+                .and_then(|value| value.to_str().ok()),
+            "forbidden responses must never use the unsupported body for {path}"
+        );
+        let body: Value = response.json().await.expect("403 response should be JSON");
+        assert_eq!(
+            body["error"]["code"],
+            json!("FORBIDDEN"),
+            "member response for {path} must be a FORBIDDEN error"
+        );
+    }
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
 }

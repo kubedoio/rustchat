@@ -560,9 +560,9 @@ fn ensure_manage_system(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiRes
 async fn get_license_legacy(
     State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<axum::response::Response> {
     ensure_manage_system(&auth)?;
-    Ok(Json(serde_json::json!({})))
+    Ok(crate::api::v4::stubs::unsupported("license"))
 }
 
 /// POST /license
@@ -597,32 +597,27 @@ async fn remove_license(
 async fn get_license_renewal_link(
     State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<axum::response::Response> {
     ensure_manage_system(&auth)?;
-
-    Ok(Json(serde_json::json!({
-        "renewal_link": ""
-    })))
+    Ok(crate::api::v4::stubs::unsupported("license"))
 }
 
 /// Legacy compatibility shim for historical RustChat behavior.
 async fn get_license_renewal_link_legacy(
     State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<axum::response::Response> {
     ensure_manage_system(&auth)?;
-    Ok(Json(serde_json::json!({
-        "renewal_link": ""
-    })))
+    Ok(crate::api::v4::stubs::unsupported("license"))
 }
 
 /// POST /trial-license
 async fn trial_license(
     State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<axum::response::Response> {
     ensure_manage_system(&auth)?;
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    Ok(crate::api::v4::stubs::unsupported("trial_license"))
 }
 
 #[derive(Serialize)]
@@ -889,16 +884,16 @@ async fn get_timezones() -> ApiResult<Json<Vec<String>>> {
 async fn get_prev_trial_license(
     State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<axum::response::Response> {
     ensure_manage_system(&auth)?;
-    Ok(Json(serde_json::json!({})))
+    Ok(crate::api::v4::stubs::unsupported("trial_license"))
 }
 
 async fn get_client_license_load_metric(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("license"))
 }
 
 async fn get_analytics_old(
@@ -939,22 +934,22 @@ async fn ack_notification(
 async fn get_redirect_location(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"location": ""})))
+) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("system_redirect"))
 }
 
 async fn upgrade_plan(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("upgrade_to_enterprise"))
 }
 
 async fn get_upgrade_status(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("upgrade_to_enterprise"))
 }
 
 async fn get_upgrade_allowed(

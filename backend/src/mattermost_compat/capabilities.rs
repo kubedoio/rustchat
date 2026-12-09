@@ -178,13 +178,14 @@ mod tests {
     use super::*;
     use FeatureStatus::{Partial, Supported, Unsupported};
 
-    const EXPECTED: [(&str, FeatureStatus); 15] = [
+    const EXPECTED: [(&str, FeatureStatus); 16] = [
         ("calls", Partial),
         ("compliance", Unsupported),
         ("data_retention", Unsupported),
         ("elasticsearch", Unsupported),
         ("google_oauth", Supported),
         ("ldap", Unsupported),
+        ("license", Partial),
         ("mfa", Unsupported),
         ("oauth_apps", Unsupported),
         ("office365_oauth", Partial),
@@ -201,7 +202,7 @@ mod tests {
         let manifest = parse_manifest(EMBEDDED_MANIFEST).expect("embedded manifest must parse");
         assert_eq!(manifest.schema_version, 1);
         assert_eq!(manifest.mm_compat_version, "9.5.0");
-        assert_eq!(manifest.updated_at, "2026-12-08");
+        assert_eq!(manifest.updated_at, "2026-12-09");
         assert_eq!(manifest.features.len(), EXPECTED.len());
         for (key, expected) in EXPECTED {
             assert_eq!(
