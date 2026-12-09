@@ -21,6 +21,13 @@ async fn main() -> anyhow::Result<()> {
     // Initialize telemetry (logging/tracing)
     telemetry::init(&config.log_level);
 
+    // Refuse to start with a malformed capability manifest so clients never
+    // receive inconsistent compatibility flags.
+    if let Err(error) = rustchat::mattermost_compat::capabilities::validate() {
+        tracing::error!(error = %error, "invalid capability manifest; refusing to start");
+        return Err(anyhow::Error::new(error));
+    }
+
     info!("Starting rustchat server v{}", env!("CARGO_PKG_VERSION"));
 
     // Connect to database and run migrations

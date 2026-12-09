@@ -3,17 +3,21 @@
 #
 # GitHub uses the LAST matching pattern. Keep broad rules before their more
 # specific overrides.
+#
+# NOTE: @zoorpha is a maintainer co-owner of every path so that review can be
+# satisfied while both maintainer accounts remain active. This does not relax
+# branch protection: a code-owner approval is still required for every change.
 
 # Default owner for all unmatched paths
-*                                @senolcolak
+*                                @senolcolak @zoorpha
 
 # Backend (Rust API server + push proxy)
-/backend/src/                    @senolcolak
-/backend/migrations/             @senolcolak
-/push-proxy/                     @senolcolak
+/backend/src/                    @senolcolak @zoorpha
+/backend/migrations/             @senolcolak @zoorpha
+/push-proxy/                     @senolcolak @zoorpha
 
 # Frontend (Vue 3 SPA)
-/frontend/                       @senolcolak
+/frontend/                       @senolcolak @zoorpha
 
 # Mattermost Compatibility (specific overrides after broad backend ownership)
 /backend/compat/                 @senolcolak @zoorpha
@@ -22,15 +26,15 @@
 /tools/mm-compat/                @senolcolak @zoorpha
 
 # CI / Infrastructure
-/.github/                        @senolcolak
+/.github/                        @senolcolak @zoorpha
 /.github/CODEOWNERS              @senolcolak @zoorpha
-/docker/                         @senolcolak
-/scripts/                        @senolcolak
+/docker/                         @senolcolak @zoorpha
+/scripts/                        @senolcolak @zoorpha
 
 # Docs and agent guidelines — broad rule first
-/docs/                           @senolcolak
-/AGENTS.md                       @senolcolak
-/CLAUDE.md                       @senolcolak
+/docs/                           @senolcolak @zoorpha
+/AGENTS.md                       @senolcolak @zoorpha
+/CLAUDE.md                       @senolcolak @zoorpha
 
 # Governance and architectural decisions — specific overrides last
 /.governance/                    @senolcolak @zoorpha
