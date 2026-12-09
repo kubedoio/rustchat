@@ -96,9 +96,22 @@ percentages ("41/41", "8/8") are removed unless a test produces them.
 
 ### Migration of false-success handlers
 
-Every handler currently returning success without doing work is either
-implemented for real (when the work belongs to another Production-safe epic) or
-converted to `501` in this change. There is no third state.
+Every handler currently returning success without doing work must end in one of
+two honest states: implemented for real (when the work belongs to another
+Production-safe epic) or converted to `501`. Conversion is staged because the v4
+surface is large:
+
+- **E1-T2a** converts the mobile-critical session, personal-token and post
+  acknowledgement routes.
+- **E1-T2b** converts every remaining route flagged by the manifest stub scan,
+  including the non-empty fake-JSON handlers.
+
+While a flagged route is still a success-shaped stub it must be recorded in the
+manifest with `"enforced": false` (contract §2). That flag is machine-checkable
+debt, not an accepted end state: `validate_capabilities.py --strict` fails while
+any `enforced: false` entry remains, and that command becomes a required gate
+before the Production-safe release is declared. Advertising is already honest in
+the meantime because `/api/v4/config/client` reports the feature as unavailable.
 
 ## Consequences
 
