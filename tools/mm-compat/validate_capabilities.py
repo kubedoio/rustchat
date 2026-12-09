@@ -1,9 +1,24 @@
 #!/usr/bin/env python3
 """Validate the capability manifest against the v4 route inventory.
+
 Contract: docs/plans/production-safe-2026-12/contracts/capability-manifest.md
 ADR: docs/adr/ADR-010-capability-advertisement-and-compatibility-honesty.md
-Standard library only; exits non-zero on schema, route, stub, version or
-/config/client drift.
+
+The route scanner is heuristic, not a proof of completeness. It detects
+structural stubs (``stub_not_implemented``/``unsupported`` helpers, empty
+results, ``status_ok`` no-ops, 501 literals) and small status-only success
+literals such as ``json!({"status": "OK"})``. It follows local helper calls up
+to three levels. It cannot prove that a handler implements the full Mattermost
+semantics, nor does it execute handlers: a route absent from
+``route_overrides`` and not matched by a heuristic marker is treated as
+supported.
+
+Runtime ``GET /api/v4/config/client`` output is covered by Rust tests in
+``backend/src/mattermost_compat``; this validator only checks that the manifest
+and the route inventory agree and that the documented client mapping is
+internally consistent.
+
+Standard library only; exits non-zero on schema, route, stub or version drift.
 """
 from __future__ import annotations
 import argparse, ast, datetime as dt, json, re, sys
@@ -33,6 +48,13 @@ EMPTY_RESULT = re.compile(
     r"(?:Ok\s*\(\s*)?Json\s*\(\s*(?:vec!\s*\[\s*\]|"
     r"(?:serde_json::)?json!\s*\(\s*\{\s*\}\s*\))\s*\)"
 )
+JSON_OBJECT_CALL = re.compile(r"(?:serde_json::)?json!\s*\(")
+SUCCESS_LITERAL_KEYS = {"status", "success", "message", "msg", "detail", "detailed_error"}
+LITERAL_VALUE = re.compile(
+    r'^(?:"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)$',
+    re.S,
+)
+STATUS_501 = re.compile(r"StatusCode::from_u16\s*\(\s*501\s*\)|\(\s*501\s*,")
 WORK = re.compile(
     r"sqlx::|Repository|repo\.|state\.|\.fetch_|\.execute\("
     r"|\.query\(|WsBroadcast|services::|service\."
@@ -61,6 +83,28 @@ def match_pair(code_text: str, start: int, opening: str, closing: str) -> int:
             depth -= 1
             if depth == 0: return i
     return -1
+def match_json_object(text: str, start: int) -> int:
+    """Match braces from `start`, ignoring braces inside string literals."""
+    depth = 0
+    in_string = escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
 def split_args(clean_text: str, code_text: str) -> list[str]:
     args: list[str] = []
     depth = start = 0
@@ -80,11 +124,85 @@ def string_literal(value: str) -> str:
     if not isinstance(parsed, str):
         raise ValidationError(f"expected a string literal, got {value!r}")
     return parsed
-def scan_source(src: Path) -> tuple[dict[str, tuple[str, Path]], dict[str, list[tuple[Path, str]]]]:
+def json_entries(content: str) -> list[tuple[str, str]] | None:
+    """Split the top-level entries of a JSON-ish object body, or return None.
+
+    This is not a full JSON parser: it understands quoted keys, string values,
+    numbers, booleans and null. Nested values are kept as their raw text.
+    """
+    entries: list[tuple[str, str]] = []
+    index = 0
+    length = len(content)
+    while index < length:
+        while index < length and content[index] in " \t\r\n,":
+            index += 1
+        if index >= length:
+            break
+        match = re.match(r'"((?:\\.|[^"\\])*)"', content[index:])
+        if not match:
+            return None
+        key = match.group(1)
+        index += match.end()
+        while index < length and content[index].isspace():
+            index += 1
+        if index >= length or content[index] != ":":
+            return None
+        index += 1
+        start = index
+        depth = 0
+        in_string = escaped = False
+        while index < length:
+            char = content[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+            elif char == '"':
+                in_string = True
+            elif char in "[{":
+                depth += 1
+            elif char in "]}":
+                depth -= 1
+            elif char == "," and depth == 0:
+                break
+            index += 1
+        value = content[start:index].strip()
+        if not value:
+            return None
+        entries.append((key, value))
+    return entries
+def success_literal(body: str) -> bool:
+    """Detect a direct status-only success literal, independent of real work."""
+    for match in JSON_OBJECT_CALL.finditer(body):
+        open_paren = body.find("(", match.start())
+        brace = body.find("{", open_paren)
+        if brace < 0 or body[open_paren + 1:brace].strip():
+            continue
+        end = match_json_object(body, brace)
+        if end < 0:
+            continue
+        entries = json_entries(body[brace + 1:end])
+        if not entries:
+            continue
+        keys = {key.lower() for key, _ in entries}
+        if keys <= SUCCESS_LITERAL_KEYS and all(
+            LITERAL_VALUE.match(value) for _, value in entries
+        ):
+            return True
+    return False
+def scan_source(
+    src: Path,
+) -> tuple[
+    dict[str, tuple[str, Path]],
+    dict[str, list[tuple[Path, str, str]]],
+]:
     files = sorted(src.rglob("*.rs"))
     if not files: raise ValidationError(f"no .rs files under {src}")
     routes: dict[str, tuple[str, Path]] = {}
-    functions: dict[str, list[tuple[Path, str]]] = {}
+    functions: dict[str, list[tuple[Path, str, str]]] = {}
     for path in files:
         clean_text = clean(path.read_text(encoding="utf-8"))
         code_text = mask_literals(clean_text)
@@ -119,13 +237,16 @@ def scan_source(src: Path) -> tuple[dict[str, tuple[str, Path]], dict[str, list[
             if brace < 0 or ";" in code_text[match.end():brace]: continue
             end = match_pair(code_text, brace, "{", "}")
             if end < 0: raise ValidationError(f"{path}: unterminated fn {match.group(1)}")
-            functions.setdefault(match.group(1), []).append((path, code_text[brace:end + 1]))
+            functions.setdefault(match.group(1), []).append(
+                (path, clean_text[brace:end + 1], code_text[brace:end + 1])
+            )
     return routes, functions
 def module_parts(path: Path, src: Path) -> list[str]:
     parts = list(path.relative_to(src).with_suffix("").parts)
     return parts[:-1] if parts and parts[-1] == "mod" else parts
 def resolve_handler(handler: str, route_file: Path, src: Path,
-                    functions: dict[str, list[tuple[Path, str]]]) -> tuple[Path, str]:
+                    functions: dict[str, list[tuple[Path, str, str]]]
+                    ) -> tuple[Path, str, str]:
     name = handler.split("::")[-1].strip()
     candidates = functions.get(name, [])
     if not candidates:
@@ -145,7 +266,8 @@ def resolve_handler(handler: str, route_file: Path, src: Path,
     raise ValidationError(
         f"{route_file}: handler `{handler}` is ambiguous ({len(candidates)} definitions)")
 def resolve_callee(name: str, from_file: Path,
-                   functions: dict[str, list[tuple[Path, str]]]) -> tuple[Path, str] | None:
+                   functions: dict[str, list[tuple[Path, str, str]]]
+                   ) -> tuple[Path, str, str] | None:
     """Resolve a local function call; return None when missing or ambiguous."""
     candidates = functions.get(name, [])
     if len(candidates) == 1: return candidates[0]
@@ -153,35 +275,45 @@ def resolve_callee(name: str, from_file: Path,
     if len(own) == 1: return own[0]
     siblings = [item for item in candidates if item[0].parent == from_file.parent]
     return siblings[0] if len(siblings) == 1 else None
-def direct_markers(body: str, method: str) -> list[str]:
+def direct_markers(clean_body: str, masked_body: str, method: str) -> list[str]:
     markers: list[str] = []
-    if "stub_not_implemented(" in body: markers.append("stub_not_implemented")
-    if "unimplemented(" in body: markers.append("unimplemented")
-    if "stubs::unsupported(" in body or UNSUPPORTED.search(body): markers.append("unsupported")
-    if "StatusCode::NOT_IMPLEMENTED" in body: markers.append("not_implemented")
-    if EMPTY_RESULT.search(body): markers.append("empty_result")
-    if method in MUTATIONS and STATUS_OK.search(body): markers.append("status_ok_noop")
+    if "stub_not_implemented(" in masked_body: markers.append("stub_not_implemented")
+    if "unimplemented(" in masked_body: markers.append("unimplemented")
+    if "stubs::unsupported(" in masked_body or UNSUPPORTED.search(masked_body):
+        markers.append("unsupported")
+    if "StatusCode::NOT_IMPLEMENTED" in masked_body or STATUS_501.search(masked_body):
+        markers.append("not_implemented")
+    if EMPTY_RESULT.search(masked_body): markers.append("empty_result")
+    if method in MUTATIONS and STATUS_OK.search(masked_body): markers.append("status_ok_noop")
+    if success_literal(clean_body): markers.append("success_literal")
     return markers
-def classify(body: str, method: str) -> list[str]:
-    """Direct stub markers. Any real work disqualifies a handler from being a stub."""
-    return [] if REAL_WORK.search(body) else direct_markers(body, method)
-def markers_for(body: str, method: str, from_file: Path,
-                functions: dict[str, list[tuple[Path, str]]],
+def markers_for(clean_body: str, masked_body: str, method: str, from_file: Path,
+                functions: dict[str, list[tuple[Path, str, str]]],
                 depth: int = 3, seen: frozenset = frozenset()) -> set[str]:
     """Union stub markers, following local helper calls up to three levels.
 
-    A top-level handler may `.await` a local helper; a helper body that does
-    real work contributes no markers, so real implementations stay non-stubs.
+    Direct markers are always collected, even when the body performs real work:
+    a handler that does I/O and then returns a hardcoded success object is
+    still a stub candidate. Helper traversal is only done when the body has no
+    repository/query/broadcast work, so real implementations that call internal
+    helpers are not misclassified. The scan is heuristic; see the module
+    docstring for its limits.
     """
-    if (WORK if depth == 3 else REAL_WORK).search(body):
-        return set()
-    markers = set(direct_markers(body, method))
+    markers = set(direct_markers(clean_body, masked_body, method))
+    if (WORK if depth == 3 else REAL_WORK).search(masked_body):
+        # Real work suppresses ordinary stub markers, but a hardcoded success
+        # literal is still reported. Keep a directly present 501 marker too so
+        # a mixed 501/success handler can be rejected in `--check`.
+        if "success_literal" not in markers:
+            return set()
+        return {marker for marker in markers
+                if marker == "success_literal" or marker in REAL_501_MARKERS}
     if depth <= 0: return markers
-    for match in CALL.finditer(body):
+    for match in CALL.finditer(masked_body):
         callee = resolve_callee(match.group(1), from_file, functions)
         key = (callee[0], match.group(1)) if callee else None
         if callee is None or key in seen: continue
-        markers |= markers_for(callee[1], method, callee[0], functions,
+        markers |= markers_for(callee[1], callee[2], method, callee[0], functions,
                                depth - 1, seen | {key})
     return markers
 def check_schema(manifest: object, errors: list[str]) -> None:
@@ -207,38 +339,59 @@ def check_schema(manifest: object, errors: list[str]) -> None:
     if not isinstance(features, dict) or not features:
         bad("features must be a non-empty object"); return
     text = lambda value: isinstance(value, str) and bool(value.strip())
-    required = {"supported": ("since", "contract_test"),
-                "partial": ("since", "reason"), "unsupported": ("reason",)}
+    feature_fields = {"status", "since", "client_visible", "note", "reason", "contract_test"}
     for key, feature in features.items():
         if not isinstance(feature, dict):
             bad(f"feature `{key}` must be an object"); continue
+        for field in sorted(set(feature) - feature_fields):
+            bad(f"feature `{key}` has unknown field {field!r}")
         status = feature.get("status")
         if status not in STATUSES:
             bad(f"feature `{key}` has invalid status {status!r}"); continue
         if not isinstance(feature.get("note"), str):
             bad(f"feature `{key}` must have a string note")
-        for field in required[status]:
-            if not text(feature.get(field)):
-                bad(f"feature `{key}` ({status}) requires {field}")
-        if status == "unsupported" and feature.get("contract_test") is not None:
-            bad(f"feature `{key}` (unsupported) forbids contract_test")
         if "client_visible" in feature and not isinstance(feature["client_visible"], bool):
             bad(f"feature `{key}` client_visible must be a boolean")
+        for field in ("since", "contract_test", "reason"):
+            if feature.get(field) is not None and not isinstance(feature[field], str):
+                bad(f"feature `{key}` {field} must be a string when present")
+        if status == "supported":
+            if not text(feature.get("since")):
+                bad(f"feature `{key}` (supported) requires since")
+            if not text(feature.get("contract_test")):
+                bad(f"feature `{key}` (supported) requires contract_test")
+        elif status == "partial":
+            if not text(feature.get("since")):
+                bad(f"feature `{key}` (partial) requires since")
+            if not text(feature.get("reason")):
+                bad(f"feature `{key}` (partial) requires reason")
+        else:
+            if feature.get("since") is not None:
+                bad(f"feature `{key}` (unsupported) forbids since")
+            if feature.get("contract_test") is not None:
+                bad(f"feature `{key}` (unsupported) forbids contract_test")
+            if not text(feature.get("reason")):
+                bad(f"feature `{key}` (unsupported) requires reason")
     overrides = manifest.get("route_overrides", {})
     if not isinstance(overrides, dict):
         bad("route_overrides must be an object"); return
+    override_fields = {"status", "reason", "replaces", "enforced"}
     for key, override in overrides.items():
         if not isinstance(key, str) or not OVERRIDE_KEY.match(key):
             bad(f"route_overrides key {key!r} must be 'METHOD /path'")
         elif not isinstance(override, dict):
             bad(f"route_overrides[{key!r}] must be an object")
-        elif override.get("status") not in STATUSES or override["status"] == "supported":
+            continue
+        for field in sorted(set(override) - override_fields):
+            bad(f"route_overrides[{key!r}] has unknown field {field!r}")
+        status = override.get("status")
+        if status not in STATUSES or status == "supported":
             bad(f"route_overrides[{key!r}] has invalid status")
-        elif not text(override.get("reason")):
+        if not text(override.get("reason")):
             bad(f"route_overrides[{key!r}] requires a reason")
-        elif "replaces" in override and not isinstance(override["replaces"], str):
+        if "replaces" in override and not isinstance(override["replaces"], str):
             bad(f"route_overrides[{key!r}] replaces must be a string")
-        if isinstance(override, dict) and not isinstance(override.get("enforced"), bool):
+        if not isinstance(override.get("enforced"), bool):
             bad(f"route_overrides[{key!r}] requires boolean enforced")
 def check_config(manifest: dict, errors: list[str]) -> None:
     features = manifest.get("features", {})
@@ -276,10 +429,14 @@ def main(argv: list[str] | None = None) -> int:
     markers: dict[str, set[str]] = {}
     for key, (handler, route_file) in routes.items():
         try:
-            source_file, body = resolve_handler(handler, route_file, args.src, functions)
+            source_file, clean_body, masked_body = resolve_handler(
+                handler, route_file, args.src, functions
+            )
         except ValidationError as exc:
             errors.append(str(exc)); continue
-        markers[key] = markers_for(body, key.split(" ", 1)[0], source_file, functions)
+        markers[key] = markers_for(
+            clean_body, masked_body, key.split(" ", 1)[0], source_file, functions
+        )
     stubs = [key for key, found in markers.items() if found]
     if isinstance(manifest, dict) and isinstance(manifest.get("features"), dict):
         if isinstance(overrides, dict):
@@ -294,12 +451,19 @@ def main(argv: list[str] | None = None) -> int:
             enforced = override.get("enforced")
             if not isinstance(enforced, bool):
                 continue
-            returns_501 = bool(markers.get(key, set()) & REAL_501_MARKERS)
-            if enforced and not returns_501:
+            found = markers.get(key, set())
+            returns_501 = bool(found & REAL_501_MARKERS)
+            success_shaped = bool(found & {"success_literal", "empty_result", "status_ok_noop"})
+            if enforced and returns_501 and success_shaped:
+                errors.append(
+                    f"route override `{key}` is enforced but its handler is mixed "
+                    "501/success; enforced must be false"
+                )
+            elif enforced and not returns_501:
                 errors.append(
                     f"route override `{key}` is enforced but its handler is success-shaped"
                 )
-            elif returns_501 and not enforced:
+            elif not enforced and returns_501 and not success_shaped:
                 errors.append(
                     f"route override `{key}` is pending but its handler already returns 501"
                 )
@@ -307,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
         pending_count = sum(1 for o in overrides.values() if isinstance(o, dict) and o.get("enforced") is False)
         if args.strict and pending_count:
             errors.append(
-                f"strict mode: {pending_count} route overrides are still success-shaped stubs pending E1-T2"
+                f"strict mode: {pending_count} route overrides are still enforced=false pending E1-T2"
             )
     if errors:
         for message in sorted(set(errors)):

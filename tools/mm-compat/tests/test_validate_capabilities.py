@@ -28,10 +28,45 @@ pub fn router() -> Router<()> {
         .route("/gone", get(gone_handler))
         .route("/delegated", post(delegated_handler))
         .route("/helper-real", get(helper_real_handler))
+        .route("/status-stub", post(status_stub_handler))
+        .route("/helper-success", get(helper_success_handler))
+        .route("/mixed", get(mixed_handler))
+        .route("/from-u16", get(from_u16_handler))
+        .route("/tuple-501", get(tuple_501_handler))
 }
 
 async fn stub_handler() -> Json<Value> {
     Ok(Json(json!({})))
+}
+
+async fn status_stub_handler() -> Json<Value> {
+    Ok(Json(serde_json::json!({"status": "OK"})))
+}
+
+async fn helper_success_handler() -> Json<Value> {
+    helper_success_inner().await
+}
+
+async fn helper_success_inner() -> Json<Value> {
+    let value = load().await;
+    let _ = value;
+    Ok(Json(serde_json::json!({"success": true})))
+}
+
+async fn mixed_handler() -> impl IntoResponse {
+    if false {
+        (StatusCode::NOT_IMPLEMENTED, Json(json!({"status_code": 501})))
+    } else {
+        (StatusCode::OK, Json(json!({"status": "OK"})))
+    }
+}
+
+async fn from_u16_handler() -> impl IntoResponse {
+    (StatusCode::from_u16(501).unwrap(), Json(json!({"status_code": 501})))
+}
+
+async fn tuple_501_handler() -> impl IntoResponse {
+    (501, Json(json!({"status_code": 501})))
 }
 
 async fn real_handler() -> Json<Value> {
@@ -106,6 +141,36 @@ def valid_override() -> dict:
             "reason": "delegates to a 501 helper",
             "replaces": "501",
         },
+        "POST /status-stub": {
+            "status": "unsupported",
+            "enforced": False,
+            "reason": "direct status-only success literal",
+            "replaces": "success-shaped stub; see E1-T2",
+        },
+        "GET /helper-success": {
+            "status": "unsupported",
+            "enforced": False,
+            "reason": "helper does I/O and returns a hardcoded success object",
+            "replaces": "success-shaped stub; see E1-T2",
+        },
+        "GET /mixed": {
+            "status": "unsupported",
+            "enforced": False,
+            "reason": "mixed 501 and success branches",
+            "replaces": "success-shaped stub; see E1-T2",
+        },
+        "GET /from-u16": {
+            "status": "unsupported",
+            "enforced": True,
+            "reason": "StatusCode::from_u16(501)",
+            "replaces": "already returns 501",
+        },
+        "GET /tuple-501": {
+            "status": "unsupported",
+            "enforced": True,
+            "reason": "(501, ...) tuple return",
+            "replaces": "already returns 501",
+        },
     }
 
 
@@ -142,6 +207,62 @@ class ValidatorTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "route override `POST /delegated` is pending but its handler already returns 501",
+            stderr,
+        )
+
+    def test_direct_success_literal_requires_override(self) -> None:
+        code, stderr = self.run_validator(base_manifest())
+        self.assertEqual(code, 1)
+        self.assertIn("missing route_overrides entry: POST /status-stub", stderr)
+
+    def test_helper_io_then_success_literal_requires_override(self) -> None:
+        manifest = base_manifest()
+        overrides = valid_override()
+        del overrides["GET /helper-success"]
+        manifest["route_overrides"] = overrides
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn("missing route_overrides entry: GET /helper-success", stderr)
+
+    def test_mixed_handler_enforced_true_fails(self) -> None:
+        manifest = base_manifest()
+        overrides = valid_override()
+        overrides["GET /mixed"]["enforced"] = True
+        manifest["route_overrides"] = overrides
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route override `GET /mixed` is enforced but its handler is mixed 501/success",
+            stderr,
+        )
+
+    def test_mixed_handler_enforced_false_passes(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = valid_override()
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 0, stderr)
+
+    def test_from_u16_501_marker_is_recognized(self) -> None:
+        manifest = base_manifest()
+        overrides = valid_override()
+        overrides["GET /from-u16"]["enforced"] = False
+        manifest["route_overrides"] = overrides
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route override `GET /from-u16` is pending but its handler already returns 501",
+            stderr,
+        )
+
+    def test_tuple_501_marker_is_recognized(self) -> None:
+        manifest = base_manifest()
+        overrides = valid_override()
+        overrides["GET /tuple-501"]["enforced"] = False
+        manifest["route_overrides"] = overrides
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route override `GET /tuple-501` is pending but its handler already returns 501",
             stderr,
         )
 
@@ -184,6 +305,84 @@ class ValidatorTest(unittest.TestCase):
         code, stderr = self.run_validator(manifest)
         self.assertEqual(code, 1)
         self.assertIn("feature `oidc` (supported) requires contract_test", stderr)
+
+    def test_feature_unknown_field_fails(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = valid_override()
+        manifest["features"]["ldap"]["unexpected"] = True
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn("feature `ldap` has unknown field 'unexpected'", stderr)
+
+    def test_override_unknown_field_fails(self) -> None:
+        manifest = base_manifest()
+        overrides = valid_override()
+        overrides["POST /stub"]["note"] = "not allowed here"
+        manifest["route_overrides"] = overrides
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route_overrides['POST /stub'] has unknown field 'note'", stderr
+        )
+
+    def test_unsupported_feature_forbids_since(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = valid_override()
+        manifest["features"]["ldap"]["since"] = "0.1.0"
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn("feature `ldap` (unsupported) forbids since", stderr)
+
+    def test_unsupported_feature_forbids_contract_test(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = valid_override()
+        manifest["features"]["ldap"]["contract_test"] = "backend/tests/ldap.rs::test"
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn("feature `ldap` (unsupported) forbids contract_test", stderr)
+
+    def test_contract_test_must_be_a_string(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = valid_override()
+        manifest["features"]["oidc"] = {
+            "status": "supported",
+            "since": "0.1.0",
+            "note": "implemented",
+            "contract_test": 42,
+        }
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "feature `oidc` contract_test must be a string when present", stderr
+        )
+
+    def test_partial_contract_test_must_be_a_string(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = valid_override()
+        manifest["features"]["post_search"]["contract_test"] = 42
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "feature `post_search` contract_test must be a string when present",
+            stderr,
+        )
+
+    def test_feature_requires_note(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = valid_override()
+        del manifest["features"]["ldap"]["note"]
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn("feature `ldap` must have a string note", stderr)
+
+    def test_supported_override_status_is_rejected(self) -> None:
+        manifest = base_manifest()
+        overrides = valid_override()
+        overrides["POST /stub"]["status"] = "supported"
+        manifest["route_overrides"] = overrides
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn("route_overrides['POST /stub'] has invalid status", stderr)
 
     def test_config_mapping_mismatch_fails(self) -> None:
         manifest = base_manifest()
