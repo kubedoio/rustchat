@@ -46,14 +46,24 @@ pub struct ChannelWithTeamDataResponse {
 
 /// Push notification preferences for a channel member.
 ///
-/// `channel_push` and `user_push` are the raw Mattermost `notify_props.push`
-/// values (possibly empty when absent). Interpreting them is the caller's job so
-/// the decision matrix stays pure and unit-testable.
+/// These are the raw values written by the different product surfaces:
+///
+/// * `channel_push` — `channel_members.notify_props.push` (empty when absent);
+/// * `mark_unread` — `channel_members.notify_props.mark_unread`, used by the
+///   legacy web/who mute flows that never write `push:none`;
+/// * `user_profile_push` — `users.notify_props.push` (v4 profile patch);
+/// * `user_pref_push` — `user_preferences.notify_push` (web notification
+///   settings), `None` when the user has no preferences row.
+///
+/// Interpreting them is the caller's job so the decision matrix stays pure and
+/// unit-testable.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct MemberPushPrefs {
     pub user_id: Uuid,
     pub channel_push: String,
-    pub user_push: String,
+    pub mark_unread: String,
+    pub user_profile_push: String,
+    pub user_pref_push: Option<String>,
 }
 
 /// Row returned from channel bookmark queries
@@ -1365,9 +1375,13 @@ impl<'a> ChannelRepository<'a> {
 
     /// Get push notification preferences for a set of channel members in one query.
     ///
-    /// Joins `channel_members` (channel-level `notify_props.push`) with `users`
-    /// (user-level `notify_props.push`). Returns one row per requested member that
-    /// actually belongs to the channel.
+    /// Joins `channel_members` (channel-level `notify_props` and legacy
+    /// `mark_unread` mute state), `users` (v4 profile `notify_props.push`), and
+    /// `user_preferences` (web notification settings `notify_push`). Returns one
+    /// row per requested member that belongs to the channel and is still active.
+    ///
+    /// Deactivated and soft-deleted users are excluded so they never receive a
+    /// push, even if their membership row survives account removal.
     pub async fn get_push_prefs_for_members(
         &self,
         channel_id: Uuid,
@@ -1378,11 +1392,16 @@ impl<'a> ChannelRepository<'a> {
             SELECT
                 cm.user_id,
                 COALESCE(cm.notify_props ->> 'push', '') AS channel_push,
-                COALESCE(u.notify_props ->> 'push', '') AS user_push
+                COALESCE(cm.notify_props ->> 'mark_unread', '') AS mark_unread,
+                COALESCE(u.notify_props ->> 'push', '') AS user_profile_push,
+                up.notify_push AS user_pref_push
             FROM channel_members cm
             JOIN users u ON u.id = cm.user_id
+            LEFT JOIN user_preferences up ON up.user_id = cm.user_id
             WHERE cm.channel_id = $1
               AND cm.user_id = ANY($2)
+              AND u.is_active = TRUE
+              AND u.deleted_at IS NULL
             "#,
         )
         .bind(channel_id)
