@@ -1,6 +1,6 @@
 use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
-use crate::mattermost_compat::MM_VERSION;
+use crate::mattermost_compat::mm_version;
 use crate::models::email::MailProviderSettings;
 use crate::services::team_membership::{
     get_configured_default_channels, normalize_configured_default_channels,
@@ -784,7 +784,7 @@ async fn ping(
         ios_min_version: "".to_string(),
         can_receive_notifications,
         status: "OK".to_string(),
-        version: MM_VERSION.to_string(),
+        version: mm_version().to_string(),
     })
     .map_err(|e| crate::error::AppError::Internal(e.to_string()))?;
 
@@ -822,7 +822,7 @@ async fn version() -> ApiResult<impl IntoResponse> {
             axum::http::header::CONTENT_TYPE,
             "text/plain; charset=utf-8",
         )],
-        MM_VERSION.to_string(),
+        mm_version().to_string(),
     ))
 }
 

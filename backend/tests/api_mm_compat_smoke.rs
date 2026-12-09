@@ -1,6 +1,6 @@
 #![allow(clippy::needless_borrows_for_generic_args)]
 use crate::common::spawn_app;
-use rustchat::mattermost_compat::MM_VERSION;
+use rustchat::mattermost_compat::mm_version;
 
 mod common;
 
@@ -21,7 +21,7 @@ async fn mm_compat_smoke_test() {
 
     // 2. Check Ping Content
     let status = ping_res.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(status["version"], MM_VERSION);
+    assert_eq!(status["version"], mm_version());
     assert_eq!(status["AndroidLatestVersion"], "");
 
     // 3. Check License
@@ -32,7 +32,8 @@ async fn mm_compat_smoke_test() {
         .await
         .unwrap();
     let lic = lic_res.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(lic["IsLicensed"], "true");
+    assert_eq!(lic["IsLicensed"], "false");
+    assert_eq!(lic["SkuShortName"], "free");
 
     // 4. Check Config
     let conf_res = app
@@ -42,6 +43,6 @@ async fn mm_compat_smoke_test() {
         .await
         .unwrap();
     let conf = conf_res.json::<serde_json::Value>().await.unwrap();
-    assert_eq!(conf["Version"], MM_VERSION);
+    assert_eq!(conf["Version"], mm_version());
     assert!(conf.get("DiagnosticId").is_some());
 }
