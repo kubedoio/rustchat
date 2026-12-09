@@ -12,4 +12,4 @@
 #
 # "Existing code does it" is not a valid rationale.
 
-# (none currently registered)
+backend/src/api/v4/websocket/connection.rs	Mattermost websocket event mapping is intentionally centralized in one envelope mapper	RI-C05 exception accepted for E1-T7: additional Mattermost event shapes are mapped in the same match to keep envelope, broadcast, and permission context consistent; splitting would duplicate that context	backend/tests/ws_event_mapping.rs
