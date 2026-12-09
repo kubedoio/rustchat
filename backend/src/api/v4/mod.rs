@@ -1,6 +1,6 @@
 use crate::api::AppState;
 use axum::{
-    body::to_bytes,
+    body::{to_bytes, Body},
     extract::{DefaultBodyLimit, Request},
     http::{header::CONTENT_TYPE, HeaderName, HeaderValue, StatusCode},
     middleware::{self, Next},
@@ -190,11 +190,20 @@ async fn normalize_compat_response(request: Request, next: Next) -> Response {
 }
 
 async fn normalize_unsupported_response(response: Response) -> Response {
-    let (_parts, body) = response.into_parts();
-    let body_bytes = to_bytes(body, MAX_501_BODY_BYTES).await.unwrap_or_default();
+    let (parts, body) = response.into_parts();
+    let body_bytes = match to_bytes(body, MAX_501_BODY_BYTES).await {
+        Ok(bytes) => Some(bytes),
+        Err(err) => {
+            // The body cannot be inspected, but the status and headers are
+            // still valid. Fall back to the generic detail instead of failing.
+            tracing::debug!(error = %err, "failed to read 501 body; using generic detail");
+            None
+        }
+    };
 
-    let detailed_error = serde_json::from_slice::<Value>(&body_bytes)
-        .ok()
+    let detailed_error = body_bytes
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
         .and_then(|body| {
             body.get("detailed_error")
                 .and_then(Value::as_str)
@@ -203,18 +212,19 @@ async fn normalize_unsupported_response(response: Response) -> Response {
         .filter(|detail| !detail.is_empty())
         .unwrap_or_else(|| GENERIC_501_DETAIL.to_string());
 
-    let mut response = (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "id": "api.context.501",
-            "message": "This endpoint is not implemented on this server",
-            "detailed_error": detailed_error,
-            "request_id": "",
-            "status_code": 501
-        })),
-    )
-        .into_response();
+    let payload = json!({
+        "id": "api.context.501",
+        "message": "This endpoint is not implemented on this server",
+        "detailed_error": detailed_error,
+        "request_id": "",
+        "status_code": 501
+    });
 
+    // Keep the original status, extensions, and headers. The body is replaced
+    // with the standard §5 shape below, so a preserved `content-length` would
+    // be stale; drop it and let the server recompute it.
+    let mut response = Response::from_parts(parts, Body::from(payload.to_string()));
+    response.headers_mut().remove("content-length");
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -359,6 +369,42 @@ mod tests {
             .unwrap();
 
         assert_standard_501(response, "feature_key").await;
+    }
+
+    #[tokio::test]
+    async fn normalization_preserves_custom_501_headers() {
+        async fn custom() -> Response {
+            let mut response =
+                mm_not_implemented("legacy.id", "Legacy message", "legacy detail").into_response();
+            response.headers_mut().insert(
+                HeaderName::from_static("x-test"),
+                HeaderValue::from_static("keep"),
+            );
+            response
+        }
+
+        let app = Router::new()
+            .route("/custom", get(custom))
+            .layer(middleware::from_fn(normalize_compat_response));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/custom")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            Some("keep"),
+            response
+                .headers()
+                .get("x-test")
+                .and_then(|value| value.to_str().ok())
+        );
+        assert_standard_501(response, "legacy detail").await;
     }
 
     #[tokio::test]
