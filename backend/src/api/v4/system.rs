@@ -559,8 +559,9 @@ fn ensure_manage_system(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiRes
 /// Canonical Mattermost contract is POST/DELETE on `/license`.
 async fn get_license_legacy(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
+    auth: crate::api::v4::extractors::MmAuthUser,
 ) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
     Ok(crate::api::v4::stubs::unsupported("license"))
 }
 
@@ -595,24 +596,27 @@ async fn remove_license(
 /// GET /license/renewal
 async fn get_license_renewal_link(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
+    auth: crate::api::v4::extractors::MmAuthUser,
 ) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
     Ok(crate::api::v4::stubs::unsupported("license"))
 }
 
 /// Legacy compatibility shim for historical RustChat behavior.
 async fn get_license_renewal_link_legacy(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
+    auth: crate::api::v4::extractors::MmAuthUser,
 ) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
     Ok(crate::api::v4::stubs::unsupported("license"))
 }
 
 /// POST /trial-license
 async fn trial_license(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
+    auth: crate::api::v4::extractors::MmAuthUser,
 ) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
     Ok(crate::api::v4::stubs::unsupported("trial_license"))
 }
 
@@ -879,8 +883,9 @@ async fn get_timezones() -> ApiResult<Json<Vec<String>>> {
 
 async fn get_prev_trial_license(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
+    auth: crate::api::v4::extractors::MmAuthUser,
 ) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
     Ok(crate::api::v4::stubs::unsupported("trial_license"))
 }
 

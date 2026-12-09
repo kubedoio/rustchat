@@ -345,6 +345,7 @@ async fn fake_json_stub_routes_return_standard_501() {
     let routes: &[(reqwest::Method, &str, &str)] = &[
         // SAML certificate status.
         (GET, "/api/v4/saml/certificate/status", DETAIL_SAML),
+        (GET, "/api/v4/saml/metadata", DETAIL_SAML),
         // Cluster and remote-cluster invites.
         (GET, "/api/v4/cluster/status", DETAIL_REMOTE_CLUSTER),
         (GET, "/api/v4/remotecluster", DETAIL_REMOTE_CLUSTER),
@@ -498,13 +499,8 @@ async fn fake_json_stub_routes_return_standard_501() {
             "/api/v4/oauth/outgoing_connections/validate",
             DETAIL_OAUTH_APPS,
         ),
-        // Commercial licence surface.
-        (GET, "/api/v4/license", DETAIL_LICENSE),
-        (GET, "/api/v4/license/renewal", DETAIL_LICENSE),
-        (POST, "/api/v4/license/renewal", DETAIL_LICENSE),
+        // Commercial licence surface that any authenticated member may reach.
         (GET, "/api/v4/license/load_metric", DETAIL_LICENSE),
-        (POST, "/api/v4/trial-license", DETAIL_TRIAL_LICENSE),
-        (GET, "/api/v4/trial-license/prev", DETAIL_TRIAL_LICENSE),
         (POST, "/api/v4/upgrade_to_enterprise", DETAIL_UPGRADE),
         (GET, "/api/v4/upgrade_to_enterprise/status", DETAIL_UPGRADE),
         // System redirect payload.
@@ -554,4 +550,105 @@ async fn license_client_remains_partial_success() {
     let body: Value = legacy.json().await.expect("legacy license should be JSON");
     assert_eq!(body["IsLicensed"], json!("false"));
     assert_eq!(body["SkuShortName"], json!("free"));
+}
+
+/// Log in as an existing user and return the session token. Used after a test
+/// promotes a member to `system_admin`, because permissions are resolved from
+/// the database at login time.
+async fn login_token(app: &common::TestApp, email: &str, password: &str) -> String {
+    let login = app
+        .api_client
+        .post(format!("{}/api/v4/users/login", app.address))
+        .json(&json!({"login_id": email, "password": password}))
+        .send()
+        .await
+        .expect("admin login request failed")
+        .error_for_status()
+        .expect("admin login should succeed");
+
+    login
+        .headers()
+        .get("Token")
+        .and_then(|value| value.to_str().ok())
+        .expect("login should return a Token header")
+        .to_string()
+}
+
+/// The licence and trial endpoints are `SYSTEM_MANAGE`-gated: a plain member
+/// must get 403 (never the standard 501), while a `system_admin` gets the
+/// standard 501 body. This guards against the earlier regression where the
+/// conversion to a 501 stub silently dropped the authorization check.
+#[tokio::test]
+async fn license_admin_routes_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (reqwest::Method::GET, "/api/v4/license", DETAIL_LICENSE),
+        (
+            reqwest::Method::GET,
+            "/api/v4/license/renewal",
+            DETAIL_LICENSE,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/license/renewal",
+            DETAIL_LICENSE,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/trial-license",
+            DETAIL_TRIAL_LICENSE,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/trial-license/prev",
+            DETAIL_TRIAL_LICENSE,
+        ),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        let request = app
+            .api_client
+            .request(method.clone(), format!("{}{path}", app.address))
+            .header("Authorization", &member_auth);
+        let request = if *method == reqwest::Method::POST {
+            request.json(&json!({}))
+        } else {
+            request
+        };
+        let response = request.send().await.unwrap();
+        assert_eq!(
+            403,
+            response.status().as_u16(),
+            "plain member must be forbidden on {path}"
+        );
+        assert_ne!(
+            Some("unsupported"),
+            response
+                .headers()
+                .get("x-mm-compat")
+                .and_then(|value| value.to_str().ok()),
+            "forbidden responses must never use the unsupported body for {path}"
+        );
+        let body: Value = response.json().await.expect("403 response should be JSON");
+        assert_eq!(
+            body["error"]["code"],
+            json!("FORBIDDEN"),
+            "member response for {path} must be a FORBIDDEN error"
+        );
+    }
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, "Password123!").await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
 }

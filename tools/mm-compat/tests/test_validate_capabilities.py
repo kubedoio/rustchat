@@ -106,6 +106,7 @@ pub fn router() -> Router<()> {
         .route("/cert-status", get(cert_status_handler))
         .route("/retention", get(retention_handler))
         .route("/honest", get(honest_handler))
+        .route("/honest-enabled", get(honest_enabled_handler))
 }
 
 async fn invite_handler() -> Json<Value> {
@@ -125,6 +126,42 @@ async fn retention_handler() -> Json<Value> {
 
 async fn honest_handler() -> Json<Value> {
     Ok(Json(json!({"allowed": false})))
+}
+
+async fn honest_enabled_handler() -> Json<Value> {
+    Ok(Json(json!({"enabled": false})))
+}
+"""
+
+
+REALWORK_FABRICATED_SRC = """
+use axum::{extract::State, routing::{get, post}, Json, Router};
+use serde_json::{json, Value};
+
+pub fn router() -> Router<()> {
+    Router::new()
+        .route("/real-fake", post(real_fake_handler))
+        .route("/real-honest", get(real_honest_handler))
+        .route("/brace-fake", post(brace_fake_handler))
+        .route("/honest-enabled", get(honest_enabled_handler))
+}
+
+async fn real_fake_handler(State(state): State<AppState>) -> Json<Value> {
+    let _cfg = &state.config;
+    Ok(Json(json!({"invite_token": ""})))
+}
+
+async fn real_honest_handler(State(state): State<AppState>) -> Json<Value> {
+    let _cfg = &state.config;
+    Ok(Json(json!({"allowed": false})))
+}
+
+async fn brace_fake_handler() -> Json<Value> {
+    Ok(Json(json! { "invite_token": "" }))
+}
+
+async fn honest_enabled_handler() -> Json<Value> {
+    Ok(Json(json!({"enabled": false})))
 }
 """
 
@@ -488,8 +525,41 @@ mod tests {
         self.assertIn("missing route_overrides entry: POST /invite", stderr)
         self.assertIn("missing route_overrides entry: GET /cert-status", stderr)
         self.assertIn("missing route_overrides entry: GET /retention", stderr)
-        # An honest complete answer (`{"allowed": false}`) is not a stub.
+        # Honest complete answers are not stubs: `allowed` and `enabled` are
+        # narrow, documented exceptions; `total_count` is deliberately not.
         self.assertNotIn("/honest", stderr)
+        self.assertNotIn("/honest-enabled", stderr)
+
+    def test_real_work_with_fabricated_payload_requires_override(self) -> None:
+        code, stderr = self.run_validator(base_manifest(), source=REALWORK_FABRICATED_SRC)
+        self.assertEqual(code, 1)
+        # A handler that only touches state and then returns a placeholder
+        # object is still a stub.
+        self.assertIn("missing route_overrides entry: POST /real-fake", stderr)
+        # The brace form `json! { ... }` must be scanned too.
+        self.assertIn("missing route_overrides entry: POST /brace-fake", stderr)
+        # Real work plus an honest complete answer is not a stub.
+        self.assertNotIn("/real-honest", stderr)
+        self.assertNotIn("/honest-enabled", stderr)
+
+    def test_real_work_with_fabricated_payload_passes_with_pending_overrides(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "POST /real-fake": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "invite tokens are not implemented",
+                "replaces": "success-shaped stub; see E1-T2",
+            },
+            "POST /brace-fake": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "invite tokens are not implemented",
+                "replaces": "success-shaped stub; see E1-T2",
+            },
+        }
+        code, stderr = self.run_validator(manifest, source=REALWORK_FABRICATED_SRC)
+        self.assertEqual(code, 0, stderr)
 
     def test_fabricated_payloads_pass_with_pending_overrides(self) -> None:
         manifest = base_manifest()

@@ -132,6 +132,7 @@
     "GET /reports/users": {"status": "unsupported", "reason": "User reporting is not implemented.", "replaces": "success-shaped stub; see E1-T2", "enforced": false},
     "GET /reports/users/export": {"status": "unsupported", "reason": "User reporting is not implemented.", "replaces": "success-shaped stub; see E1-T2", "enforced": false},
     "GET /saml/certificate/status": {"status": "unsupported", "reason": "SAML is not implemented.", "replaces": "already returns 501", "enforced": true},
+    "GET /saml/metadata": {"status": "unsupported", "reason": "SAML is not implemented.", "replaces": "already returns 501", "enforced": true},
     "GET /schemes": {"status": "unsupported", "reason": "Permission schemes are not implemented.", "replaces": "success-shaped stub; see E1-T2", "enforced": false},
     "GET /schemes/{scheme_id}": {"status": "unsupported", "reason": "Permission schemes are not implemented.", "replaces": "success-shaped stub; see E1-T2", "enforced": false},
     "GET /schemes/{scheme_id}/channels": {"status": "unsupported", "reason": "Permission schemes are not implemented.", "replaces": "success-shaped stub; see E1-T2", "enforced": false},

@@ -556,11 +556,8 @@ async fn regenerate_recap(
 }
 
 // SAML
-async fn get_saml_metadata(_s: State<AppState>) -> ApiResult<impl IntoResponse> {
-    Ok((
-        [(axum::http::header::CONTENT_TYPE, "application/xml")],
-        "<?xml version=\"1.0\"?><EntityDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\"><Error>SAML not configured</Error></EntityDescriptor>",
-    ))
+async fn get_saml_metadata(_s: State<AppState>) -> ApiResult<Response> {
+    Ok(unsupported("saml"))
 }
 fn saml_not_implemented() -> ApiResult<(StatusCode, Json<Value>)> {
     Ok(stub_not_implemented(

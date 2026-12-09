@@ -51,7 +51,7 @@ EMPTY_RESULT = re.compile(
     r"(?:Ok\s*\(\s*)?Json\s*\(\s*(?:vec!\s*\[\s*\]|"
     r"(?:serde_json::)?json!\s*\(\s*\{\s*\}\s*\))\s*\)"
 )
-JSON_OBJECT_CALL = re.compile(r"(?:serde_json::)?json!\s*\(")
+JSON_OBJECT_CALL = re.compile(r"(?:serde_json::)?json!\s*([\(\{])")
 SUCCESS_LITERAL_KEYS = {"status", "success", "message", "msg", "detail", "detailed_error"}
 LITERAL_VALUE = re.compile(
     r'^(?:"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)$',
@@ -64,8 +64,16 @@ LITERAL_VALUE = re.compile(
 PLACEHOLDER_VALUE = re.compile(r'^(?:"\s*"|\[\s*\]|\{\s*\}|0|false|null)$', re.S)
 STRING_VALUE = re.compile(r'^"((?:\\.|[^"\\])*)"$', re.S)
 # Keys whose empty/false value is an honest, complete answer rather than a stub
-# (e.g. `{"allowed": false}` for a build that cannot upgrade).
-HONEST_PLACEHOLDER_KEYS = {"allowed", "auth_service", "bytes", "count", "mfa_required"}
+# (e.g. `{"allowed": false}` for a build that cannot upgrade, or
+# `{"enabled": false}` for a disabled feature).
+HONEST_PLACEHOLDER_KEYS = {
+    "allowed",
+    "auth_service",
+    "bytes",
+    "count",
+    "enabled",
+    "mfa_required",
+}
 STATUS_501 = re.compile(r"StatusCode::from_u16\s*\(\s*501\s*\)|\(\s*501\s*,")
 # Test-only modules register throwaway routers; they are not production routes.
 CFG_TEST_MOD = re.compile(
@@ -205,17 +213,24 @@ def json_entries(content: str) -> list[tuple[str, str]] | None:
             return None
         entries.append((key, value))
     return entries
+def iter_json_objects(body: str):
+    """Yield the inner text of ``json!({...})`` and ``json!{...}`` literals."""
+    for match in JSON_OBJECT_CALL.finditer(body):
+        if match.group(1) == "{":
+            brace = match.start(1)
+        else:
+            brace = body.find("{", match.end())
+            if brace < 0 or body[match.end():brace].strip():
+                continue
+        end = match_json_object(body, brace)
+        if end >= 0:
+            yield body[brace + 1:end]
+
+
 def success_literal(body: str) -> bool:
     """Detect a direct status-only success literal, independent of real work."""
-    for match in JSON_OBJECT_CALL.finditer(body):
-        open_paren = body.find("(", match.start())
-        brace = body.find("{", open_paren)
-        if brace < 0 or body[open_paren + 1:brace].strip():
-            continue
-        end = match_json_object(body, brace)
-        if end < 0:
-            continue
-        entries = json_entries(body[brace + 1:end])
+    for content in iter_json_objects(body):
+        entries = json_entries(content)
         if not entries:
             continue
         keys = {key.lower() for key, _ in entries}
@@ -224,6 +239,8 @@ def success_literal(body: str) -> bool:
         ):
             return True
     return False
+
+
 def fabricated_payload(body: str) -> bool:
     """Detect a small placeholder-only JSON object returned as a success.
 
@@ -232,16 +249,13 @@ def fabricated_payload(body: str) -> bool:
     It also flags hardcoded sentinels such as ``{"ip": "127.0.0.1"}`` and
     fabricated ids containing ``stub``. Objects whose every placeholder key is
     an honest complete flag (see ``HONEST_PLACEHOLDER_KEYS``) are ignored.
+
+    The heuristic is deliberately conservative: only literal placeholder
+    payloads are flagged, and real-work handlers are scanned for direct markers
+    only (see ``markers_for``).
     """
-    for match in JSON_OBJECT_CALL.finditer(body):
-        open_paren = body.find("(", match.start())
-        brace = body.find("{", open_paren)
-        if brace < 0 or body[open_paren + 1:brace].strip():
-            continue
-        end = match_json_object(body, brace)
-        if end < 0:
-            continue
-        entries = json_entries(body[brace + 1:end])
+    for content in iter_json_objects(body):
+        entries = json_entries(content)
         if not entries:
             continue
         keys = [key for key, _ in entries]
@@ -367,18 +381,21 @@ def markers_for(clean_body: str, masked_body: str, method: str, from_file: Path,
     a handler that does I/O and then returns a hardcoded success object is
     still a stub candidate. Helper traversal is only done when the body has no
     repository/query/broadcast work, so real implementations that call internal
-    helpers are not misclassified. The scan is heuristic; see the module
-    docstring for its limits.
+    helpers are not misclassified. The heuristic is conservative: real-work
+    handlers are scanned for direct markers only, never for markers hidden in
+    their local helpers. The scan is heuristic; see the module docstring for its
+    limits.
     """
     markers = set(direct_markers(clean_body, masked_body, method))
     if (WORK if depth == 3 else REAL_WORK).search(masked_body):
         # Real work suppresses ordinary stub markers, but a hardcoded success
-        # literal is still reported. Keep a directly present 501 marker too so
-        # a mixed 501/success handler can be rejected in `--check`.
-        if "success_literal" not in markers:
+        # literal or a placeholder-only payload is still reported. Keep a
+        # directly present 501 marker too so a mixed 501/success handler can be
+        # rejected in `--check`.
+        direct = markers & {"success_literal", "fabricated_payload"}
+        if not direct:
             return set()
-        return {marker for marker in markers
-                if marker == "success_literal" or marker in REAL_501_MARKERS}
+        return direct | (markers & REAL_501_MARKERS)
     if depth <= 0: return markers
     for match in CALL.finditer(masked_body):
         callee = resolve_callee(match.group(1), from_file, functions)
