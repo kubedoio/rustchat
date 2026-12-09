@@ -630,6 +630,8 @@ mod tests {
             'Ok(Json(json!({"ip": "::1"})))',
             'Ok(Json(json!({"ip": ""})))',
             'Ok(Json(json!({"id": "stub-123"})))',
+            'Ok(Json(json!({"invite_token": "stub-123"})))',
+            'Ok(Json(json!({"token": "stub-abc"})))',
             'Ok(Json(json!({"invite_token": "stub"})))',
         ):
             self.assertTrue(validator.fabricated_payload(body), body)

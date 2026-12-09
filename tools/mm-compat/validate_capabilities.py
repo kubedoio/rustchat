@@ -68,7 +68,7 @@ STRING_VALUE = re.compile(r'^"((?:\\.|[^"\\])*)"$', re.S)
 IP_SENTINELS = {"127.0.0.1", "0.0.0.0", "::1", ""}
 # Values that read as a fabricated stub id. Matching is anchored so `stubborn`
 # is not treated as a stub; id-like keys additionally accept any `stub` value.
-STUB_VALUE = re.compile(r"^stub(?:$|_)", re.I)
+STUB_VALUE = re.compile(r"^stub(?:$|[-_])", re.I)
 # Keys whose empty/false value is an honest, complete answer rather than a stub
 # (e.g. `{"allowed": false}` for a build that cannot upgrade, or
 # `{"enabled": false}` for a disabled feature).
