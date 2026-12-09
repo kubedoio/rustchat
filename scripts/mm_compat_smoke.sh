@@ -6,7 +6,8 @@ if [ -z "${BASE:-}" ]; then
   exit 1
 fi
 BASE="${BASE%/}"
-EXPECTED_MM_VERSION=${EXPECTED_MM_VERSION:-10.11.10}
+# Tracks mm_compat_version in backend/compat/capabilities.json.
+EXPECTED_MM_VERSION=${EXPECTED_MM_VERSION:-9.5.0}
 
 echo "Testing against $BASE"
 

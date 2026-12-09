@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "mm_compat_version": "9.5.0",
+  "updated_at": "2026-12-08",
+  "features": {
+    "calls": { "status": "partial", "since": "0.5.0", "client_visible": true, "note": "Calls are served by the built-in compatibility module; advanced plugin features are unavailable.", "reason": "No general plugin runtime; only the calls API subset used by mobile clients is implemented.", "contract_test": null },
+    "compliance": { "status": "unsupported", "note": "Compliance export and reporting are not implemented.", "reason": "No compliance export pipeline or reporting store.", "contract_test": null },
+    "data_retention": { "status": "unsupported", "note": "Data retention policies and scheduled deletion are not implemented.", "reason": "No retention scheduler or policy engine.", "contract_test": null },
+    "elasticsearch": { "status": "unsupported", "note": "Elasticsearch-backed search is not implemented; search uses PostgreSQL.", "reason": "No Elasticsearch integration or indexer.", "contract_test": null },
+    "google_oauth": { "status": "supported", "since": "0.5.0", "note": "Google OAuth login is implemented.", "contract_test": "test_google_login_redirects_to_provider" },
+    "ldap": { "status": "unsupported", "note": "LDAP/Active Directory login and group sync are not implemented.", "reason": "No LDAP client, login flow, or group synchronization job.", "contract_test": null },
+    "mfa": { "status": "unsupported", "note": "Multi-factor authentication is not implemented.", "reason": "No TOTP or WebAuthn factor support.", "contract_test": null },
+    "oauth_apps": { "status": "unsupported", "note": "OAuth2 application management is not implemented.", "reason": "No OAuth application store or consent flow.", "contract_test": null },
+    "office365_oauth": { "status": "partial", "since": "0.5.0", "client_visible": true, "note": "Microsoft 365 sign-in is reachable only through a generic OIDC provider configured with a Microsoft issuer; there is no dedicated Office 365 provider type.", "reason": "No Office 365-specific authorization flow, provider type, or provider-specific test exists; legacy office365 routes resolve to a configured generic OIDC provider.", "contract_test": "test_oidc_login_redirects_to_provider" },
+    "oidc": { "status": "supported", "since": "0.5.0", "note": "OpenID Connect login is implemented.", "contract_test": "test_oidc_login_redirects_to_provider" },
+    "plugins": { "status": "unsupported", "note": "The general Mattermost plugin runtime is not implemented; calls is a built-in compatibility module.", "reason": "No plugin runtime, marketplace, or plugin lifecycle management.", "contract_test": null },
+    "post_search": { "status": "partial", "since": "0.5.0", "client_visible": true, "note": "Post search supports the PostgreSQL-backed subset; Elasticsearch-only modifiers are unavailable.", "reason": "Elasticsearch is not available, so advanced search syntax is limited.", "contract_test": null },
+    "remote_cluster": { "status": "unsupported", "note": "Remote cluster membership and synchronization are not implemented.", "reason": "No cluster discovery, membership, or synchronization protocol.", "contract_test": null },
+    "saml": { "status": "unsupported", "note": "SAML 2.0 service-provider login is not implemented.", "reason": "No SAML service-provider endpoints or assertion handling.", "contract_test": null },
+    "shared_channels": { "status": "unsupported", "note": "Shared channels with remote Mattermost servers are not implemented.", "reason": "No shared-channel protocol support.", "contract_test": null }
+  }
+}
