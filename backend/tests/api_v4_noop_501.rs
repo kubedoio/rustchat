@@ -18,7 +18,7 @@ const DETAIL_CUSTOM_PROFILE: &str =
 const DETAIL_FALLBACK: &str =
     "The requested Mattermost v4 endpoint is not available in this build.";
 
-async fn setup_user(app: &common::TestApp) -> (String, String, String) {
+async fn setup_user(app: &common::TestApp) -> (String, String, String, String) {
     let org_id = Uuid::new_v4();
     sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
         .bind(org_id)
@@ -29,7 +29,7 @@ async fn setup_user(app: &common::TestApp) -> (String, String, String) {
 
     let username = format!("noop{}", Uuid::new_v4().simple());
     let email = format!("{username}@example.com");
-    let password = "Password123!";
+    let password = format!("Pass-{}!", Uuid::new_v4().simple());
 
     app.api_client
         .post(format!("{}/api/v1/auth/register", app.address))
@@ -77,7 +77,7 @@ async fn setup_user(app: &common::TestApp) -> (String, String, String) {
         .expect("current user id should be present")
         .to_string();
 
-    (token, user_id, email)
+    (token, user_id, email, password)
 }
 
 async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
@@ -115,7 +115,7 @@ async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
 #[tokio::test]
 async fn session_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     // These handlers always answer 501, so the path id is irrelevant. A fixed
@@ -158,7 +158,7 @@ async fn session_routes_return_standard_501() {
 #[tokio::test]
 async fn token_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     let get_routes = [
@@ -200,7 +200,7 @@ async fn token_routes_return_standard_501() {
 #[tokio::test]
 async fn post_ack_route_returns_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
 
     let response = app
         .api_client
@@ -221,7 +221,7 @@ async fn post_ack_route_returns_standard_501() {
 #[tokio::test]
 async fn legacy_helpers_and_fallback_are_normalized_to_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, email) = setup_user(&app).await;
+    let (token, _user_id, email, password) = setup_user(&app).await;
 
     // Legacy `stub_not_implemented` route (LDAP).
     let ldap_response = app
@@ -244,7 +244,7 @@ async fn legacy_helpers_and_fallback_are_normalized_to_standard_501() {
     let login = app
         .api_client
         .post(format!("{}/api/v4/users/login", app.address))
-        .json(&json!({"login_id": email, "password": "Password123!"}))
+        .json(&json!({"login_id": email, "password": password}))
         .send()
         .await
         .expect("Failed to log in as system admin");
@@ -334,7 +334,7 @@ async fn assert_route_unsupported(
 #[tokio::test]
 async fn fake_json_stub_routes_return_standard_501() {
     let app = spawn_app().await;
-    let (token, _user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     const GET: reqwest::Method = reqwest::Method::GET;
@@ -518,7 +518,7 @@ async fn fake_json_stub_routes_return_standard_501() {
 #[tokio::test]
 async fn license_client_remains_partial_success() {
     let app = spawn_app().await;
-    let (token, _user_id, _email) = setup_user(&app).await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
     let current = app
@@ -581,7 +581,7 @@ async fn login_token(app: &common::TestApp, email: &str, password: &str) -> Stri
 #[tokio::test]
 async fn license_admin_routes_forbid_members_and_return_501_for_system_admin() {
     let app = spawn_app().await;
-    let (member_token, _user_id, email) = setup_user(&app).await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
     let member_auth = format!("Bearer {member_token}");
 
     let routes: &[(reqwest::Method, &str, &str)] = &[
@@ -646,7 +646,7 @@ async fn license_admin_routes_forbid_members_and_return_501_for_system_admin() {
         .await
         .expect("failed to promote user to system_admin");
 
-    let admin_token = login_token(&app, &email, "Password123!").await;
+    let admin_token = login_token(&app, &email, &password).await;
     let admin_auth = format!("Bearer {admin_token}");
     for (method, path, detailed_error) in routes {
         assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;

@@ -49,7 +49,7 @@ CONFIG_MAPPING = {
 }
 EMPTY_RESULT = re.compile(
     r"(?:Ok\s*\(\s*)?Json\s*\(\s*(?:vec!\s*\[\s*\]|"
-    r"(?:serde_json::)?json!\s*\(\s*\{\s*\}\s*\))\s*\)"
+    r"(?:serde_json::)?json!\s*(?:\(\s*\{\s*\}\s*\)|\{\s*\}))\s*\)"
 )
 JSON_OBJECT_CALL = re.compile(r"(?:serde_json::)?json!\s*([\(\{])")
 SUCCESS_LITERAL_KEYS = {"status", "success", "message", "msg", "detail", "detailed_error"}
@@ -63,6 +63,12 @@ LITERAL_VALUE = re.compile(
 # `{"total_count": 0}`, `{"policies": [], "total_count": 0}`).
 PLACEHOLDER_VALUE = re.compile(r'^(?:"\s*"|\[\s*\]|\{\s*\}|0|false|null)$', re.S)
 STRING_VALUE = re.compile(r'^"((?:\\.|[^"\\])*)"$', re.S)
+# Only loopback/unspecified/empty addresses are fabricated sentinels; a real
+# configured address such as `8.8.8.8` is data, not a placeholder.
+IP_SENTINELS = {"127.0.0.1", "0.0.0.0", "::1", ""}
+# Values that read as a fabricated stub id. Matching is anchored so `stubborn`
+# is not treated as a stub; id-like keys additionally accept any `stub` value.
+STUB_VALUE = re.compile(r"^stub(?:$|_)", re.I)
 # Keys whose empty/false value is an honest, complete answer rather than a stub
 # (e.g. `{"allowed": false}` for a build that cannot upgrade, or
 # `{"enabled": false}` for a disabled feature).
@@ -246,9 +252,10 @@ def fabricated_payload(body: str) -> bool:
 
     Unlike ``success_literal`` this covers payloads whose keys are not status
     words, e.g. ``{"invite_token": ""}`` or ``{"policies": [], "total_count": 0}``.
-    It also flags hardcoded sentinels such as ``{"ip": "127.0.0.1"}`` and
-    fabricated ids containing ``stub``. Objects whose every placeholder key is
-    an honest complete flag (see ``HONEST_PLACEHOLDER_KEYS``) are ignored.
+    It also flags hardcoded loopback/unspecified addresses such as
+    ``{"ip": "127.0.0.1"}`` and fabricated ids such as ``{"id": "stub-123"}``.
+    Objects whose every placeholder key is an honest complete flag (see
+    ``HONEST_PLACEHOLDER_KEYS``) are ignored.
 
     The heuristic is deliberately conservative: only literal placeholder
     payloads are flagged, and real-work handlers are scanned for direct markers
@@ -260,11 +267,23 @@ def fabricated_payload(body: str) -> bool:
             continue
         keys = [key for key, _ in entries]
         values = [value.strip() for _, value in entries]
-        if any(key == "ip" and STRING_VALUE.match(value) for key, value in entries):
+        if any(
+            key == "ip"
+            and (string := STRING_VALUE.match(value))
+            and string.group(1) in IP_SENTINELS
+            for key, value in entries
+        ):
             return True
         if any(
-            (string := STRING_VALUE.match(value)) and "stub" in string.group(1).lower()
-            for value in values
+            (string := STRING_VALUE.match(value))
+            and (
+                STUB_VALUE.match(string.group(1))
+                or (
+                    (key == "id" or key.endswith("_id"))
+                    and "stub" in string.group(1).lower()
+                )
+            )
+            for key, value in entries
         ):
             return True
         if all(PLACEHOLDER_VALUE.match(value) for value in values) and not (

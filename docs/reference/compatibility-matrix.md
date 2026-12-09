@@ -27,6 +27,7 @@ they disagree.
 | `elasticsearch` | Unsupported |
 | `google_oauth` | Supported |
 | `ldap` | Unsupported |
+| `license` | Partial |
 | `mfa` | Unsupported |
 | `oauth_apps` | Unsupported |
 | `office365_oauth` | Partial |

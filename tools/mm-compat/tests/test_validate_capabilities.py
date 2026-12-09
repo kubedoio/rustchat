@@ -144,6 +144,10 @@ pub fn router() -> Router<()> {
         .route("/real-honest", get(real_honest_handler))
         .route("/brace-fake", post(brace_fake_handler))
         .route("/honest-enabled", get(honest_enabled_handler))
+        .route("/sentinel-ip", post(sentinel_ip_handler))
+        .route("/sentinel-id", post(sentinel_id_handler))
+        .route("/config-ip", get(config_ip_handler))
+        .route("/honest-name", get(honest_name_handler))
 }
 
 async fn real_fake_handler(State(state): State<AppState>) -> Json<Value> {
@@ -162,6 +166,40 @@ async fn brace_fake_handler() -> Json<Value> {
 
 async fn honest_enabled_handler() -> Json<Value> {
     Ok(Json(json!({"enabled": false})))
+}
+
+async fn sentinel_ip_handler(State(state): State<AppState>) -> Json<Value> {
+    let _cfg = &state.config;
+    Ok(Json(json!({"ip": "127.0.0.1"})))
+}
+
+async fn sentinel_id_handler(State(state): State<AppState>) -> Json<Value> {
+    let _cfg = &state.config;
+    Ok(Json(json!({"id": "stub-123"})))
+}
+
+async fn config_ip_handler(State(state): State<AppState>) -> Json<Value> {
+    let _cfg = &state.config;
+    Ok(Json(json!({"ip": "8.8.8.8"})))
+}
+
+async fn honest_name_handler(State(state): State<AppState>) -> Json<Value> {
+    let _cfg = &state.config;
+    Ok(Json(json!({"name": "stubborn"})))
+}
+"""
+
+
+EMPTY_BRACE_SRC = """
+use axum::{routing::get, Json, Router};
+use serde_json::{json, Value};
+
+pub fn router() -> Router<()> {
+    Router::new().route("/empty", get(empty_handler))
+}
+
+async fn empty_handler() -> Json<Value> {
+    Ok(Json(json! {}))
 }
 """
 
@@ -538,9 +576,15 @@ mod tests {
         self.assertIn("missing route_overrides entry: POST /real-fake", stderr)
         # The brace form `json! { ... }` must be scanned too.
         self.assertIn("missing route_overrides entry: POST /brace-fake", stderr)
+        # Narrow sentinels still fire for loopback addresses and stub ids.
+        self.assertIn("missing route_overrides entry: POST /sentinel-ip", stderr)
+        self.assertIn("missing route_overrides entry: POST /sentinel-id", stderr)
         # Real work plus an honest complete answer is not a stub.
         self.assertNotIn("/real-honest", stderr)
         self.assertNotIn("/honest-enabled", stderr)
+        # A real address and a non-id `stubborn` string are data, not stubs.
+        self.assertNotIn("/config-ip", stderr)
+        self.assertNotIn("/honest-name", stderr)
 
     def test_real_work_with_fabricated_payload_passes_with_pending_overrides(self) -> None:
         manifest = base_manifest()
@@ -557,9 +601,44 @@ mod tests {
                 "reason": "invite tokens are not implemented",
                 "replaces": "success-shaped stub; see E1-T2",
             },
+            "POST /sentinel-ip": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "IP filtering is not implemented",
+                "replaces": "success-shaped stub; see E1-T2",
+            },
+            "POST /sentinel-id": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "id allocation is not implemented",
+                "replaces": "success-shaped stub; see E1-T2",
+            },
         }
         code, stderr = self.run_validator(manifest, source=REALWORK_FABRICATED_SRC)
         self.assertEqual(code, 0, stderr)
+
+    def test_empty_brace_form_json_is_detected(self) -> None:
+        code, stderr = self.run_validator(base_manifest(), source=EMPTY_BRACE_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn("missing route_overrides entry: GET /empty", stderr)
+
+    def test_sentinel_detection_is_narrow(self) -> None:
+        for body in (
+            'Ok(Json(json!({"invite_token": ""})))',
+            'Ok(Json(json!({"ip": "127.0.0.1"})))',
+            'Ok(Json(json!({"ip": "0.0.0.0"})))',
+            'Ok(Json(json!({"ip": "::1"})))',
+            'Ok(Json(json!({"ip": ""})))',
+            'Ok(Json(json!({"id": "stub-123"})))',
+            'Ok(Json(json!({"invite_token": "stub"})))',
+        ):
+            self.assertTrue(validator.fabricated_payload(body), body)
+        for body in (
+            'Ok(Json(json!({"ip": "8.8.8.8"})))',
+            'Ok(Json(json!({"name": "stubborn"})))',
+            'Ok(Json(json!({"allowed": false})))',
+        ):
+            self.assertFalse(validator.fabricated_payload(body), body)
 
     def test_fabricated_payloads_pass_with_pending_overrides(self) -> None:
         manifest = base_manifest()
