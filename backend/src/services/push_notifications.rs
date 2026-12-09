@@ -177,6 +177,19 @@ fn outbound_retry_config() -> RetryConfig {
     }
 }
 
+/// Select the `post_id` forwarded to the push proxy.
+///
+/// Prefer the encoded thread `post_id` that message and call-ringing payloads
+/// already carry. `call_id` is only a fallback, so a raw call UUID never
+/// overrides a real encoded post id.
+fn proxy_post_id(data: &serde_json::Value) -> String {
+    data.get("post_id")
+        .or_else(|| data.get("call_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
 /// Send notification via push proxy service
 async fn send_via_push_proxy(
     proxy_url: &str,
@@ -199,13 +212,7 @@ async fn send_via_push_proxy(
         .unwrap_or("message")
         .to_string();
 
-    let post_id = notification
-        .data
-        .get("call_id")
-        .or_else(|| notification.data.get("post_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let post_id = proxy_post_id(&notification.data);
 
     // Extract additional fields for mobile app compatibility
     let sub_type = notification
@@ -506,6 +513,15 @@ async fn get_site_url(state: &AppState) -> String {
         .unwrap_or_default()
 }
 
+/// Resolve the Mattermost-encoded `post_id` for a call-ringing notification.
+///
+/// The call's thread id is the post id of the call post. When it is not known
+/// yet, fall back to the call id but still encode it: a raw UUID `post_id`
+/// cannot resolve to a post in the mobile app.
+fn call_ringing_post_id(thread_id: Option<Uuid>, call_id: Uuid) -> String {
+    crate::mattermost_compat::id::encode_mm_id(thread_id.unwrap_or(call_id))
+}
+
 /// Send call ringing notification to a user
 pub async fn send_call_ringing_notification(
     state: &AppState,
@@ -519,9 +535,7 @@ pub async fn send_call_ringing_notification(
 
     // Get the call's thread_id (which is the post_id of the call post)
     let thread_id = state.call_state_manager.get_thread_id(call_id).await;
-    let post_id = thread_id
-        .map(crate::mattermost_compat::id::encode_mm_id)
-        .unwrap_or_else(|| call_id.to_string());
+    let post_id = call_ringing_post_id(thread_id, call_id);
 
     // Get server URL for the mobile app to identify which server
     let server_url = get_site_url(state).await;
@@ -948,6 +962,48 @@ mod tests {
         let fcm_message = build_fcm_message(&notification);
         assert_eq!(fcm_message.message.token, "test_token");
         assert!(fcm_message.message.android.is_some());
+    }
+
+    #[test]
+    fn test_proxy_post_id_prefers_post_id_over_call_id() {
+        let data = serde_json::json!({
+            "post_id": "encoded-post-id",
+            "call_id": "raw-call-uuid",
+        });
+
+        assert_eq!(proxy_post_id(&data), "encoded-post-id");
+    }
+
+    #[test]
+    fn test_proxy_post_id_falls_back_to_call_id() {
+        let data = serde_json::json!({ "call_id": "raw-call-uuid" });
+
+        assert_eq!(proxy_post_id(&data), "raw-call-uuid");
+    }
+
+    #[test]
+    fn test_call_ringing_post_id_is_encoded_without_thread() {
+        let call_id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        let encoded = crate::mattermost_compat::id::encode_mm_id(call_id);
+
+        let post_id = call_ringing_post_id(None, call_id);
+
+        assert_eq!(post_id, encoded);
+        assert_ne!(post_id, call_id.to_string());
+    }
+
+    #[test]
+    fn test_call_ringing_post_id_uses_thread_when_known() {
+        let call_id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        let thread_id = Uuid::from_u128(0xfedc_ba98_7654_3210_fedc_ba98_7654_3210);
+
+        let post_id = call_ringing_post_id(Some(thread_id), call_id);
+
+        assert_eq!(
+            post_id,
+            crate::mattermost_compat::id::encode_mm_id(thread_id)
+        );
+        assert_ne!(post_id, call_id.to_string());
     }
 
     #[test]
