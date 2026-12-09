@@ -52,10 +52,12 @@ and in CI. It declares:
 - `schema_version` and `mm_compat_version`;
 - a `features` map: feature key → `supported` | `partial` | `unsupported`,
   with `since`, `note` and `contract_test` (a test identifier);
-- a `routes` map of explicit overrides for routes that are **not** fully
-  implemented (method + path template → status + reason). Routes absent from
-  the override map and present in the router are treated as `implemented`, but
-  only when a contract test exists; the validator enforces that link.
+- a `route_overrides` map of explicit overrides for routes that are **not**
+  fully implemented (method + path template → status + reason). Routes absent
+  from `route_overrides` and present in the router are treated as `implemented`,
+  but only when a contract test exists. Per-route contract-test enforcement is
+  E1-T1b2; the E1-T1b1 validator only checks presence and consistency (route
+  exists, override shape, stub scan, config/version drift), not test execution.
 
 The manifest does not duplicate the router. A CI check regenerates the route
 inventory from source (the same technique as `tools/mm-compat`) and fails when:
@@ -65,6 +67,10 @@ inventory from source (the same technique as `tools/mm-compat`) and fails when:
 - an override names a route that does not exist;
 - a feature is `supported` without a contract test;
 - `docs/reference/compatibility-matrix.md` disagrees with the manifest.
+
+The E1-T1b1 validator owns the presence/consistency checks (override target
+exists, stub scan, manifest/config/version agreement). Executing the named
+contract tests and syncing the docs are E1-T1b2.
 
 ### Behaviour rules
 
