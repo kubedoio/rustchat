@@ -32,7 +32,7 @@ async fn create_call_thread_post(
     let post: CallThreadPostRow = sqlx::query_as(
         r#"
         INSERT INTO posts (channel_id, user_id, message, props, file_ids)
-        VALUES ($1, $2, $3, $4, $5)
+        VALUES ($1, $2, $3, CASE WHEN jsonb_typeof($4) = 'object' THEN $4 - 'edit_history' ELSE $4 END, $5)
         RETURNING id, created_at, seq
         "#,
     )
@@ -62,9 +62,13 @@ async fn create_call_thread_post(
         pending_post_id: String::new(),
         metadata: None,
         is_bot: false,
+        edit_history: Vec::new(),
     };
 
-    let broadcast = WsEnvelope::event(EventType::MessageCreated, mm_post, Some(channel_id))
+    let posted =
+        crate::mattermost_compat::posted::build_posted_data(&state.db, channel_id, mm_post, None)
+            .await;
+    let broadcast = WsEnvelope::event(EventType::MessageCreated, posted, Some(channel_id))
         .with_broadcast(WsBroadcast {
             channel_id: Some(channel_id),
             team_id: None,

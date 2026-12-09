@@ -138,8 +138,15 @@ async fn broadcast_new_post(
     };
 
     let mm_post = mm::Post::from(response.clone());
+    let posted = crate::mattermost_compat::posted::build_posted_data(
+        &state.db,
+        channel_id,
+        mm_post,
+        response.username.clone(),
+    )
+    .await;
     let broadcast =
-        WsEnvelope::event(event_type, mm_post, Some(channel_id)).with_broadcast(WsBroadcast {
+        WsEnvelope::event(event_type, posted, Some(channel_id)).with_broadcast(WsBroadcast {
             channel_id: Some(channel_id),
             team_id: None,
             user_id: None,
@@ -548,9 +555,13 @@ pub async fn create_post(
     state: &AppState,
     user_id: Uuid,
     channel_id: Uuid,
-    input: CreatePost,
+    mut input: CreatePost,
     client_msg_id: Option<String>,
 ) -> ApiResult<PostResponse> {
+    // `edit_history` is server-owned; clients may round-trip fetched props, so
+    // strip it silently rather than rejecting the request.
+    input.props = crate::mattermost_compat::props::sanitize_optional_client_props(input.props);
+
     let root_post_id = validate_create_post(state, user_id, channel_id, &input).await?;
 
     // Validate and normalize the persisted client_msg_id (covers v4 pending_post_id path).

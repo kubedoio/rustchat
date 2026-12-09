@@ -74,7 +74,15 @@ pub async fn create_system_message(
     };
 
     // 5. Broadcast
-    let broadcast = WsEnvelope::event(EventType::MessageCreated, response, Some(channel_id))
+    let mm_post = crate::mattermost_compat::models::Post::from(response.clone());
+    let posted = crate::mattermost_compat::posted::build_posted_data(
+        &state.db,
+        channel_id,
+        mm_post,
+        response.username.clone(),
+    )
+    .await;
+    let broadcast = WsEnvelope::event(EventType::MessageCreated, posted, Some(channel_id))
         .with_broadcast(WsBroadcast {
             channel_id: Some(channel_id),
             team_id: None,

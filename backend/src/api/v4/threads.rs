@@ -16,6 +16,8 @@ use axum::{
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 use super::extractors::MmAuthUser;
 use crate::api::AppState;
@@ -24,7 +26,7 @@ use crate::mattermost_compat::{
     id::{encode_mm_id, parse_mm_or_uuid},
     models as mm,
 };
-use crate::repositories::PostRepository;
+use crate::repositories::{PostRepository, UserRepository};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -119,6 +121,62 @@ fn default_per_page() -> i64 {
     25
 }
 
+/// Group participant rows by thread, preserving chronological order and
+/// removing duplicate authors (the root and each reply contribute one row).
+fn group_participant_ids(rows: Vec<(Uuid, Uuid)>) -> HashMap<Uuid, Vec<Uuid>> {
+    let mut grouped: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    let mut seen: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+
+    for (thread_id, user_id) in rows {
+        if seen.entry(thread_id).or_default().insert(user_id) {
+            grouped.entry(thread_id).or_default().push(user_id);
+        }
+    }
+
+    grouped
+}
+
+/// Thread participants are other users, so the sender's email must not leak.
+fn sanitize_participant(mut user: mm::User) -> mm::User {
+    user.email.clear();
+    user.email_verified = false;
+    user
+}
+
+/// Resolve Mattermost user objects for every thread in one database pass.
+pub(super) async fn thread_participants(
+    state: &AppState,
+    thread_ids: &[Uuid],
+) -> ApiResult<HashMap<Uuid, Vec<mm::User>>> {
+    let rows = PostRepository::new(state.db.clone())
+        .get_thread_participant_ids(thread_ids)
+        .await?;
+    let grouped = group_participant_ids(rows);
+
+    let mut user_ids: Vec<Uuid> = grouped.values().flatten().copied().collect();
+    user_ids.sort_unstable();
+    user_ids.dedup();
+
+    let users = UserRepository::new(&state.db)
+        .get_by_ids_including_deleted(&user_ids)
+        .await?;
+    let users_by_id: HashMap<Uuid, mm::User> = users
+        .into_iter()
+        .map(|user| (user.id, sanitize_participant(user.into())))
+        .collect();
+
+    Ok(grouped
+        .into_iter()
+        .map(|(thread_id, ids)| {
+            let participants = ids
+                .into_iter()
+                .filter_map(|id| users_by_id.get(&id).cloned())
+                .collect();
+            (thread_id, participants)
+        })
+        .collect())
+}
+
 /// GET /users/{user_id}/teams/{team_id}/threads
 pub async fn get_threads_internal(
     State(state): State<AppState>,
@@ -135,9 +193,17 @@ pub async fn get_threads_internal(
 
     let repo = PostRepository::new(state.db.clone());
 
-    let threads = repo
+    let mut threads = repo
         .list_threads_for_user_in_team(user_id, team_id, query.unread, per_page, offset)
         .await?;
+
+    let channel_ids: Vec<Uuid> = threads.iter().map(|thread| thread.channel_id).collect();
+    let member_channels: HashSet<Uuid> = repo
+        .get_member_channel_ids(user_id, &channel_ids)
+        .await?
+        .into_iter()
+        .collect();
+    threads.retain(|thread| member_channels.contains(&thread.channel_id));
 
     let total = repo
         .count_threads_for_user_in_team(user_id, team_id)
@@ -149,6 +215,9 @@ pub async fn get_threads_internal(
         .sum_unread_mentions_for_user_in_team(user_id, team_id)
         .await?;
 
+    let thread_ids: Vec<Uuid> = threads.iter().map(|thread| thread.id).collect();
+    let mut participants = thread_participants(&state, &thread_ids).await?;
+
     let mm_threads: Vec<mm::Thread> = threads
         .into_iter()
         .map(|t| {
@@ -158,7 +227,7 @@ pub async fn get_threads_internal(
                 reply_count: t.reply_count,
                 last_reply_at: t.last_reply_at.map(|dt| dt.timestamp_millis()).unwrap_or(0),
                 last_viewed_at: t.last_read_at.map(|dt| dt.timestamp_millis()).unwrap_or(0),
-                participants: vec![],
+                participants: participants.remove(&t.id).unwrap_or_default(),
                 post: mm::PostInThread {
                     id: encode_mm_id(t.id),
                     channel_id: encode_mm_id(t.channel_id),
@@ -194,11 +263,22 @@ pub async fn get_all_threads_internal(
 
     let repo = PostRepository::new(state.db.clone());
 
-    let threads = repo
+    let mut threads = repo
         .list_all_threads_for_user(user_id, per_page, offset)
         .await?;
 
+    let channel_ids: Vec<Uuid> = threads.iter().map(|thread| thread.channel_id).collect();
+    let member_channels: HashSet<Uuid> = repo
+        .get_member_channel_ids(user_id, &channel_ids)
+        .await?
+        .into_iter()
+        .collect();
+    threads.retain(|thread| member_channels.contains(&thread.channel_id));
+
     let total = repo.count_all_threads_for_user(user_id).await?;
+
+    let thread_ids: Vec<Uuid> = threads.iter().map(|thread| thread.id).collect();
+    let mut participants = thread_participants(&state, &thread_ids).await?;
 
     let mm_threads: Vec<mm::Thread> = threads
         .into_iter()
@@ -207,7 +287,7 @@ pub async fn get_all_threads_internal(
             reply_count: t.reply_count,
             last_reply_at: t.last_reply_at.map(|dt| dt.timestamp_millis()).unwrap_or(0),
             last_viewed_at: t.last_read_at.map(|dt| dt.timestamp_millis()).unwrap_or(0),
-            participants: vec![],
+            participants: participants.remove(&t.id).unwrap_or_default(),
             post: mm::PostInThread {
                 id: encode_mm_id(t.id),
                 channel_id: encode_mm_id(t.channel_id),
@@ -245,6 +325,13 @@ pub async fn get_thread_internal(
         .await?
         .ok_or_else(|| AppError::ThreadNotFound)?;
 
+    // Same authorization boundary as post detail: a non-member must not be
+    // able to read the thread or its participant list.
+    repo.require_channel_membership(thread.channel_id, auth.user_id)
+        .await?;
+
+    let mut participants = thread_participants(&state, &[thread.id]).await?;
+
     Ok(Json(mm::Thread {
         id: encode_mm_id(thread.id),
         reply_count: thread.reply_count,
@@ -256,7 +343,7 @@ pub async fn get_thread_internal(
             .last_read_at
             .map(|dt| dt.timestamp_millis())
             .unwrap_or(0),
-        participants: vec![],
+        participants: participants.remove(&thread.id).unwrap_or_default(),
         post: mm::PostInThread {
             id: encode_mm_id(thread.id),
             channel_id: encode_mm_id(thread.channel_id),
@@ -401,4 +488,44 @@ pub async fn set_thread_unread(
         }),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_participant_ids;
+    use uuid::Uuid;
+
+    #[test]
+    fn participants_are_deduplicated_in_chronological_order() {
+        let thread_id = Uuid::new_v4();
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+
+        let rows = vec![
+            (thread_id, alice),
+            (thread_id, bob),
+            (thread_id, alice),
+            (thread_id, bob),
+            (thread_id, alice),
+        ];
+
+        let grouped = group_participant_ids(rows);
+        let participants = grouped.get(&thread_id).expect("thread participants");
+
+        assert_eq!(participants, &vec![alice, bob]);
+        assert_eq!(participants.len(), 2, "duplicate authors must collapse");
+    }
+
+    #[test]
+    fn participants_are_grouped_per_thread() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+
+        let grouped = group_participant_ids(vec![(first, alice), (second, bob), (first, bob)]);
+
+        assert_eq!(grouped.get(&first), Some(&vec![alice, bob]));
+        assert_eq!(grouped.get(&second), Some(&vec![bob]));
+    }
 }

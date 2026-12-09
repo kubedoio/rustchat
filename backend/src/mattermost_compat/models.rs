@@ -62,6 +62,18 @@ pub struct Channel {
     pub creator_id: String,
 }
 
+/// One prior version of an edited post.
+///
+/// Mattermost clients render edit history as a list of previous revisions. The
+/// `timestamp` is the millisecond time at which that revision was saved (its
+/// create/edit time), matching the millisecond convention used by every other
+/// Mattermost timestamp.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PostEdit {
+    pub timestamp: i64,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Post {
     pub id: String,
@@ -84,6 +96,23 @@ pub struct Post {
     pub metadata: Option<Value>,
     #[serde(default)]
     pub is_bot: bool,
+    /// Prior revisions of an edited post, oldest first. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_history: Vec<PostEdit>,
+}
+
+/// Fully resolved payload for a Mattermost `posted` websocket event.
+///
+/// Producers build this once per post (channel and author are loaded a single
+/// time) so per-connection envelope mapping never has to hit the database.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PostedData {
+    pub post: Post,
+    pub channel_display_name: String,
+    pub channel_name: String,
+    pub channel_type: String,
+    pub sender_name: String,
+    pub team_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

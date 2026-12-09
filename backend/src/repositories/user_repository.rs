@@ -114,6 +114,21 @@ impl<'a> UserRepository<'a> {
             .await
     }
 
+    /// Get multiple users by IDs, including soft-deleted accounts.
+    ///
+    /// Thread participants must keep historical authors visible after account
+    /// deletion; callers map deleted rows through the existing deleted-user
+    /// representation.
+    pub async fn get_by_ids_including_deleted(
+        &self,
+        ids: &[Uuid],
+    ) -> Result<Vec<User>, sqlx::Error> {
+        sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = ANY($1)")
+            .bind(ids)
+            .fetch_all(self.pool)
+            .await
+    }
+
     /// List users with optional org filter and optional search term.
     pub async fn list_users(
         &self,
