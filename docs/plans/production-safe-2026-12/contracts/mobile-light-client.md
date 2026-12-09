@@ -83,8 +83,8 @@ Endpoints: `POST /users/{id}/sessions` device registration path used by push,
 - Ringing/VoIP push for incoming calls.
 - Video and screen share on mobile are out of scope.
 
-Endpoints: calls plugin lifecycle, TURN credentials, `call_signal` WS event
-(mapped in E1-T7).
+Endpoints: calls plugin lifecycle, TURN credentials,
+`custom_com.mattermost.calls_signal` WS event (mapped in E1-T7).
 
 ### J9 — Reconnect
 
