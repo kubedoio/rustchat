@@ -21,8 +21,8 @@ and advertised as disabled by `/api/v4/config/client`. Routes already converted
 return the standard `501` body plus `x-mm-compat: unsupported`, while routes
 still marked `"enforced": false` in the manifest may still return a
 success-shaped response until E1-T2 completes. The per-route `enforced` flag is
-authoritative; see the
-[capability-manifest contract](../plans/production-safe-2026-12/contracts/capability-manifest.md).
+authoritative; see the capability-manifest contract at
+`docs/plans/production-safe-2026-12/contracts/capability-manifest.md`.
 
 ## Current Notes
 

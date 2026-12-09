@@ -93,7 +93,7 @@ python report/merge_and_diff.py
 
 Contract schemas: `backend/compat/contracts/` — JSON schema definitions per entity type.
 
-Feature availability is defined by `backend/compat/capabilities.json`, not by the report. See [contracts/capability-manifest.md](../plans/production-safe-2026-12/contracts/capability-manifest.md), `docs/compatibility-scope.md`, and `docs/reference/compatibility-matrix.md` for the compatibility surface definition.
+Feature availability is defined by `backend/compat/capabilities.json`, not by the report. See the capability-manifest contract at `docs/plans/production-safe-2026-12/contracts/capability-manifest.md`, plus `docs/compatibility-scope.md` and `docs/reference/compatibility-matrix.md`, for the compatibility surface definition.
 
 ---
 
