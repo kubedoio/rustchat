@@ -4,15 +4,21 @@
 Contract §6 checks 4 and 6 / §7 (docs/plans/production-safe-2026-12/contracts/
 capability-manifest.md); ADR-010. Reads only, standard library only.
 
-- Every feature with ``contract_test`` must name an existing
-  ``#[test]``/``#[tokio::test]`` function under backend/tests or backend/src.
-  Comments and string literals are blanked before scanning.
-- A ``supported`` feature must declare ``contract_test`` (defensive; the JSON
-  schema check in validate_capabilities.py already enforces it).
-- docs/reference/compatibility-matrix.md must list every manifest feature with
-  its status, and docs/compatibility-scope.md must list exactly the unsupported
-  features. The docs are checked, never rewritten, and hand-typed coverage
-  totals are neither read nor produced.
+Two contract-test modes:
+
+- default: fast source pre-check. Every feature with ``contract_test`` must
+  name an existing ``#[test]``/``#[tokio::test]`` function under
+  ``backend/tests`` or ``backend/src`` (comments and literals are blanked by
+  ``rust_scan``). Functions carrying ``#[ignore]`` are rejected.
+- ``--cargo-test-list PATH``: authoritative check against
+  ``cargo test -- --list`` output. A test that is cfg-disabled or lives in a
+  target Cargo never builds is absent from that list and fails, which the
+  source scan cannot detect.
+
+Both modes also require a ``supported`` feature to declare ``contract_test``.
+``docs/reference/compatibility-matrix.md`` must list every manifest feature
+with its status, and ``docs/compatibility-scope.md`` must list exactly the
+unsupported features; the docs are checked, never rewritten.
 
 Exits non-zero with a diff-style message on drift.
 """
@@ -24,6 +30,12 @@ import re
 import sys
 from pathlib import Path
 
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from rust_scan import blank_noncode  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "backend" / "compat" / "capabilities.json"
 BACKEND = ROOT / "backend"
@@ -33,13 +45,18 @@ SCOPE = ROOT / "docs" / "compatibility-scope.md"
 STATUSES = ("supported", "partial", "unsupported")
 UNSUPPORTED_START = "<!-- capabilities:unsupported:start -->"
 UNSUPPORTED_END = "<!-- capabilities:unsupported:end -->"
-TEST_ATTR = re.compile(r"^#\[\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*test\b")
-FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>{;]*>)?\s*\(")
-LITERAL = re.compile(
-    r'r(#*)"(?:.|\n)*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'', re.S
+TEST_ATTR = re.compile(r"#\[\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*test\b")
+IGNORE_ATTR = re.compile(
+    r"#\[\s*ignore\b|#\[\s*cfg_attr\b[^\]]*\bignore\b", re.S
 )
-TOKEN = re.compile(LITERAL.pattern + r"|//[^\n]*|/\*.*?\*/", re.S)
+FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>{;]*>)?\s*\(")
+QUALIFIER = re.compile(
+    r"(?:async|const|unsafe|default|extern|pub\s*\([^)]*\)|pub)\s*$"
+)
 FEATURE_HEADERS = {"feature", "feature key", "capability", "feature family"}
+SCOPE_HEADERS = {"feature", "feature key", "capability", "capability key", "name"}
+LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+CARGO_TEST = re.compile(r"^(\S+): test$")
 
 
 def rel(path: Path) -> str:
@@ -49,59 +66,106 @@ def rel(path: Path) -> str:
         return path.as_posix()
 
 
-def blank(text: str) -> str:
-    """Blank comments and string literals, preserving newlines and offsets."""
-    return TOKEN.sub(
-        lambda match: "".join("\n" if char == "\n" else " " for char in match.group(0)),
-        text,
-    )
+def read_text(path: Path, errors: list[str]) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"cannot read {rel(path)}: {exc}")
+        return None
 
 
-def rust_files(backend: Path) -> list[Path]:
-    files: list[Path] = []
-    for base in (backend / "src", backend / "tests"):
-        if not base.is_dir():
-            continue
-        files.extend(path for path in base.rglob("*.rs") if "target" not in path.parts)
+# --------------------------------------------------------------------------
+# Contract tests
+# --------------------------------------------------------------------------
+def rust_files(backend: Path, errors: list[str]) -> list[Path]:
+    bases = [backend / "src", backend / "tests"]
+    if not any(base.is_dir() for base in bases):
+        errors.append(f"no backend/src or backend/tests directory under {rel(backend)}")
+        return []
+    files = [
+        path
+        for base in bases
+        if base.is_dir()
+        for path in base.rglob("*.rs")
+        if "target" not in path.parts
+    ]
+    if not files:
+        errors.append(f"no .rs files found under {rel(backend)}/src or {rel(backend)}/tests")
     return sorted(files)
 
 
-def has_test_attr(lines: list[str], fn_line: int) -> bool:
-    """Walk back over the attribute block directly above a `fn` line."""
-    index = fn_line - 1
-    while index >= 0:
-        stripped = lines[index].strip()
-        if stripped.startswith("#["):
-            if TEST_ATTR.match(stripped):
-                return True
-        elif stripped and not stripped.startswith("//"):
-            return False
-        index -= 1
-    return False
+def skip_qualifiers(code: str, position: int) -> int:
+    """Move `position` back over fn qualifiers such as `async` or `pub`."""
+    while True:
+        index = position
+        while index > 0 and code[index - 1].isspace():
+            index -= 1
+        head = code[:index]
+        match = QUALIFIER.search(head)
+        if not match:
+            return position
+        if match.start() > 0 and (head[match.start() - 1].isalnum() or head[match.start() - 1] == "_"):
+            return position
+        position = match.start()
 
 
-def test_functions(files: list[Path]) -> dict[str, list[Path]]:
-    found: dict[str, list[Path]] = {}
+def attributes_before(code: str, position: int) -> str:
+    """Return the contiguous `#[...]` attributes directly above `position`."""
+    parts: list[str] = []
+    end = skip_qualifiers(code, position)
+    while True:
+        index = end - 1
+        while index >= 0 and code[index].isspace():
+            index -= 1
+        if index < 1 or code[index] != "]":
+            break
+        depth = 0
+        start = index
+        while start >= 0:
+            if code[start] == "]":
+                depth += 1
+            elif code[start] == "[":
+                depth -= 1
+                if depth == 0:
+                    break
+            start -= 1
+        if start < 1 or code[start - 1] != "#":
+            break
+        parts.append(code[start - 1:index + 1])
+        end = start - 1
+    return " ".join(reversed(parts))
+
+
+def test_functions(
+    files: list[Path], errors: list[str]
+) -> dict[str, list[tuple[Path, bool]]]:
+    found: dict[str, list[tuple[Path, bool]]] = {}
     for path in files:
-        code = blank(path.read_text(encoding="utf-8"))
-        lines = code.splitlines()
+        try:
+            code = blank_noncode(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"cannot read {rel(path)}: {exc}")
+            continue
         for match in FN.finditer(code):
-            line = code.count("\n", 0, match.start())
-            if has_test_attr(lines, line):
-                found.setdefault(match.group(1), []).append(path)
+            attributes = attributes_before(code, match.start())
+            if not TEST_ATTR.search(attributes):
+                continue
+            ignored = bool(IGNORE_ATTR.search(attributes))
+            found.setdefault(match.group(1), []).append((path, ignored))
     return found
 
 
-def check_contract_tests(features: dict, functions: dict[str, list[Path]],
-                         errors: list[str]) -> int:
-    named = 0
+def contract_test_entries(
+    features: dict, errors: list[str]
+) -> list[tuple[str, str, str]]:
+    """Validate entries and return `(feature, contract_test, final_segment)`."""
+    entries: list[tuple[str, str, str]] = []
     for key in sorted(features):
         feature = features[key]
         if not isinstance(feature, dict):
             continue
         name = feature.get("contract_test")
-        status = feature.get("status")
-        if status == "supported" and not name:
+        if feature.get("status") == "supported" and not name:
             errors.append(f"feature `{key}` is supported but has no contract_test")
             continue
         if name is None:
@@ -109,65 +173,140 @@ def check_contract_tests(features: dict, functions: dict[str, list[Path]],
         if not isinstance(name, str) or not name.strip():
             errors.append(f"feature `{key}` contract_test must be a non-empty string")
             continue
-        named += 1
-        if name not in functions:
+        entries.append((key, name, name.rsplit("::", 1)[-1].strip()))
+    return entries
+
+
+def check_source_scan(
+    entries: list[tuple[str, str, str]],
+    functions: dict[str, list[tuple[Path, bool]]],
+    errors: list[str],
+) -> None:
+    for key, name, segment in entries:
+        candidates = functions.get(segment, [])
+        if not candidates:
             errors.append(
                 f"feature `{key}` names contract_test `{name}`, but no "
-                f"#[test]/#[tokio::test] function `fn {name}(` exists under backend/tests or backend/src"
+                f"#[test]/#[tokio::test] function `fn {segment}(` exists under backend/tests or backend/src"
             )
-    return named
+        elif all(ignored for _, ignored in candidates):
+            paths = ", ".join(sorted({rel(path) for path, _ in candidates}))
+            errors.append(
+                f"feature `{key}` names contract_test `{name}`, but it is "
+                f"marked #[ignore] ({paths}); ignored tests never run in CI"
+            )
+
+
+def cargo_test_names(text: str) -> set[str]:
+    names: set[str] = set()
+    for line in text.splitlines():
+        match = CARGO_TEST.match(line.strip())
+        if match:
+            names.add(match.group(1).rsplit("::", 1)[-1])
+    return names
+
+
+def check_cargo_list(
+    entries: list[tuple[str, str, str]], names: set[str], errors: list[str]
+) -> None:
+    for key, name, segment in entries:
+        if segment not in names:
+            errors.append(
+                f"feature `{key}` names contract_test `{name}`, but `cargo test "
+                f"-- --list` does not list `{segment}: test`; the test is not "
+                "built by Cargo (cfg-disabled or outside a compiled target)"
+            )
+
+
+# --------------------------------------------------------------------------
+# Documentation
+# --------------------------------------------------------------------------
+def normalize_markdown(value: str) -> str:
+    """Strip links/images to their label, then backticks and emphasis.
+
+    Underscores inside identifiers (``data_retention``) are preserved; only
+    emphasis delimiters at word boundaries are removed.
+    """
+    value = LINK.sub(r"\1", value)
+    value = value.replace("`", "")
+    value = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)", "", value)
+    return " ".join(value.split())
+
+
+def status_in(cell: str) -> str | None:
+    """Return the status only when the whole cell is exactly that word."""
+    words = re.sub(r"[^\w\s]", " ", normalize_markdown(cell).lower()).split()
+    return words[0] if len(words) == 1 and words[0] in STATUSES else None
+
+
+def split_row(line: str) -> list[str] | None:
+    """Split a Markdown table row with or without outer pipes."""
+    stripped = line.strip()
+    if "|" not in stripped:
+        return None
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
 
 
 def table_blocks(text: str) -> list[list[list[str]]]:
     blocks: list[list[list[str]]] = []
     current: list[list[str]] = []
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("|") and stripped.endswith("|"):
-            current.append([cell.strip() for cell in stripped.strip("|").split("|")])
-        elif current:
-            blocks.append(current)
-            current = []
+        row = split_row(line)
+        if row is None:
+            if current:
+                blocks.append(current)
+                current = []
+        else:
+            current.append(row)
     if current:
         blocks.append(current)
     return blocks
 
 
-def clean_cell(cell: str) -> str:
-    return cell.replace("`", "").replace("*", "").strip()
+def is_separator(row: list[str]) -> bool:
+    return all(cell and set(cell) <= set("-: ") for cell in row)
 
 
-def status_in(cell: str) -> str | None:
-    words = re.findall(r"[a-z]+", clean_cell(cell).lower())
-    hits = [status for status in STATUSES if status in words]
-    return hits[0] if len(hits) == 1 else None
+def clean_key(value: str) -> str:
+    return normalize_markdown(value).strip().strip("[](){}.,;:").strip()
 
 
 def check_matrix(features: dict, text: str, path: Path, errors: list[str]) -> None:
-    seen: dict[str, str] = {}
+    seen: dict[str, str | None] = {}
+    counts: dict[str, int] = {}
     for block in table_blocks(text):
-        header = [clean_cell(cell).lower() for cell in block[0]]
+        header = [clean_key(cell).lower() for cell in block[0]]
         if "status" not in header:
             continue
-        columns = [i for i, cell in enumerate(header) if cell in FEATURE_HEADERS]
+        columns = [index for index, cell in enumerate(header) if cell in FEATURE_HEADERS]
         if not columns:
             continue
-        key_col = columns[0]
-        status_col = header.index("status")
+        key_column = columns[0]
+        status_column = header.index("status")
         for row in block[1:]:
-            if len(row) <= max(key_col, status_col):
+            if is_separator(row) or len(row) <= max(key_column, status_column):
                 continue
-            key = clean_cell(row[key_col])
-            if not key or set(key) <= set("-: "):
+            key = clean_key(row[key_column])
+            if not key:
                 continue
-            status = status_in(row[status_col])
+            counts[key] = counts.get(key, 0) + 1
+            if counts[key] == 2:
+                errors.append(
+                    f"{rel(path)}: feature `{key}` appears more than once in the status table"
+                )
+            status = status_in(row[status_column])
             if status is None:
                 errors.append(
-                    f"{rel(path)}: row `{key}` does not state exactly one of "
-                    "supported/partial/unsupported"
+                    f"{rel(path)}: row `{key}` status {row[status_column]!r} is not "
+                    "exactly one of supported/partial/unsupported"
                 )
+                seen.setdefault(key, None)
                 continue
-            if key in seen and seen[key] != status:
+            if key in seen and seen[key] is not None and seen[key] != status:
                 errors.append(
                     f"{rel(path)}: feature `{key}` is listed as both "
                     f"`{seen[key]}` and `{status}`"
@@ -180,7 +319,7 @@ def check_matrix(features: dict, text: str, path: Path, errors: list[str]) -> No
             errors.append(
                 f"{rel(path)}: feature `{key}` ({status}) is missing from the status table"
             )
-        elif seen[key] != status:
+        elif seen[key] is not None and seen[key] != status:
             errors.append(
                 f"{rel(path)}: feature `{key}` is `{seen[key]}` in the docs but "
                 f"`{status}` in the manifest"
@@ -190,13 +329,19 @@ def check_matrix(features: dict, text: str, path: Path, errors: list[str]) -> No
 
 
 def marked_block(text: str, path: Path, errors: list[str]) -> str | None:
-    if UNSUPPORTED_START not in text or UNSUPPORTED_END not in text:
+    starts, ends = text.count(UNSUPPORTED_START), text.count(UNSUPPORTED_END)
+    if starts != 1 or ends != 1:
         errors.append(
-            f"{rel(path)}: missing `{UNSUPPORTED_START}` / `{UNSUPPORTED_END}` "
-            "block around the unsupported feature list"
+            f"{rel(path)}: expected exactly one `{UNSUPPORTED_START}` / "
+            f"`{UNSUPPORTED_END}` marker pair, found {starts} start and {ends} end markers"
         )
         return None
-    return text.split(UNSUPPORTED_START, 1)[1].split(UNSUPPORTED_END, 1)[0]
+    start = text.index(UNSUPPORTED_START)
+    end = text.index(UNSUPPORTED_END)
+    if end < start:
+        errors.append(f"{rel(path)}: capability markers are reversed (end before start)")
+        return None
+    return text[start + len(UNSUPPORTED_START):end]
 
 
 def listed_keys(block: str) -> list[str]:
@@ -205,18 +350,21 @@ def listed_keys(block: str) -> list[str]:
         stripped = line.strip()
         if not stripped or stripped.startswith("<!--"):
             continue
-        if stripped.startswith("|"):
-            cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-            if all(set(cell) <= set("-: ") for cell in cells):
+        row = split_row(stripped)
+        if row is not None:
+            if is_separator(row) or clean_key(row[0]).lower() in SCOPE_HEADERS:
                 continue
-            candidate = cells[0]
+            candidate = row[0]
         elif stripped.startswith(("- ", "* ")):
             candidate = stripped[2:]
         else:
             continue
-        match = re.match(r"`([^`]+)`", candidate.strip())
-        key = match.group(1) if match else (candidate.split() or [""])[0]
-        keys.append(key.strip("`*.,;: "))
+        label = normalize_markdown(candidate).strip()
+        if not label or label.endswith(":"):
+            continue
+        key = label.split()[0].strip("[](){}.,;:")
+        if key:
+            keys.append(key)
     return keys
 
 
@@ -226,7 +374,8 @@ def check_scope(features: dict, text: str, path: Path, errors: list[str]) -> int
         return 0
     listed = set(listed_keys(block))
     unsupported = {
-        key for key, feature in features.items()
+        key
+        for key, feature in features.items()
         if isinstance(feature, dict) and feature.get("status") == "unsupported"
     }
     for key in sorted(listed - unsupported):
@@ -246,35 +395,56 @@ def check_scope(features: dict, text: str, path: Path, errors: list[str]) -> int
     return len(unsupported)
 
 
-def read_text(path: Path, errors: list[str]) -> str | None:
-    try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        errors.append(f"cannot read {rel(path)}: {exc}")
-        return None
-
-
+# --------------------------------------------------------------------------
+# Entry point
+# --------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--backend", type=Path, default=BACKEND)
     parser.add_argument("--matrix", type=Path, default=MATRIX)
     parser.add_argument("--scope", type=Path, default=SCOPE)
+    parser.add_argument(
+        "--cargo-test-list",
+        type=Path,
+        help="authoritative `cargo test -- --list` output; disables the source pre-check",
+    )
     args = parser.parse_args(argv)
 
     errors: list[str] = []
     try:
-        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"error: cannot read manifest {args.manifest}: {exc}", file=sys.stderr)
+        manifest_text = args.manifest.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: cannot read {args.manifest}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        manifest = json.loads(manifest_text)
+    except json.JSONDecodeError as exc:
+        print(f"error: cannot parse {args.manifest}: {exc}", file=sys.stderr)
         return 1
     features = manifest.get("features") if isinstance(manifest, dict) else None
     if not isinstance(features, dict) or not features:
         print("error: manifest has no features object", file=sys.stderr)
         return 1
 
-    functions = test_functions(rust_files(args.backend))
-    named = check_contract_tests(features, functions, errors)
+    entries = contract_test_entries(features, errors)
+    if args.cargo_test_list is not None:
+        names: set[str] = set()
+        listing = read_text(args.cargo_test_list, errors)
+        if listing is not None:
+            names = cargo_test_names(listing)
+            if not names:
+                errors.append(
+                    f"{rel(args.cargo_test_list)}: no `<name>: test` lines found; "
+                    "expected `cargo test -- --list` output"
+                )
+        check_cargo_list(entries, names, errors)
+        scanned = f"{len(names)} tests listed by cargo"
+    else:
+        files = rust_files(args.backend, errors)
+        functions = test_functions(files, errors)
+        check_source_scan(entries, functions, errors)
+        scanned = f"{len(functions)} test functions scanned"
 
     matrix_text = read_text(args.matrix, errors)
     if matrix_text is not None:
@@ -289,9 +459,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {message}", file=sys.stderr)
         return 1
     print(
-        f"contract tests OK: {named} named contract_test entries, "
-        f"{len(functions)} test functions scanned; docs OK: {len(features)} "
-        f"features in the matrix, {unsupported} unsupported features in scope"
+        f"contract tests OK: {len(entries)} named contract_test entries, "
+        f"{scanned}; docs OK: {len(features)} features in the matrix, "
+        f"{unsupported} unsupported features in scope"
     )
     return 0
 
