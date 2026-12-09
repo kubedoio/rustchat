@@ -6,8 +6,10 @@ ADR: docs/adr/ADR-010-capability-advertisement-and-compatibility-honesty.md
 
 The route scanner is heuristic, not a proof of completeness. It detects
 structural stubs (``stub_not_implemented``/``unsupported`` helpers, empty
-results, ``status_ok`` no-ops, 501 literals) and small status-only success
-literals such as ``json!({"status": "OK"})``. It follows local helper calls up
+results, ``status_ok`` no-ops, 501 literals), small status-only success
+literals such as ``json!({"status": "OK"})``, and placeholder-only success
+objects such as ``json!({"invite_token": ""})`` or
+``json!({"policies": [], "total_count": 0})``. It follows local helper calls up
 to three levels. It cannot prove that a handler implements the full Mattermost
 semantics, nor does it execute handlers: a route absent from
 ``route_overrides`` and not matched by a heuristic marker is treated as
@@ -55,6 +57,15 @@ LITERAL_VALUE = re.compile(
     r'^(?:"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)$',
     re.S,
 )
+# A JSON object made only of placeholder scalars (`""`, `0`, `false`, `null`)
+# or empty collections is a fabricated success payload when returned by a
+# handler that does no real work (e.g. `{"invite_token": ""}`,
+# `{"total_count": 0}`, `{"policies": [], "total_count": 0}`).
+PLACEHOLDER_VALUE = re.compile(r'^(?:"\s*"|\[\s*\]|\{\s*\}|0|false|null)$', re.S)
+STRING_VALUE = re.compile(r'^"((?:\\.|[^"\\])*)"$', re.S)
+# Keys whose empty/false value is an honest, complete answer rather than a stub
+# (e.g. `{"allowed": false}` for a build that cannot upgrade).
+HONEST_PLACEHOLDER_KEYS = {"allowed", "auth_service", "bytes", "count", "mfa_required"}
 STATUS_501 = re.compile(r"StatusCode::from_u16\s*\(\s*501\s*\)|\(\s*501\s*,")
 # Test-only modules register throwaway routers; they are not production routes.
 CFG_TEST_MOD = re.compile(
@@ -213,6 +224,40 @@ def success_literal(body: str) -> bool:
         ):
             return True
     return False
+def fabricated_payload(body: str) -> bool:
+    """Detect a small placeholder-only JSON object returned as a success.
+
+    Unlike ``success_literal`` this covers payloads whose keys are not status
+    words, e.g. ``{"invite_token": ""}`` or ``{"policies": [], "total_count": 0}``.
+    It also flags hardcoded sentinels such as ``{"ip": "127.0.0.1"}`` and
+    fabricated ids containing ``stub``. Objects whose every placeholder key is
+    an honest complete flag (see ``HONEST_PLACEHOLDER_KEYS``) are ignored.
+    """
+    for match in JSON_OBJECT_CALL.finditer(body):
+        open_paren = body.find("(", match.start())
+        brace = body.find("{", open_paren)
+        if brace < 0 or body[open_paren + 1:brace].strip():
+            continue
+        end = match_json_object(body, brace)
+        if end < 0:
+            continue
+        entries = json_entries(body[brace + 1:end])
+        if not entries:
+            continue
+        keys = [key for key, _ in entries]
+        values = [value.strip() for _, value in entries]
+        if any(key == "ip" and STRING_VALUE.match(value) for key, value in entries):
+            return True
+        if any(
+            (string := STRING_VALUE.match(value)) and "stub" in string.group(1).lower()
+            for value in values
+        ):
+            return True
+        if all(PLACEHOLDER_VALUE.match(value) for value in values) and not (
+            set(keys) <= HONEST_PLACEHOLDER_KEYS
+        ):
+            return True
+    return False
 def scan_source(
     src: Path,
 ) -> tuple[
@@ -311,6 +356,7 @@ def direct_markers(clean_body: str, masked_body: str, method: str) -> list[str]:
     if EMPTY_RESULT.search(masked_body): markers.append("empty_result")
     if method in MUTATIONS and STATUS_OK.search(masked_body): markers.append("status_ok_noop")
     if success_literal(clean_body): markers.append("success_literal")
+    if fabricated_payload(clean_body): markers.append("fabricated_payload")
     return markers
 def markers_for(clean_body: str, masked_body: str, method: str, from_file: Path,
                 functions: dict[str, list[tuple[Path, str, str]]],
@@ -478,7 +524,10 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             found = markers.get(key, set())
             returns_501 = bool(found & REAL_501_MARKERS)
-            success_shaped = bool(found & {"success_literal", "empty_result", "status_ok_noop"})
+            success_shaped = bool(
+                found
+                & {"success_literal", "empty_result", "status_ok_noop", "fabricated_payload"}
+            )
             if enforced and returns_501 and success_shaped:
                 errors.append(
                     f"route override `{key}` is enforced but its handler is mixed "

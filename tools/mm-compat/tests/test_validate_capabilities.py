@@ -96,6 +96,39 @@ async fn helper_real_handler() -> Json<Value> {
 """
 
 
+FABRICATED_SRC = """
+use axum::{routing::{get, post}, Json, Router};
+use serde_json::{json, Value};
+
+pub fn router() -> Router<()> {
+    Router::new()
+        .route("/invite", post(invite_handler))
+        .route("/cert-status", get(cert_status_handler))
+        .route("/retention", get(retention_handler))
+        .route("/honest", get(honest_handler))
+}
+
+async fn invite_handler() -> Json<Value> {
+    Ok(Json(json!({"invite_token": ""})))
+}
+
+async fn cert_status_handler() -> Json<Value> {
+    Ok(Json(json!({
+        "idp_certificate_file": false,
+        "public_certificate_file": false
+    })))
+}
+
+async fn retention_handler() -> Json<Value> {
+    Ok(Json(json!({"policies": [], "total_count": 0})))
+}
+
+async fn honest_handler() -> Json<Value> {
+    Ok(Json(json!({"allowed": false})))
+}
+"""
+
+
 def base_manifest() -> dict:
     features = {
         key: {
@@ -448,6 +481,40 @@ mod tests {
         code, stderr = self.run_validator(manifest, flags=("--strict",))
         self.assertEqual(code, 1)
         self.assertIn("pending E1-T2", stderr)
+
+    def test_fabricated_placeholder_payloads_require_override(self) -> None:
+        code, stderr = self.run_validator(base_manifest(), source=FABRICATED_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn("missing route_overrides entry: POST /invite", stderr)
+        self.assertIn("missing route_overrides entry: GET /cert-status", stderr)
+        self.assertIn("missing route_overrides entry: GET /retention", stderr)
+        # An honest complete answer (`{"allowed": false}`) is not a stub.
+        self.assertNotIn("/honest", stderr)
+
+    def test_fabricated_payloads_pass_with_pending_overrides(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "POST /invite": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "invite tokens are not implemented",
+                "replaces": "success-shaped stub; see E1-T2",
+            },
+            "GET /cert-status": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "SAML is not implemented",
+                "replaces": "success-shaped stub; see E1-T2",
+            },
+            "GET /retention": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "data retention is not implemented",
+                "replaces": "success-shaped stub; see E1-T2",
+            },
+        }
+        code, stderr = self.run_validator(manifest, source=FABRICATED_SRC)
+        self.assertEqual(code, 0, stderr)
 
 
 if __name__ == "__main__":
