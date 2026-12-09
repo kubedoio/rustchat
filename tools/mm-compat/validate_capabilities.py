@@ -33,9 +33,13 @@ EMPTY_RESULT = re.compile(
     r"(?:Ok\s*\(\s*)?Json\s*\(\s*(?:vec!\s*\[\s*\]|"
     r"(?:serde_json::)?json!\s*\(\s*\{\s*\}\s*\))\s*\)"
 )
-REAL_WORK = re.compile(
-    r"\.await|sqlx::|Repository|repo\.|state\.|\.fetch_|\.execute\("
+WORK = re.compile(
+    r"sqlx::|Repository|repo\.|state\.|\.fetch_|\.execute\("
     r"|\.query\(|WsBroadcast|services::|service\."
+)
+REAL_WORK = re.compile(r"\.await|" + WORK.pattern)
+CALL = re.compile(
+    r"(?<![A-Za-z0-9_.])(?:[A-Za-z_][A-Za-z0-9_]*::)*([a-z_][A-Za-z0-9_]*)\s*\("
 )
 STATUS_OK = re.compile(r"(?<![A-Za-z0-9_])status_ok\s*\(\s*\)")
 UNSUPPORTED = re.compile(r"(?<![A-Za-z0-9_])unsupported\s*\(")
@@ -140,9 +144,16 @@ def resolve_handler(handler: str, route_file: Path, src: Path,
     if len(local) == 1: return local[0]
     raise ValidationError(
         f"{route_file}: handler `{handler}` is ambiguous ({len(candidates)} definitions)")
-def classify(body: str, method: str) -> list[str]:
-    """Stub markers. Any real work disqualifies a handler from being a stub."""
-    if REAL_WORK.search(body): return []
+def resolve_callee(name: str, from_file: Path,
+                   functions: dict[str, list[tuple[Path, str]]]) -> tuple[Path, str] | None:
+    """Resolve a local function call; return None when missing or ambiguous."""
+    candidates = functions.get(name, [])
+    if len(candidates) == 1: return candidates[0]
+    own = [item for item in candidates if item[0] == from_file]
+    if len(own) == 1: return own[0]
+    siblings = [item for item in candidates if item[0].parent == from_file.parent]
+    return siblings[0] if len(siblings) == 1 else None
+def direct_markers(body: str, method: str) -> list[str]:
     markers: list[str] = []
     if "stub_not_implemented(" in body: markers.append("stub_not_implemented")
     if "unimplemented(" in body: markers.append("unimplemented")
@@ -150,6 +161,28 @@ def classify(body: str, method: str) -> list[str]:
     if "StatusCode::NOT_IMPLEMENTED" in body: markers.append("not_implemented")
     if EMPTY_RESULT.search(body): markers.append("empty_result")
     if method in MUTATIONS and STATUS_OK.search(body): markers.append("status_ok_noop")
+    return markers
+def classify(body: str, method: str) -> list[str]:
+    """Direct stub markers. Any real work disqualifies a handler from being a stub."""
+    return [] if REAL_WORK.search(body) else direct_markers(body, method)
+def markers_for(body: str, method: str, from_file: Path,
+                functions: dict[str, list[tuple[Path, str]]],
+                depth: int = 3, seen: frozenset = frozenset()) -> set[str]:
+    """Union stub markers, following local helper calls up to three levels.
+
+    A top-level handler may `.await` a local helper; a helper body that does
+    real work contributes no markers, so real implementations stay non-stubs.
+    """
+    if (WORK if depth == 3 else REAL_WORK).search(body):
+        return set()
+    markers = set(direct_markers(body, method))
+    if depth <= 0: return markers
+    for match in CALL.finditer(body):
+        callee = resolve_callee(match.group(1), from_file, functions)
+        key = (callee[0], match.group(1)) if callee else None
+        if callee is None or key in seen: continue
+        markers |= markers_for(callee[1], method, callee[0], functions,
+                               depth - 1, seen | {key})
     return markers
 def check_schema(manifest: object, errors: list[str]) -> None:
     def bad(message: str) -> None:
@@ -243,10 +276,10 @@ def main(argv: list[str] | None = None) -> int:
     markers: dict[str, set[str]] = {}
     for key, (handler, route_file) in routes.items():
         try:
-            _, body = resolve_handler(handler, route_file, args.src, functions)
+            source_file, body = resolve_handler(handler, route_file, args.src, functions)
         except ValidationError as exc:
             errors.append(str(exc)); continue
-        markers[key] = set(classify(body, key.split(" ", 1)[0]))
+        markers[key] = markers_for(body, key.split(" ", 1)[0], source_file, functions)
     stubs = [key for key, found in markers.items() if found]
     if isinstance(manifest, dict) and isinstance(manifest.get("features"), dict):
         if isinstance(overrides, dict):

@@ -127,7 +127,9 @@ No handler may emit a different shape for "unsupported".
 
 1. JSON parses and validates against the schema (types, enums, required fields).
 2. Every override key matches a real router route.
-3. Stub scan: every detected non-implemented handler has an override.
+3. Stub scan: every detected non-implemented handler has an override. The scan
+   follows local helper calls up to three levels, so a handler that delegates
+   to a 501 helper is classified by that helper's markers.
 4. Every `supported` feature has a contract test that exists and passes.
 5. `/config/client` output matches the mapping for every feature.
 6. `docs/reference/compatibility-matrix.md` matches the manifest (generated or

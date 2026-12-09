@@ -26,6 +26,8 @@ pub fn router() -> Router<()> {
         .route("/stub", post(stub_handler))
         .route("/real", get(real_handler))
         .route("/gone", get(gone_handler))
+        .route("/delegated", post(delegated_handler))
+        .route("/helper-real", get(helper_real_handler))
 }
 
 async fn stub_handler() -> Json<Value> {
@@ -39,6 +41,22 @@ async fn real_handler() -> Json<Value> {
 
 async fn gone_handler() -> impl IntoResponse {
     (StatusCode::NOT_IMPLEMENTED, Json(json!({"status_code": 501})))
+}
+
+async fn delegated_handler() -> impl IntoResponse {
+    saml_not_implemented()
+}
+
+fn saml_not_implemented() -> impl IntoResponse {
+    stub_not_implemented()
+}
+
+fn stub_not_implemented() -> impl IntoResponse {
+    (StatusCode::NOT_IMPLEMENTED, Json(json!({"status_code": 501})))
+}
+
+async fn helper_real_handler() -> Json<Value> {
+    real_handler().await
 }
 """
 
@@ -82,6 +100,12 @@ def valid_override() -> dict:
             "reason": "already returns 501",
             "replaces": "501",
         },
+        "POST /delegated": {
+            "status": "unsupported",
+            "enforced": True,
+            "reason": "delegates to a 501 helper",
+            "replaces": "501",
+        },
     }
 
 
@@ -108,6 +132,18 @@ class ValidatorTest(unittest.TestCase):
         manifest["route_overrides"] = valid_override()
         code, stderr = self.run_validator(manifest)
         self.assertEqual(code, 0, stderr)
+
+    def test_delegated_501_helper_is_detected(self) -> None:
+        manifest = base_manifest()
+        overrides = valid_override()
+        overrides["POST /delegated"]["enforced"] = False
+        manifest["route_overrides"] = overrides
+        code, stderr = self.run_validator(manifest)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route override `POST /delegated` is pending but its handler already returns 501",
+            stderr,
+        )
 
     def test_missing_override_for_stub_fails(self) -> None:
         code, stderr = self.run_validator(base_manifest())
