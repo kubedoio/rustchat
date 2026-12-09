@@ -19,6 +19,12 @@ jobs:
       - name: Validate capability manifest
         run: python3 tools/mm-compat/validate_capabilities.py --check
 
+      - name: Check contract tests and docs against the manifest
+        run: python3 tools/mm-compat/check_contract_tests.py
+
+      - name: Test compat tooling
+        run: python3 -m unittest discover -s tools/mm-compat/tests
+
   analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 15

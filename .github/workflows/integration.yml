@@ -102,6 +102,12 @@ jobs:
           path: backend/target
           key: ${{ runner.os }}-cargo-integration-target-${{ hashFiles('backend/Cargo.lock') }}
 
+      - name: Verify capability contract tests are built by Cargo
+        working-directory: ./backend
+        run: |
+          cargo test --all-targets -- --list > /tmp/cargo-test-list.txt
+          python3 ../tools/mm-compat/check_contract_tests.py --cargo-test-list /tmp/cargo-test-list.txt
+
       - name: Run integration tests
         working-directory: ./backend
         env:

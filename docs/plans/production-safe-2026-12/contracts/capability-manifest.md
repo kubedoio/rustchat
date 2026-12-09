@@ -153,6 +153,21 @@ No handler may emit a different shape for "unsupported".
    checked).
 7. `MM_VERSION` equals `mm_compat_version`.
 
+Check 4 has two halves. `compat.yml` runs
+`tools/mm-compat/check_contract_tests.py` as the fast, merge-blocking pre-check:
+it requires each named `contract_test` to be an existing
+`#[test]`/`#[tokio::test]` function under `backend/tests/**` or
+`backend/src/**`, textually, after blanking comments and literals. That proves
+the function exists in a scanned source file; it does not prove Cargo compiles
+it. The `Integration Tests` workflow runs the same script with
+`--cargo-test-list` against `cargo test --all-targets -- --list` output, so a
+name Cargo does not build (cfg-disabled or outside a compiled target) fails
+there; that job then executes the suites, covering "exists and passes". This
+Cargo-listing step is not a separate required check: it rides along with the
+integration job that already builds every target, adding no extra build. Check
+6 is enforced by the same script, which compares both documentation files with
+the manifest.
+
 ## 7. Documentation
 
 `docs/reference/compatibility-matrix.md` and `docs/compatibility-scope.md` are
