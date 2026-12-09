@@ -2,9 +2,10 @@
 
 ## Current Status
 
-✅ Email migrations applied  
-✅ Email worker started  
-⚠️  Configured with placeholder values (needs real SMTP credentials)
+Email tables and the outbox worker ship with the backend. Delivery only works
+after you configure real SMTP/provider credentials; the defaults are
+placeholders. The supported configuration surface is the admin console
+(`Admin Console → Email`), which writes to `mail_provider_settings`.
 
 ## Quick Setup
 
@@ -15,10 +16,8 @@
    - Select "Mail" → "Other (Custom name)" → "RustChat"
    - Copy the 16-character password
 
-2. **Configure RustChat**:
+2. **Configure RustChat** (run from the repository root):
    ```bash
-   cd /Users/scolak/Projects/rustchat
-   
    # Update SMTP settings
    docker exec rustchat-postgres psql -U rustchat -d rustchat -c "
    UPDATE mail_provider_settings 
@@ -78,7 +77,7 @@ docker logs -f rustchat-backend 2>&1 | grep -i email
 
 # Try password reset from the UI
 # Or test via API (requires admin token):
-curl -X POST http://localhost:8080/api/v4/admin/email/test \
+curl -X POST http://localhost:3000/api/v1/admin/email/test \
   -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"to_email": "your-test-email@example.com"}'

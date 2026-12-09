@@ -6,11 +6,11 @@ This page is the canonical entry point for Mattermost compatibility expectations
 
 RustChat prioritizes compatibility with Mattermost mobile and desktop clients on `/api/v4/*` and `/api/v4/websocket`.
 
-## Current Headline Coverage
+## Current Coverage
 
-| Scope | Coverage | Last Audited |
-|---|---:|---|
-| Mobile-critical endpoints | 41/41 implemented | 2026-05-22 |
+Coverage is defined by [`backend/compat/capabilities.json`](../backend/compat/capabilities.json)
+and summarised in the [compatibility matrix](./reference/compatibility-matrix.md).
+This page does not publish hand-typed endpoint or event totals.
 
 Previously tracked gaps now implemented:
 - `POST /api/v4/emoji`
@@ -18,9 +18,9 @@ Previously tracked gaps now implemented:
 
 Known limitations:
 - Post search is currently a basic message search implementation, not full Mattermost advanced search parity.
-- Advanced post action endpoints that RustChat does not implement return explicit Mattermost-shaped `501` responses instead of success-shaped no-ops.
+- Advanced post action endpoints that RustChat does not implement are declared `unsupported` in the capability manifest. Routes marked `"enforced": true` return explicit Mattermost-shaped `501` responses instead of success-shaped no-ops; routes still marked `"enforced": false` may return success-shaped responses until E1-T2 completes.
 - Unread mention counting uses token-boundary matching for `@user`, `@all`, `@channel`, and `@here`; persisted mention-target storage and full Mattermost notification preference parity remain future work.
-- Plugin, LDAP, SAML, compliance, and some enterprise/admin APIs remain compatibility stubs or intentionally scoped out.
+- Plugins, LDAP, SAML, MFA, compliance export, data retention, shared channels, remote clusters, and OAuth apps are declared `unsupported` in [`backend/compat/capabilities.json`](../backend/compat/capabilities.json) and advertised as disabled by `/api/v4/config/client`. Routes already converted return the standard `501` body with `x-mm-compat: unsupported`; routes still marked `"enforced": false` in the manifest may still return a success-shaped response until E1-T2 completes. The per-route `enforced` flag is authoritative — see the capability-manifest contract at `docs/plans/production-safe-2026-12/contracts/capability-manifest.md`.
 
 ## Protected Compatibility Surface
 

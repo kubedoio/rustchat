@@ -23,6 +23,7 @@ Canonical file: `backend/compat/capabilities.json`, embedded with
   "route_overrides": {
     "<METHOD> <path template>": {
       "status": "unsupported",
+      "enforced": false,
       "reason": "why",
       "replaces": "success-shaped no-op removed in E1-T2"
     }
@@ -33,6 +34,11 @@ Canonical file: `backend/compat/capabilities.json`, embedded with
 Enums:
 
 - `status`: `supported` | `partial` | `unsupported`.
+- `enforced`: required boolean on every override. `true` means the handler
+  already returns the standard `501`. `false` means the route is not yet
+  converted to `501`: either an `unsupported` success-shaped stub, or a
+  `partial` implementation that still returns the Mattermost status-only
+  success envelope (see §2).
 - `contract_test`: required for `supported`, optional for `partial`, forbidden
   for `unsupported`.
 - `since`: required for `supported` and `partial`.
@@ -48,6 +54,14 @@ Enums:
 - `unsupported` — returns `501` with the standard shape and
   `x-mm-compat: unsupported`. Never returns `200` with an empty body.
 
+**Transitional rule (until E1-T2 completes):** every override must carry
+`enforced`. `true` means the handler already returns the standard `501`.
+`false` means the route has not been converted to `501` yet: an `unsupported`
+success-shaped stub must still be converted, while a `partial` real
+implementation may instead be reclassified once its status-only success
+envelope is covered by a contract test. `validate_capabilities.py --strict`
+must pass before GA. The status enum is unchanged.
+
 Every v4 route must resolve to exactly one status:
 
 1. absent from `route_overrides` **and** present in the router → `supported`
@@ -61,7 +75,11 @@ override:
 - `status_ok()` used as a no-op mutation handler;
 - `Ok(Json(vec![]))` / `Ok(Json(json!({})))` in a mutation or lookup handler
   where an empty result is not semantically meaningful;
-- `501` literals.
+- direct status-only success literals such as
+  `Json(json!({"status": "OK"}))` or
+  `Json(serde_json::json!({"success": true}))`, including when the handler also
+  performs I/O (the literal is not hidden by `.await`/SQL);
+- `501` literals, including `StatusCode::from_u16(501)` and `(501, ...)`.
 
 ## 3. Client configuration mapping
 
@@ -116,9 +134,21 @@ No handler may emit a different shape for "unsupported".
 
 1. JSON parses and validates against the schema (types, enums, required fields).
 2. Every override key matches a real router route.
-3. Stub scan: every detected non-implemented handler has an override.
+3. Stub scan: every detected non-implemented handler has an override. The scan
+   is heuristic. It detects structural stubs (`stub_not_implemented`,
+   `unsupported`, empty results, `status_ok` no-ops, `501` literals) and small
+   status-only success literals (`{"status": "OK"}`, `{"success": true}`, and
+   similar status/success/message objects), independent of whether the handler
+   also performs I/O. It follows local helper calls up to three levels, so a
+   handler that delegates to a 501 helper is classified by that helper's
+   markers. It cannot prove semantic completeness: a handler that returns a
+   plausible non-empty payload is treated as supported unless another marker
+   fires. It also rejects a mixed handler that contains both a `501` marker and
+   a success-shaped return when the override claims `enforced: true`.
 4. Every `supported` feature has a contract test that exists and passes.
-5. `/config/client` output matches the mapping for every feature.
+5. The manifest is internally consistent with the client mapping for every
+   feature. Runtime `GET /api/v4/config/client` output is covered by Rust tests
+   under `backend/src/mattermost_compat`, not by this validator.
 6. `docs/reference/compatibility-matrix.md` matches the manifest (generated or
    checked).
 7. `MM_VERSION` equals `mm_compat_version`.
