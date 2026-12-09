@@ -90,6 +90,14 @@ async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
             .and_then(|value| value.to_str().ok()),
         "unsupported routes must advertise x-mm-compat: unsupported"
     );
+    assert_eq!(
+        Some("application/json"),
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        "standard 501 responses must be application/json"
+    );
 
     let body: Value = response.json().await.expect("response should be JSON");
     assert_eq!(
@@ -287,4 +295,263 @@ async fn legacy_helpers_and_fallback_are_normalized_to_standard_501() {
             .and_then(|value| value.to_str().ok()),
         "non-501 v4 routes must advertise x-mm-compat: 1"
     );
+}
+
+const DETAIL_SAML: &str = "saml";
+const DETAIL_REMOTE_CLUSTER: &str = "remote_cluster";
+const DETAIL_COMPLIANCE: &str = "compliance";
+const DETAIL_DATA_RETENTION: &str = "data_retention";
+const DETAIL_IP_FILTERING: &str = "ip_filtering";
+const DETAIL_OAUTH_APPS: &str = "oauth_apps";
+const DETAIL_LICENSE: &str = "license";
+const DETAIL_TRIAL_LICENSE: &str = "trial_license";
+const DETAIL_UPGRADE: &str = "upgrade_to_enterprise";
+const DETAIL_REDIRECT: &str = "system_redirect";
+
+/// Fire a request for a stubbed route. Mutation routes send an empty JSON body
+/// so handlers that still extract one keep their signature. Path ids are fixed
+/// placeholders so tainted record ids never flow into the request URL.
+async fn assert_route_unsupported(
+    app: &common::TestApp,
+    auth: &str,
+    method: reqwest::Method,
+    path: &str,
+    detailed_error: &str,
+) {
+    let request = app
+        .api_client
+        .request(method.clone(), format!("{}{path}", app.address))
+        .header("Authorization", auth);
+    let request = if method == reqwest::Method::POST || method == reqwest::Method::PUT {
+        request.json(&json!({}))
+    } else {
+        request
+    };
+    let response = request.send().await.unwrap();
+    assert_unsupported(response, detailed_error).await;
+}
+
+#[tokio::test]
+async fn fake_json_stub_routes_return_standard_501() {
+    let app = spawn_app().await;
+    let (token, _user_id, _email) = setup_user(&app).await;
+    let auth = format!("Bearer {token}");
+
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+    const PUT: reqwest::Method = reqwest::Method::PUT;
+    const DELETE: reqwest::Method = reqwest::Method::DELETE;
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        // SAML certificate status.
+        (GET, "/api/v4/saml/certificate/status", DETAIL_SAML),
+        // Cluster and remote-cluster invites.
+        (GET, "/api/v4/cluster/status", DETAIL_REMOTE_CLUSTER),
+        (GET, "/api/v4/remotecluster", DETAIL_REMOTE_CLUSTER),
+        (
+            GET,
+            "/api/v4/remotecluster/placeholder-remote",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            POST,
+            "/api/v4/remotecluster/placeholder-remote/generate_invite",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            POST,
+            "/api/v4/remotecluster/accept_invite",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            GET,
+            "/api/v4/remotecluster/placeholder-remote/sharedchannelremotes",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            POST,
+            "/api/v4/remotecluster/placeholder-remote/channels/placeholder-channel/invite",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        (
+            POST,
+            "/api/v4/remotecluster/placeholder-remote/channels/placeholder-channel/uninvite",
+            DETAIL_REMOTE_CLUSTER,
+        ),
+        // Compliance.
+        (GET, "/api/v4/compliance/reports", DETAIL_COMPLIANCE),
+        (POST, "/api/v4/compliance/reports", DETAIL_COMPLIANCE),
+        (
+            GET,
+            "/api/v4/compliance/reports/placeholder-report",
+            DETAIL_COMPLIANCE,
+        ),
+        (
+            GET,
+            "/api/v4/compliance/reports/placeholder-report/download",
+            DETAIL_COMPLIANCE,
+        ),
+        // Data retention.
+        (GET, "/api/v4/data_retention/policy", DETAIL_DATA_RETENTION),
+        (
+            GET,
+            "/api/v4/data_retention/policies_count",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/data_retention/policies",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/data_retention/policies/placeholder-policy",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/data_retention/policies/placeholder-policy/teams",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            POST,
+            "/api/v4/data_retention/policies/placeholder-policy/teams",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            POST,
+            "/api/v4/data_retention/policies/placeholder-policy/teams/search",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/data_retention/policies/placeholder-policy/channels",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            POST,
+            "/api/v4/data_retention/policies/placeholder-policy/channels",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            POST,
+            "/api/v4/data_retention/policies/placeholder-policy/channels/search",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/users/placeholder-user/data_retention/team_policies",
+            DETAIL_DATA_RETENTION,
+        ),
+        (
+            GET,
+            "/api/v4/users/placeholder-user/data_retention/channel_policies",
+            DETAIL_DATA_RETENTION,
+        ),
+        // IP filtering.
+        (GET, "/api/v4/ip_filtering", DETAIL_IP_FILTERING),
+        (GET, "/api/v4/ip_filtering/my_ip", DETAIL_IP_FILTERING),
+        // OAuth applications and outgoing connections.
+        (GET, "/api/v4/oauth/apps", DETAIL_OAUTH_APPS),
+        (POST, "/api/v4/oauth/apps", DETAIL_OAUTH_APPS),
+        (GET, "/api/v4/oauth/apps/placeholder-app", DETAIL_OAUTH_APPS),
+        (PUT, "/api/v4/oauth/apps/placeholder-app", DETAIL_OAUTH_APPS),
+        (
+            DELETE,
+            "/api/v4/oauth/apps/placeholder-app",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            GET,
+            "/api/v4/oauth/apps/placeholder-app/info",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            POST,
+            "/api/v4/oauth/apps/placeholder-app/regen_secret",
+            DETAIL_OAUTH_APPS,
+        ),
+        (POST, "/api/v4/oauth/apps/register", DETAIL_OAUTH_APPS),
+        (GET, "/api/v4/oauth/outgoing_connections", DETAIL_OAUTH_APPS),
+        (
+            POST,
+            "/api/v4/oauth/outgoing_connections",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            GET,
+            "/api/v4/oauth/outgoing_connections/placeholder-connection",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            PUT,
+            "/api/v4/oauth/outgoing_connections/placeholder-connection",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            DELETE,
+            "/api/v4/oauth/outgoing_connections/placeholder-connection",
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            POST,
+            "/api/v4/oauth/outgoing_connections/validate",
+            DETAIL_OAUTH_APPS,
+        ),
+        // Commercial licence surface.
+        (GET, "/api/v4/license", DETAIL_LICENSE),
+        (GET, "/api/v4/license/renewal", DETAIL_LICENSE),
+        (POST, "/api/v4/license/renewal", DETAIL_LICENSE),
+        (GET, "/api/v4/license/load_metric", DETAIL_LICENSE),
+        (POST, "/api/v4/trial-license", DETAIL_TRIAL_LICENSE),
+        (GET, "/api/v4/trial-license/prev", DETAIL_TRIAL_LICENSE),
+        (POST, "/api/v4/upgrade_to_enterprise", DETAIL_UPGRADE),
+        (GET, "/api/v4/upgrade_to_enterprise/status", DETAIL_UPGRADE),
+        // System redirect payload.
+        (GET, "/api/v4/redirect_location", DETAIL_REDIRECT),
+    ];
+
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &auth, method.clone(), path, detailed_error).await;
+    }
+}
+
+/// `/license/client` is the one honest licence handler: it reports an
+/// unlicensed free build instead of a fabricated commercial entitlement, so it
+/// is classified `partial` and must keep returning 200.
+#[tokio::test]
+async fn license_client_remains_partial_success() {
+    let app = spawn_app().await;
+    let (token, _user_id, _email) = setup_user(&app).await;
+    let auth = format!("Bearer {token}");
+
+    let current = app
+        .api_client
+        .get(format!("{}/api/v4/license/client", app.address))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, current.status().as_u16());
+    assert_eq!(
+        Some("1"),
+        current
+            .headers()
+            .get("x-mm-compat")
+            .and_then(|value| value.to_str().ok())
+    );
+    let body: Value = current.json().await.expect("license should be JSON");
+    assert_eq!(body["IsLicensed"], json!(false));
+
+    let legacy = app
+        .api_client
+        .get(format!("{}/api/v4/license/client?format=old", app.address))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, legacy.status().as_u16());
+    let body: Value = legacy.json().await.expect("legacy license should be JSON");
+    assert_eq!(body["IsLicensed"], json!("false"));
+    assert_eq!(body["SkuShortName"], json!("free"));
 }

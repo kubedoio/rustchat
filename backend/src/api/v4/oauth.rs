@@ -1,11 +1,12 @@
+use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
 use crate::error::ApiResult;
 use axum::{
     extract::{Path, State},
+    response::Response,
     routing::{get, post},
     Json, Router,
 };
-use serde_json::json;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -42,8 +43,8 @@ pub fn router() -> Router<AppState> {
 async fn get_oauth_apps(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// POST /api/v4/oauth/apps
@@ -51,8 +52,8 @@ async fn create_oauth_app(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Json(_app): Json<serde_json::Value>,
-) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    Ok((axum::http::StatusCode::CREATED, Json(json!({}))))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// GET /api/v4/oauth/apps/{app_id}
@@ -60,8 +61,8 @@ async fn get_oauth_app(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Path(_app_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// PUT /api/v4/oauth/apps/{app_id}
@@ -70,8 +71,8 @@ async fn update_oauth_app(
     _auth: crate::api::v4::extractors::MmAuthUser,
     Path(_app_id): Path<String>,
     Json(_app): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// DELETE /api/v4/oauth/apps/{app_id}
@@ -79,8 +80,8 @@ async fn delete_oauth_app(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Path(_app_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// GET /api/v4/oauth/apps/{app_id}/info
@@ -88,8 +89,8 @@ async fn get_oauth_app_info(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Path(_app_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// POST /api/v4/oauth/apps/{app_id}/regen_secret
@@ -97,24 +98,24 @@ async fn regenerate_oauth_app_secret(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Path(_app_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// POST /api/v4/oauth/apps/register
 async fn register_oauth_client(
     State(_state): State<AppState>,
     Json(_body): Json<serde_json::Value>,
-) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    Ok((axum::http::StatusCode::CREATED, Json(json!({}))))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// GET /api/v4/oauth/outgoing_connections
 async fn list_outgoing_oauth_connections(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// POST /api/v4/oauth/outgoing_connections
@@ -122,8 +123,8 @@ async fn create_outgoing_oauth_connection(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Json(_connection): Json<serde_json::Value>,
-) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    Ok((axum::http::StatusCode::CREATED, Json(json!({}))))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// GET /api/v4/oauth/outgoing_connections/{connection_id}
@@ -131,8 +132,8 @@ async fn get_outgoing_oauth_connection(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Path(_connection_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// PUT /api/v4/oauth/outgoing_connections/{connection_id}
@@ -141,8 +142,8 @@ async fn update_outgoing_oauth_connection(
     _auth: crate::api::v4::extractors::MmAuthUser,
     Path(_connection_id): Path<String>,
     Json(_connection): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// DELETE /api/v4/oauth/outgoing_connections/{connection_id}
@@ -150,8 +151,8 @@ async fn delete_outgoing_oauth_connection(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Path(_connection_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }
 
 /// POST /api/v4/oauth/outgoing_connections/validate
@@ -159,6 +160,6 @@ async fn validate_outgoing_oauth_connection_credentials(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
     Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<Response> {
+    Ok(unsupported("oauth_apps"))
 }

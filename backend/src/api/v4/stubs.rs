@@ -346,97 +346,75 @@ async fn get_cloud_preview_modal_data(
 }
 
 // Cluster
-#[derive(serde::Serialize)]
-struct ClusterInfo {
-    id: String,
-    version: String,
-    schema_version: String,
-    config_hash: String,
-    ipaddress: String,
-    hostname: String,
+async fn get_cluster_status(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("remote_cluster"))
 }
-async fn get_cluster_status(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-) -> ApiResult<Json<Vec<ClusterInfo>>> {
-    Ok(Json(vec![ClusterInfo {
-        id: "rustchat-node-1".to_string(),
-        version: "0.0.1".to_string(),
-        schema_version: "1.0.0".to_string(),
-        config_hash: "mock-config-hash".to_string(),
-        ipaddress: "127.0.0.1".to_string(),
-        hostname: "localhost".to_string(),
-    }]))
-}
-async fn get_remote_clusters(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_remote_clusters(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("remote_cluster"))
 }
 async fn get_remote_cluster(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("remote_cluster"))
 }
 async fn generate_remote_cluster_invite(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"invite_token": ""})))
+) -> ApiResult<Response> {
+    Ok(unsupported("remote_cluster"))
 }
 async fn accept_remote_cluster_invite(
     _s: State<AppState>,
     _a: MmAuthUser,
     Json(_b): Json<Value>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<Response> {
+    Ok(unsupported("remote_cluster"))
 }
 async fn get_remote_cluster_shared_channels(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+) -> ApiResult<Response> {
+    Ok(unsupported("remote_cluster"))
 }
 async fn invite_remote_cluster_to_channel(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path((_r, _c)): Path<(String, String)>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<Response> {
+    Ok(unsupported("remote_cluster"))
 }
 async fn uninvite_remote_cluster_from_channel(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path((_r, _c)): Path<(String, String)>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<Response> {
+    Ok(unsupported("remote_cluster"))
 }
 
 // Compliance
-async fn get_compliance_reports(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_compliance_reports(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("compliance"))
 }
-async fn create_compliance_report(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"id": "stub_report_id", "status": "pending"})))
+async fn create_compliance_report(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("compliance"))
 }
 async fn get_compliance_report(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("compliance"))
 }
 async fn download_compliance_report(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("compliance"))
 }
 
 // Dialogs
@@ -469,11 +447,11 @@ async fn lookup_dialog(
 }
 
 // IP Filtering
-async fn get_ip_filters(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn get_ip_filters(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("ip_filtering"))
 }
-async fn get_my_ip(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"ip": "127.0.0.1"})))
+async fn get_my_ip(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("ip_filtering"))
 }
 
 // LDAP
@@ -634,15 +612,8 @@ async fn remove_saml_private_certificate(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     saml_not_implemented()
 }
-async fn get_saml_certificate_status(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({
-        "idp_certificate_file": false,
-        "public_certificate_file": false,
-        "private_key_file": false
-    })))
+async fn get_saml_certificate_status(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("saml"))
 }
 async fn reset_saml_auth_data(
     _s: State<AppState>,
@@ -686,87 +657,84 @@ async fn can_dm_user(
 async fn get_global_data_retention_policy(
     _s: State<AppState>,
     _a: MmAuthUser,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn get_data_retention_policies_count(
     _s: State<AppState>,
     _a: MmAuthUser,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"total_count": 0})))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
-async fn get_data_retention_policies(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"policies": [], "total_count": 0})))
+async fn get_data_retention_policies(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn get_data_retention_policy(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn get_teams_for_retention_policy(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn add_teams_to_retention_policy(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
     Json(_b): Json<Value>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn search_teams_for_retention_policy(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
     Json(_b): Json<Value>,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn get_channels_for_retention_policy(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn add_channels_to_retention_policy(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
     Json(_b): Json<Value>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn search_channels_for_retention_policy(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
     Json(_b): Json<Value>,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn get_user_team_policies(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"policies": [], "total_count": 0})))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn get_user_channel_policies(
     _s: State<AppState>,
     _a: MmAuthUser,
     Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"policies": [], "total_count": 0})))
+) -> ApiResult<Response> {
+    Ok(unsupported("data_retention"))
 }
 async fn submit_nps(
     _s: State<AppState>,
