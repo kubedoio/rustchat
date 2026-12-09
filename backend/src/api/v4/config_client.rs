@@ -115,18 +115,20 @@ const LICENSE_FIELDS: &[(&str, &str)] = &[
     ("RemoteClusterService", "remote_cluster"),
 ];
 
-/// `format=old` license payload. Capability booleans come from the manifest;
-/// non-capability commercial-license flags keep their previous values.
+/// `format=old` license payload. RustChat runs as an unlicensed "free" build:
+/// commercial entitlements are reported as `false` unless the manifest says the
+/// corresponding capability is actually implemented. Capability booleans still
+/// come from the manifest.
 fn legacy_license() -> serde_json::Value {
     let mut body = serde_json::json!({
-        "IsLicensed": "true", "Cluster": "true", "Metrics": "true", "MHPNS": "true",
-        "Announcement": "true", "IDLoadedPushNotifications": "true",
-        "EmailNotificationContents": "true", "MessageExport": "true",
-        "CustomPermissionsSchemes": "true", "GuestAccounts": "true",
-        "GuestAccountsPermissions": "true", "CustomTermsOfService": "true",
-        "LockTeammateNameDisplay": "true", "Cloud": "false",
-        "OutgoingOAuthConnections": "true", "SelfHostedProducts": "true",
-        "SkuShortName": "enterprise", "Users": "0",
+        "IsLicensed": "false", "Cluster": "false", "Metrics": "false",
+        "MHPNS": "false", "Announcement": "false",
+        "IDLoadedPushNotifications": "false", "EmailNotificationContents": "false",
+        "MessageExport": "false", "CustomPermissionsSchemes": "false",
+        "GuestAccounts": "false", "GuestAccountsPermissions": "false",
+        "CustomTermsOfService": "false", "LockTeammateNameDisplay": "false",
+        "Cloud": "false", "OutgoingOAuthConnections": "false",
+        "SelfHostedProducts": "false", "SkuShortName": "free", "Users": "0",
     });
     for &(field, feature) in LICENSE_FIELDS {
         body[field] = capabilities::client_flag(feature).into();
@@ -147,6 +149,7 @@ fn legacy_config(
         .unwrap_or(false);
     let enable_email_batching = false; // Not yet implemented in provider system
     let email_notification_content = "full"; // Default value
+    let calls_enabled = capabilities::client_flag("calls") == "true";
     use serde_json::{json, Map, Value};
 
     let mut map = Map::new();
@@ -173,7 +176,11 @@ fn legacy_config(
     insert(&mut map, "AndroidLatestVersion", "");
     insert(&mut map, "AndroidMinVersion", "");
     insert(&mut map, "AppDownloadLink", &site.app_download_link);
-    insert(&mut map, "AppsPluginEnabled", "true");
+    insert(
+        &mut map,
+        "AppsPluginEnabled",
+        capabilities::client_flag("plugins"),
+    );
     insert(&mut map, "AsymmetricSigningPublicKey", "");
     insert(&mut map, "BuildDate", "");
     insert(&mut map, "BuildEnterpriseReady", "false");
@@ -231,18 +238,30 @@ fn legacy_config(
         bool_str(auth.enable_guest_accounts),
     );
     insert(&mut map, "EnableJoinLeaveMessageByDefault", "true");
-    insert(&mut map, "EnableLdap", bool_str(auth.enable_ldap));
+    // Enterprise auth methods are advertised only when both the manifest
+    // supports them and the server configuration enables them.
+    insert(
+        &mut map,
+        "EnableLdap",
+        bool_str(capabilities::client_flag("ldap") == "true" && auth.enable_ldap),
+    );
     insert(
         &mut map,
         "EnableMultifactorAuthentication",
-        bool_str(auth.enable_multifactor_authentication),
+        bool_str(
+            capabilities::client_flag("mfa") == "true" && auth.enable_multifactor_authentication,
+        ),
     );
     insert(
         &mut map,
         "EnableOpenServer",
         bool_str(auth.enable_open_server),
     );
-    insert(&mut map, "EnableSaml", bool_str(auth.enable_saml));
+    insert(
+        &mut map,
+        "EnableSaml",
+        bool_str(capabilities::client_flag("saml") == "true" && auth.enable_saml),
+    );
     insert(
         &mut map,
         "EnableSignInWithEmail",
@@ -427,11 +446,12 @@ fn legacy_config(
     insert(&mut map, "TimeBetweenUserTypingUpdatesMilliseconds", "2000");
     insert(&mut map, "MaxNotificationsPerChannel", "1000");
 
-    // Add calls-related settings for mobile app
-    insert(&mut map, "EnableCalls", "true");
-    insert(&mut map, "AllowEnableCalls", "true");
-    insert(&mut map, "DefaultEnabled", "true");
-    insert(&mut map, "EnableRinging", "true");
+    // Add calls-related settings for mobile app. Every calls boolean below
+    // derives from the same manifest flag so they can never disagree.
+    insert(&mut map, "EnableCalls", bool_str(calls_enabled));
+    insert(&mut map, "AllowEnableCalls", bool_str(calls_enabled));
+    insert(&mut map, "DefaultEnabled", bool_str(calls_enabled));
+    insert(&mut map, "EnableRinging", bool_str(calls_enabled));
 
     // Push notifications settings
     insert(
@@ -478,16 +498,16 @@ fn legacy_config(
     map.insert(
         "PluginSettings".to_string(),
         json!({
-            "EnableCalls": true,
-            "AllowEnableCalls": true,
-            "DefaultEnabled": true,
-            "EnableRinging": true,
+            "EnableCalls": calls_enabled,
+            "AllowEnableCalls": calls_enabled,
+            "DefaultEnabled": calls_enabled,
+            "EnableRinging": calls_enabled,
             "Plugins": {
                 "com.mattermost.calls": {
-                    "enable": true,
-                    "allowenablecalls": true,
-                    "enable ringing": true,
-                    "defaultenabled": true
+                    "enable": calls_enabled,
+                    "allowenablecalls": calls_enabled,
+                    "enable ringing": calls_enabled,
+                    "defaultenabled": calls_enabled
                 }
             }
         }),
@@ -545,7 +565,9 @@ fn bool_str(value: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{legacy_config, legacy_license, LICENSE_FIELDS};
-    use crate::mattermost_compat::capabilities::{client_flag, CLIENT_CONFIG_FIELDS};
+    use crate::mattermost_compat::capabilities::{
+        client_flag, feature, FeatureStatus, CLIENT_CONFIG_FIELDS,
+    };
     use crate::models::server_config::{AuthConfig, SiteConfig};
 
     #[test]
@@ -567,10 +589,33 @@ mod tests {
         assert_eq!(config["SAML"], "false");
         assert_eq!(config["OpenId"], "true");
         assert_eq!(config["PluginsEnabled"], client_flag("plugins"));
+        assert_eq!(config["AppsPluginEnabled"], client_flag("plugins"));
         assert_eq!(
             config["FeatureFlagEnableSharedChannelsPlugins"],
             client_flag("shared_channels")
         );
+
+        let calls = client_flag("calls");
+        assert_eq!(calls, "true");
+        for field in [
+            "EnableCalls",
+            "AllowEnableCalls",
+            "DefaultEnabled",
+            "EnableRinging",
+        ] {
+            assert_eq!(config[field], calls, "top-level `{field}`");
+            assert_eq!(
+                config["PluginSettings"][field],
+                calls == "true",
+                "PluginSettings `{field}`"
+            );
+            assert_eq!(
+                config["PluginSettings"]["Plugins"]["com.mattermost.calls"][calls_field(field)],
+                calls == "true",
+                "calls plugin setting for `{field}`"
+            );
+        }
+
         let license = legacy_license();
         for &(field, feature) in LICENSE_FIELDS {
             assert_eq!(
@@ -578,6 +623,67 @@ mod tests {
                 client_flag(feature),
                 "`{field}` / `{feature}`"
             );
+        }
+    }
+
+    fn calls_field(field: &str) -> &str {
+        match field {
+            "EnableCalls" => "enable",
+            "AllowEnableCalls" => "allowenablecalls",
+            "DefaultEnabled" => "defaultenabled",
+            "EnableRinging" => "enable ringing",
+            other => panic!("unexpected calls field `{other}`"),
+        }
+    }
+
+    #[test]
+    fn enterprise_auth_flags_require_manifest_support() {
+        let auth = AuthConfig {
+            enable_ldap: true,
+            enable_multifactor_authentication: true,
+            enable_saml: true,
+            ..AuthConfig::default()
+        };
+        let config = legacy_config(&SiteConfig::default(), &auth, None, "", false);
+
+        // The manifest does not support these features, so enabled server
+        // config must not advertise them to clients.
+        assert_eq!(config["EnableLdap"], "false");
+        assert_eq!(config["EnableMultifactorAuthentication"], "false");
+        assert_eq!(config["EnableSaml"], "false");
+    }
+
+    #[test]
+    fn legacy_license_is_honest_about_unsupported_features() {
+        let license = legacy_license();
+        assert_eq!(license["IsLicensed"], "false");
+        assert_eq!(license["SkuShortName"], "free");
+
+        for &(field, key) in LICENSE_FIELDS {
+            if feature(key).map(|capability| capability.status) == Some(FeatureStatus::Unsupported)
+            {
+                assert_eq!(license[field], "false", "`{field}` / `{key}`");
+            }
+        }
+
+        for field in [
+            "Cluster",
+            "Metrics",
+            "MHPNS",
+            "Announcement",
+            "IDLoadedPushNotifications",
+            "EmailNotificationContents",
+            "MessageExport",
+            "CustomPermissionsSchemes",
+            "GuestAccounts",
+            "GuestAccountsPermissions",
+            "CustomTermsOfService",
+            "LockTeammateNameDisplay",
+            "Cloud",
+            "OutgoingOAuthConnections",
+            "SelfHostedProducts",
+        ] {
+            assert_eq!(license[field], "false", "commercial flag `{field}`");
         }
     }
 }

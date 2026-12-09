@@ -80,6 +80,13 @@ pub fn manifest() -> &'static CapabilityManifest {
     })
 }
 
+/// Validate the embedded manifest without populating the cache. Startup calls
+/// this so a malformed manifest fails fast instead of panicking on first
+/// request.
+pub fn validate() -> Result<(), ManifestError> {
+    parse_manifest(EMBEDDED_MANIFEST).map(|_| ())
+}
+
 pub fn feature(key: &str) -> Option<&'static FeatureCapability> {
     manifest().features.get(key)
 }
@@ -159,7 +166,7 @@ mod tests {
         ("ldap", Unsupported),
         ("mfa", Unsupported),
         ("oauth_apps", Unsupported),
-        ("office365_oauth", Supported),
+        ("office365_oauth", Partial),
         ("oidc", Supported),
         ("plugins", Unsupported),
         ("post_search", Partial),
@@ -184,6 +191,11 @@ mod tests {
         for key in ["calls", "post_search"] {
             assert_eq!(manifest.features[key].client_visible, Some(true));
         }
+    }
+
+    #[test]
+    fn validate_accepts_embedded_manifest() {
+        validate().expect("embedded manifest must validate without populating the cache");
     }
 
     #[test]
@@ -226,7 +238,7 @@ mod tests {
 
     #[test]
     fn manifest_office365_oauth_status() {
-        assert_manifest_status("office365_oauth", Supported, "Office365OAuth");
+        assert_manifest_status("office365_oauth", Partial, "Office365OAuth");
     }
 
     #[test]
