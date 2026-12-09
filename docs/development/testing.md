@@ -79,7 +79,10 @@ cargo test -- --nocapture 2>&1 | head -100
 
 This file contains helper functions (e.g., `validate_user_response`, `validate_channel_response`) that validate response field presence and format. They are **not** runnable Cargo test binaries and are not currently wired into an integration test target.
 
-**The compat workflow (`compat.yml`)** downloads the Mattermost OpenAPI baseline, extracts paths, and generates a path-coverage report under `tools/mm-compat/output/`. It archives the report as an artifact and **does not fail the build**.
+**The compat workflow (`compat.yml`)** runs on pull requests and pushes to `main` and has two jobs:
+
+- **`capabilities` (blocking):** runs `python3 tools/mm-compat/validate_capabilities.py --check`, which validates `backend/compat/capabilities.json` against the v4 route inventory and **fails on drift** between the manifest and the implemented routes.
+- **`analyze` (informational):** downloads the Mattermost OpenAPI baseline, extracts paths, and generates a path-coverage report under `tools/mm-compat/output/`. It archives the report as an artifact and **does not fail the build**.
 
 ```bash
 cd tools/mm-compat
@@ -90,7 +93,7 @@ python report/merge_and_diff.py
 
 Contract schemas: `backend/compat/contracts/` — JSON schema definitions per entity type.
 
-Feature availability is defined by `backend/compat/capabilities.json`, not by the report. See `docs/compatibility-scope.md` and `docs/reference/compatibility-matrix.md` for the compatibility surface definition.
+Feature availability is defined by `backend/compat/capabilities.json`, not by the report. See [contracts/capability-manifest.md](../plans/production-safe-2026-12/contracts/capability-manifest.md), `docs/compatibility-scope.md`, and `docs/reference/compatibility-matrix.md` for the compatibility surface definition.
 
 ---
 
@@ -148,7 +151,7 @@ Expected: exits 0 with no TypeScript errors.
 |---|---|---|---|
 | `ci.yml` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --lib`, frontend dependency policy/format/lint/unit/build, Docker Compose validation and image dry-runs, frontend E2E | Yes | PR + push to `main` |
 | `security.yml` | CodeQL, cargo audit, cargo deny, npm audit, dependency review | Yes | PR + push to `main` + weekly |
-| `compat.yml` | Mattermost v4 path-coverage report artifact (does not fail) | Informational (not blocking) | PR + push to `main` |
+| `compat.yml` | Capability manifest validation (blocking) + Mattermost v4 path-coverage report artifact (informational) | Yes (capabilities job); path-coverage is informational | PR + push to `main` |
 | `dco.yml` | DCO sign-off verification | Yes | PR + push to `main` |
 | `integration.yml` | Full backend integration tests with live DB/Redis/S3 | Advisory on PRs; not merge-required | PR (backend paths) + push to `main` + nightly schedule + manual |
 | `docker-publish.yml` | Multi-arch Docker build + push to GHCR | N/A | Push to `main` and tag push |
