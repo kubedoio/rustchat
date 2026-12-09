@@ -12,7 +12,7 @@ Coverage is defined by [`backend/compat/capabilities.json`](../backend/compat/ca
 and summarised in the [compatibility matrix](./reference/compatibility-matrix.md).
 This page does not publish hand-typed endpoint or event totals. Both pages are
 checked against the manifest in CI by `tools/mm-compat/check_contract_tests.py`;
-update the manifest, not these lists, when a capability changes.
+update the manifest and these lists together, and CI fails if they disagree.
 
 Previously tracked gaps now implemented:
 - `POST /api/v4/emoji`

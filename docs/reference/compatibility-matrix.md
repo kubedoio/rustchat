@@ -14,8 +14,8 @@ Do not copy endpoint or event counts into documentation.
 
 The feature table below is checked against the manifest in CI by
 `tools/mm-compat/check_contract_tests.py` (capability-manifest contract §6
-checks 4 and 6). Change the manifest, not this table; the check fails when a
-feature or its status drifts from the manifest.
+check 6). Update the manifest and this table together; CI fails if they
+disagree.
 
 ## Feature Status
 
@@ -37,7 +37,10 @@ feature or its status drifts from the manifest.
 | `saml` | Unsupported |
 | `shared_channels` | Unsupported |
 
-`/api/v4/config/client` advertises each feature from the manifest. Routes
+`/api/v4/config/client` derives its capability booleans from the manifest for
+the features that have a client config field (`CLIENT_CONFIG_FIELDS`).
+`post_search` is intentionally absent: it is search behaviour, not a client
+feature flag. Routes
 already converted to the unsupported contract return the standard `501` body
 plus `x-mm-compat: unsupported`, while routes still marked `"enforced": false`
 in the manifest may still return a success-shaped response until E1-T2

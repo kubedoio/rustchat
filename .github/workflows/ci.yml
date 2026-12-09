@@ -245,6 +245,12 @@ jobs:
         working-directory: ./backend
         run: cargo test --lib --no-fail-fast -- --nocapture
 
+      - name: Verify contract tests are built by Cargo
+        working-directory: ./backend
+        run: |
+          cargo test --all-targets -- --list > /tmp/cargo-test-list.txt
+          python3 ../tools/mm-compat/check_contract_tests.py --cargo-test-list /tmp/cargo-test-list.txt
+
       - name: Stop backend service dependencies
         if: always()
         run: docker rm -f rustchat-ci-postgres rustchat-ci-redis rustchat-ci-rustfs

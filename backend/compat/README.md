@@ -24,8 +24,13 @@ cargo test --lib compat::
 # Schema, route inventory, stub scan and version checks
 python3 tools/mm-compat/validate_capabilities.py --check
 
-# Named contract-test existence plus docs/manifest sync
+# Fast pre-check: named contract-test functions plus docs/manifest sync
 python3 tools/mm-compat/check_contract_tests.py
+
+# Authoritative: the tests are actually built by Cargo (Backend Check)
+cd backend
+cargo test --all-targets -- --list > /tmp/cargo-test-list.txt
+python3 ../tools/mm-compat/check_contract_tests.py --cargo-test-list /tmp/cargo-test-list.txt
 
 # Tooling unit tests (stdlib only)
 python3 -m unittest discover -s tools/mm-compat/tests
@@ -36,6 +41,12 @@ and is the single source of truth for advertised capabilities. CI enforces
 that every `contract_test` names a real Rust test and that the compatibility
 docs match the manifest; see the
 [capability-manifest contract](../../docs/plans/production-safe-2026-12/contracts/capability-manifest.md).
+
+The default source scan rejects `#[test]` functions carrying `#[ignore]`, but
+it cannot see a test that is cfg-disabled or lives in a target Cargo does not
+build. The `--cargo-test-list` mode checks `cargo test -- --list` output (list
+mode only, tests are not executed) and is the authoritative "built by Cargo"
+gate.
 
 ### Trace Replay
 ```bash

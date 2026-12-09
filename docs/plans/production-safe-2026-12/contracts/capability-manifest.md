@@ -153,12 +153,16 @@ No handler may emit a different shape for "unsupported".
    checked).
 7. `MM_VERSION` equals `mm_compat_version`.
 
-Checks 4 and 6 are enforced by `tools/mm-compat/check_contract_tests.py`.
-It verifies that each named `contract_test` is an existing
-`#[test]`/`#[tokio::test]` function under `backend/tests/**` or
-`backend/src/**`, and that both documentation files match the manifest. The
-named tests themselves run in the regular Rust test suite; the script does not
-invoke `cargo`.
+Check 4 has two halves. `tools/mm-compat/check_contract_tests.py`, run by the
+compat workflow, is the fast pre-check: it requires each named `contract_test`
+to be an existing `#[test]`/`#[tokio::test]` function under `backend/tests/**`
+or `backend/src/**`, textually, after blanking comments and literals. The
+authoritative "built by Cargo" gate runs in the required `Backend Check` job:
+`cargo test --all-targets -- --list` output is checked by the same script with
+`--cargo-test-list`, so a test that is cfg-disabled or outside a compiled
+target fails. Neither step executes tests; execution and passing are covered by
+the regular test suites (`backend/tests`, integration). Check 6 is enforced by
+the same script, which compares both documentation files with the manifest.
 
 ## 7. Documentation
 
