@@ -63,7 +63,8 @@
   `backend/src/api/v4/calls_plugin/**` (read-only unless a bug).
 - **Deliverable:** join/leave, mute, participant list, ringing/VoIP push; no
   video/screen share on mobile.
-- **Tests:** two-client E2E join/leave/mute; call_signal WS event received.
+- **Tests:** two-client E2E join/leave/mute; `custom_com.mattermost.calls_signal`
+  WS event received.
 - **Risk:** elevated.
 
 ### E6-T8 — Mobile UX baseline

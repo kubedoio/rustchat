@@ -121,6 +121,7 @@ fn map_envelope_to_mm_maps_previously_dropped_events() {
                 data: serde_json::json!({
                     "channel_id": channel_id.to_string(),
                     "team_id": team_id.to_string(),
+                    "delete_at": 1_739_600_000_000_i64,
                 }),
                 broadcast: Some(WsBroadcast {
                     channel_id: Some(channel_id),
@@ -240,9 +241,10 @@ fn map_envelope_to_mm_maps_previously_dropped_events() {
                     mapped.data["team_id"],
                     serde_json::json!(encode_mm_id(team_id))
                 );
-                assert!(
-                    mapped.data.get("delete_at").is_none(),
-                    "delete_at is unavailable at the emission site and must be omitted"
+                assert_eq!(
+                    mapped.data["delete_at"],
+                    serde_json::json!(1_739_600_000_000_i64),
+                    "channel_deleted must carry the persisted delete timestamp in milliseconds"
                 );
                 assert_eq!(mapped.broadcast.channel_id, encode_mm_id(channel_id));
             }

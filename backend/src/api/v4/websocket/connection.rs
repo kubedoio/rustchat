@@ -1097,22 +1097,24 @@ pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
             })
         }
         "channel_deleted" => {
-            // The internal event only carries the channel and team ids. `delete_at`
-            // (which Mattermost clients use for display) is not available here, so it
-            // is omitted instead of being invented.
+            // `delete_at` uses milliseconds since epoch, matching Mattermost's channel
+            // model. Producers persist the soft-delete timestamp and include it here;
+            // fall back to 0 so the field is always present.
             let channel_id = extract_mm_id(env.data.get("channel_id"));
             let channel_id = if channel_id.is_empty() {
                 env.channel_id.map(encode_mm_id).unwrap_or_default()
             } else {
                 channel_id
             };
-            let mut data = json!({
+            let data = json!({
                 "channel_id": channel_id,
                 "team_id": extract_mm_id(env.data.get("team_id")),
+                "delete_at": env
+                    .data
+                    .get("delete_at")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or_default(),
             });
-            if let Some(delete_at) = env.data.get("delete_at").and_then(|v| v.as_i64()) {
-                data["delete_at"] = json!(delete_at);
-            }
             Some(mm::WebSocketMessage {
                 seq,
                 event: "channel_deleted".to_string(),

@@ -312,7 +312,7 @@ pub async fn delete_channel(
     }
 
     // Soft delete the channel
-    let _ = repo.soft_delete(channel_id).await?;
+    let deleted_channel = repo.soft_delete(channel_id).await?;
 
     // Post system message
     let username = UserRepository::new(&state.db)
@@ -339,6 +339,10 @@ pub async fn delete_channel(
         serde_json::json!({
             "channel_id": channel_id.to_string(),
             "team_id": channel.team_id.to_string(),
+            "delete_at": deleted_channel
+                .deleted_at
+                .map(|at| at.timestamp_millis())
+                .unwrap_or_default(),
         }),
         Some(channel_id),
     )
