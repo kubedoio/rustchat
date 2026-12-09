@@ -19,6 +19,24 @@ compat/
 cargo test --lib compat::
 ```
 
+### Capability manifest
+```bash
+# Schema, route inventory, stub scan and version checks
+python3 tools/mm-compat/validate_capabilities.py --check
+
+# Named contract-test existence plus docs/manifest sync
+python3 tools/mm-compat/check_contract_tests.py
+
+# Tooling unit tests (stdlib only)
+python3 -m unittest discover -s tools/mm-compat/tests
+```
+
+The manifest at `backend/compat/capabilities.json` is embedded in the backend
+and is the single source of truth for advertised capabilities. CI enforces
+that every `contract_test` names a real Rust test and that the compatibility
+docs match the manifest; see the
+[capability-manifest contract](../../docs/plans/production-safe-2026-12/contracts/capability-manifest.md).
+
 ### Trace Replay
 ```bash
 python3 replay_traces.py \

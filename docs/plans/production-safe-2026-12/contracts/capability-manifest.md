@@ -153,6 +153,13 @@ No handler may emit a different shape for "unsupported".
    checked).
 7. `MM_VERSION` equals `mm_compat_version`.
 
+Checks 4 and 6 are enforced by `tools/mm-compat/check_contract_tests.py`.
+It verifies that each named `contract_test` is an existing
+`#[test]`/`#[tokio::test]` function under `backend/tests/**` or
+`backend/src/**`, and that both documentation files match the manifest. The
+named tests themselves run in the regular Rust test suite; the script does not
+invoke `cargo`.
+
 ## 7. Documentation
 
 `docs/reference/compatibility-matrix.md` and `docs/compatibility-scope.md` are
