@@ -177,6 +177,19 @@ fn outbound_retry_config() -> RetryConfig {
     }
 }
 
+/// Select the `post_id` forwarded to the push proxy.
+///
+/// Prefer the encoded thread `post_id` that message and call-ringing payloads
+/// already carry. `call_id` is only a fallback, so a raw call UUID never
+/// overrides a real encoded post id.
+fn proxy_post_id(data: &serde_json::Value) -> String {
+    data.get("post_id")
+        .or_else(|| data.get("call_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
 /// Send notification via push proxy service
 async fn send_via_push_proxy(
     proxy_url: &str,
@@ -199,13 +212,7 @@ async fn send_via_push_proxy(
         .unwrap_or("message")
         .to_string();
 
-    let post_id = notification
-        .data
-        .get("call_id")
-        .or_else(|| notification.data.get("post_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let post_id = proxy_post_id(&notification.data);
 
     // Extract additional fields for mobile app compatibility
     let sub_type = notification
@@ -506,6 +513,15 @@ async fn get_site_url(state: &AppState) -> String {
         .unwrap_or_default()
 }
 
+/// Resolve the Mattermost-encoded `post_id` for a call-ringing notification.
+///
+/// The call's thread id is the post id of the call post. When it is not known
+/// yet, fall back to the call id but still encode it: a raw UUID `post_id`
+/// cannot resolve to a post in the mobile app.
+fn call_ringing_post_id(thread_id: Option<Uuid>, call_id: Uuid) -> String {
+    crate::mattermost_compat::id::encode_mm_id(thread_id.unwrap_or(call_id))
+}
+
 /// Send call ringing notification to a user
 pub async fn send_call_ringing_notification(
     state: &AppState,
@@ -519,9 +535,7 @@ pub async fn send_call_ringing_notification(
 
     // Get the call's thread_id (which is the post_id of the call post)
     let thread_id = state.call_state_manager.get_thread_id(call_id).await;
-    let post_id = thread_id
-        .map(crate::mattermost_compat::id::encode_mm_id)
-        .unwrap_or_else(|| call_id.to_string());
+    let post_id = call_ringing_post_id(thread_id, call_id);
 
     // Get server URL for the mobile app to identify which server
     let server_url = get_site_url(state).await;
@@ -557,6 +571,19 @@ pub async fn send_call_ringing_notification(
     .await
 }
 
+/// Encode the channel and post IDs for a push notification deep link.
+///
+/// The Mattermost mobile app stores posts and channels under its own
+/// base32 identifier encoding, so both IDs in the payload must use
+/// `encode_mm_id`. A raw UUID `post_id` does not resolve to a post and the
+/// notification tap lands on a missing message.
+fn push_payload_ids(channel_id: Uuid, post_id: Uuid) -> (String, String) {
+    (
+        crate::mattermost_compat::id::encode_mm_id(channel_id),
+        crate::mattermost_compat::id::encode_mm_id(post_id),
+    )
+}
+
 /// Send message notification to a user
 #[allow(clippy::too_many_arguments)]
 pub async fn send_message_notification(
@@ -575,19 +602,19 @@ pub async fn send_message_notification(
         (format!("{} in {}", sender_name, channel_name), message)
     };
 
-    // Real post ID so tapping the notification deep-links to the actual
-    // message. Never synthesize a random one — it navigates to a
-    // non-existent post.
-    let post_id = post_id.to_string();
+    // Encode both IDs with the same Mattermost alphabet the mobile app uses
+    // for its local database. The post_id is the real post (never synthesized)
+    // so tapping the notification deep-links to the actual message.
+    let (channel_id, post_id) = push_payload_ids(channel_id, post_id);
 
     // Get server URL for the mobile app to identify which server
     let server_url = get_site_url(state).await;
 
-    // IMPORTANT: channel_id must be Mattermost-encoded to match the mobile app's database
+    // Deep-link contract: channel_id and post_id are both Mattermost-encoded.
     let data = serde_json::json!({
         "type": "message",
         "version": "2",
-        "channel_id": crate::mattermost_compat::id::encode_mm_id(channel_id),
+        "channel_id": channel_id,
         "post_id": post_id,
         "channel_name": channel_name,
         "sender_name": sender_name,
@@ -914,26 +941,4 @@ pub enum PushNotificationError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_build_fcm_message() {
-        let notification = PushNotification {
-            device_token: "test_token".to_string(),
-            platform: "android".to_string(),
-            title: "Test Title".to_string(),
-            body: "Test Body".to_string(),
-            data: serde_json::json!({"key": "value"}),
-            priority: PushPriority::High,
-            sound: Some("default".to_string()),
-            badge: Some(1),
-            category: None,
-            notification_type: NotificationType::Message,
-        };
-
-        let fcm_message = build_fcm_message(&notification);
-        assert_eq!(fcm_message.message.token, "test_token");
-        assert!(fcm_message.message.android.is_some());
-    }
-}
+mod tests;
