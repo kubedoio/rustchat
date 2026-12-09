@@ -219,6 +219,131 @@ async fn test_oauth_login_redirects_to_provider() {
     );
 }
 
+/// Spawn a minimal local OIDC discovery endpoint. Google and generic OIDC
+/// login both run OIDC discovery, so tests can point a provider's issuer_url at
+/// this server instead of calling a real identity provider.
+async fn spawn_mock_oidc_provider() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::{routing::get, Json, Router};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("mock OIDC listener should bind");
+    let address = listener.local_addr().unwrap();
+    let issuer = format!("http://{}", address);
+    let issuer_for_route = issuer.clone();
+
+    let router = Router::new().route(
+        "/.well-known/openid-configuration",
+        get(move || {
+            let issuer = issuer_for_route.clone();
+            async move {
+                Json(json!({
+                    "issuer": issuer,
+                    "authorization_endpoint": format!("{issuer}/authorize"),
+                    "token_endpoint": format!("{issuer}/token"),
+                    "jwks_uri": format!("{issuer}/jwks"),
+                    "userinfo_endpoint": format!("{issuer}/userinfo"),
+                    "scopes_supported": ["openid", "profile", "email"],
+                }))
+            }
+        }),
+    );
+
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    (issuer, handle)
+}
+
+#[tokio::test]
+async fn test_google_login_redirects_to_provider() {
+    let app = spawn_app().await;
+    let (token, _org_id) = create_test_admin(&app).await;
+    let (issuer, _mock) = spawn_mock_oidc_provider().await;
+
+    let _config_id =
+        create_test_sso_config(&app, &token, "google", "test-google-login", Some(&issuer)).await;
+
+    let response = app
+        .api_client
+        .get(&format!(
+            "{}/api/v1/oauth2/test-google-login/login?redirect_uri=/dashboard",
+            app.address
+        ))
+        .send()
+        .await
+        .unwrap();
+
+    assert!(
+        response.status().is_redirection(),
+        "Expected redirect, got {:?}",
+        response.status()
+    );
+    let location = response
+        .headers()
+        .get("location")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+
+    assert!(
+        location.starts_with(&format!("{issuer}/authorize?")),
+        "unexpected redirect target: {location}"
+    );
+    assert!(location.contains("client_id=test-client-id"));
+    assert!(location.contains("response_type=code"));
+    assert!(location.contains("scope=openid%20profile%20email"));
+    assert!(location.contains("state="));
+    assert!(location.contains("code_challenge="));
+    assert!(location.contains("code_challenge_method=S256"));
+    assert!(location.contains("nonce="));
+}
+
+#[tokio::test]
+async fn test_oidc_login_redirects_to_provider() {
+    let app = spawn_app().await;
+    let (token, _org_id) = create_test_admin(&app).await;
+    let (issuer, _mock) = spawn_mock_oidc_provider().await;
+
+    let _config_id =
+        create_test_sso_config(&app, &token, "oidc", "test-oidc-login", Some(&issuer)).await;
+
+    let response = app
+        .api_client
+        .get(&format!(
+            "{}/api/v1/oauth2/test-oidc-login/login?redirect_uri=/dashboard",
+            app.address
+        ))
+        .send()
+        .await
+        .unwrap();
+
+    assert!(
+        response.status().is_redirection(),
+        "Expected redirect, got {:?}",
+        response.status()
+    );
+    let location = response
+        .headers()
+        .get("location")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+
+    assert!(
+        location.starts_with(&format!("{issuer}/authorize?")),
+        "unexpected redirect target: {location}"
+    );
+    assert!(location.contains("client_id=test-client-id"));
+    assert!(location.contains("response_type=code"));
+    assert!(location.contains("scope=openid%20profile%20email"));
+    assert!(location.contains("state="));
+    assert!(location.contains("code_challenge="));
+    assert!(location.contains("code_challenge_method=S256"));
+    assert!(location.contains("nonce="));
+}
+
 #[tokio::test]
 async fn test_legacy_mobile_login_route_redirects_to_oauth2_login() {
     let app = spawn_app().await;
