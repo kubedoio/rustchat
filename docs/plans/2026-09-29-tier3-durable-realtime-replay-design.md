@@ -168,6 +168,18 @@ current tree:
 
 ## 3. Proposed design
 
+> **Note (2026-12-09): ADR-009 amendment 3 supersedes this section's
+> drop-oldest / advance-watermark backpressure behaviour.** The text below
+> describes dropping the oldest unflushed rows while the persisted watermark and
+> later rows advance. ADR-009 now requires a persisted replay gap marker
+> (`gap_floor`) — or dropping the entire unflushed tail and recording the loss —
+> so that a backpressure hole never advances `durable_seq` across it. Any
+> `requested_seq` below the first contiguously replayable sequence must yield
+> `resync_required(durable_gap_truncated)`; rows above a hole must never be
+> replayed as contiguous with the prefix. The §3.4 gap check must verify
+> adjacency to `requested_seq`, not only the session-wide `MIN(seq)`. Where this
+> section conflicts with the ADR, the ADR governs.
+
 ### 3.1 Overview
 
 Keep the existing in-memory `ConnectionStore` as the **hot path** (seq

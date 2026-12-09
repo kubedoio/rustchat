@@ -26,7 +26,15 @@ delivered/replayed, or `resync_required` is sent.
 - `assigned_seq` is the highest assigned; `durable_seq` is the highest durably
   persisted. Invariant: `assigned_seq >= durable_seq`.
 - Seeding on rebuild: `max(assigned_seq, client_requested_seq) + 1`.
-- Deletions are prefix-only (oldest first). Interior gaps are forbidden.
+- Deletions are prefix-only (oldest first) for the **replayable** stream.
+  Interior gaps are forbidden, not merely unexpected; this applies to
+  compaction, retention trimming and backpressure alike.
+- Backpressure never advances `durable_seq` across a hole. A dropped unflushed
+  range persists a replay gap marker (`gap_floor`, the lowest sequence of the
+  remaining contiguous run) — or drops the whole unflushed tail and records the
+  loss — so any `requested_seq` below the first contiguously replayable sequence
+  forces `resync_required(durable_gap_truncated)`. Rows above a hole are never
+  presented as a contiguous continuation of rows below it.
 - Cross-connection ordering is not claimed.
 
 ## 3. Persistence
@@ -40,9 +48,14 @@ Two tables exactly as specified in the adopted design:
 
 Write path: shared per-process batcher; flush every 250 ms or 128 rows
 (configurable); one multi-row `INSERT ... ON CONFLICT DO NOTHING` per flush;
-advance both watermarks in the same transaction. Backpressure drops the oldest
-unflushed rows and advances `assigned_seq`, never `durable_seq` beyond what was
-persisted.
+advance both watermarks in the same transaction. Backpressure drops only
+unflushed rows and may advance `assigned_seq`, but must never advance
+`durable_seq` across a hole. When a drop creates a discontinuity the writer
+persists a replay gap marker (`gap_floor`) — or drops the entire unflushed tail
+and records the loss — so replay can distinguish "continue from here" from "a
+gap exists". A `requested_seq` below the first contiguously replayable sequence
+is rejected with `resync_required(durable_gap_truncated)`; later rows above the
+hole are never replayed as if contiguous with the prefix.
 
 ## 4. `resync_required` contract
 
@@ -59,7 +72,7 @@ Reasons:
 | `hub_lagged` | Node fan-out receiver fell behind | Resync snapshot |
 | `queue_full` | Per-connection actor queue saturated | Resync snapshot |
 | `durable_watermark_behind` | Unflushed tail lost; requested seq cannot be satisfied | Resync snapshot |
-| `durable_gap_truncated` | Compaction removed rows still needed | Resync snapshot |
+| `durable_gap_truncated` | Compaction or backpressure removed rows still needed (a hole exists below the requested sequence) | Resync snapshot |
 | `session_expired` | Replay state expired | Resync snapshot |
 
 Clients must treat any unknown reason as "resync snapshot". The event is
@@ -101,6 +114,7 @@ Alerts:
 | node kill with unflushed tail | `resync_required(durable_watermark_behind)` |
 | Redis restart | flushed events replay; no silent gap |
 | compaction trims needed prefix | `resync_required(durable_gap_truncated)` |
+| backpressure drops an interior unflushed range (flush 1-10, drop 11-64, persist 65-128) | reconnect at 10 -> `resync_required(durable_gap_truncated)`; never replays 65-128 |
 | duplicate flush | one row per `(connection_id, seq)` |
 | sequence seeding | never reuses a persisted seq |
 | slow client | `resync_required(queue_full)`, socket stays usable |

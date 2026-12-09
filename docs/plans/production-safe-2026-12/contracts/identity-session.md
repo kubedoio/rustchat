@@ -29,22 +29,33 @@ Order, fail closed:
 3. session `sid` exists, `revoked_at IS NULL`, `expires_at > now()`;
 4. user `is_active` and not deleted.
 
-Cache key `sess:{sid}` holds the validation result for at most 60s. Revocation
-deletes the key and publishes `auth:revoke` with `{sid, user_id, reason}`.
-On cache miss, read PostgreSQL. If PostgreSQL is unavailable, return 503 — never
-treat the request as authenticated.
+Validation results are cached under `sess:{sid}` and the user's current token
+version under `uver:{user_id}`, each for at most 60s. Revocation deletes both
+keys on the local node and publishes `auth:revoke` with `{sid, user_id, reason}`.
+Every node that consumes `auth:revoke` must evict `sess:{sid}` and
+`uver:{user_id}` from its own cache in addition to closing matching sockets;
+closing sockets alone does not stop an HTTP request on another node from being
+served from a stale cache. On cache miss, read PostgreSQL. If PostgreSQL is
+unavailable, return 503 — never treat the request as authenticated.
 
 ## 3. Revocation triggers
 
 | Trigger | Effect |
 |---|---|
 | `POST /users/logout` | revoke current `sid` |
-| `POST /users/{id}/sessions/revoke` | revoke listed sessions (own, or admin) |
-| `POST /users/{id}/sessions/revoke_all` | revoke all sessions for user |
+| `POST /users/{user_id}/sessions/revoke` | revoke listed sessions (own, or admin) |
+| `POST /users/{user_id}/sessions/revoke/all` | revoke all sessions for user |
 | admin deactivate | bump `token_version`, revoke all sessions |
-| password change / reset | bump `token_version`, revoke all except the acting session (configurable) |
+| password change / reset | bump `token_version` and **either** reissue the acting session at the new version in the same transaction **or** revoke all sessions including the acting one; no session may survive with an old `ver` |
 | MFA reset (future) | bump `token_version` |
 | personal token revoke | revoke that token row only |
+
+Password change/reset must not leave the acting session holding a pre-bump
+`ver`: validation requires `ver == users.token_version`, so a survivor with the
+old version would immediately fail. Choose (a) bump `token_version` and reissue
+the acting session at the new version inside the same transaction, or (b)
+include the acting session in the revocation. There is no "survives with old
+`ver`" option.
 
 ## 4. HTTP endpoints
 
@@ -54,12 +65,16 @@ All paths under `/api/v4`. Shapes follow Mattermost v4.
 |---|---|---|
 | `GET` | `/users/{user_id}/sessions` | list active sessions; own user or admin; never returns tokens |
 | `POST` | `/users/{user_id}/sessions/revoke` | revoke one session by id in the body |
-| `POST` | `/users/{user_id}/sessions/revoke_all` | revoke every session |
+| `POST` | `/users/{user_id}/sessions/revoke/all` | revoke every session |
 | `GET` | `/users/{user_id}/tokens` | list personal access tokens (no secrets) |
-| `POST` | `/users/{user_id}/tokens` | create token; secret returned exactly once |
+| `POST` | `/users/{user_id}/tokens` | create token; secret returned exactly once (not yet mounted; E2-T4 implements it) |
 | `GET` | `/users/tokens/{token_id}` | metadata |
-| `PUT` | `/users/tokens/{token_id}/enable` | enable/disable |
-| `DELETE` | `/users/tokens/{token_id}` | delete |
+| `POST` | `/users/tokens/revoke` | revoke token by id in the body |
+| `POST` | `/users/tokens/enable` | enable token by id in the body |
+| `POST` | `/users/tokens/disable` | disable token by id in the body |
+
+Paths verified against `backend/src/api/v4/users/mod.rs` (2026-12-09). The token
+create route is not yet mounted; E2-T4 implements it.
 
 Rules:
 
@@ -108,6 +123,10 @@ Create response additionally contains `"token": "<plaintext>"`, once.
   - `4001` session revoked,
   - `4002` account deactivated,
   - `4003` token version changed.
+- On every `auth:revoke`, each node also evicts `sess:{sid}` and
+  `uver:{user_id}` from its local cache. Socket close and cache eviction are
+  both required; socket close alone leaves cross-node HTTP acceptance possible
+  for up to the 60s TTL.
 - A backstop revalidation runs every 5 minutes; mismatch closes with the same
   codes.
 - Revocation closes must not trigger automatic reconnect loops in clients; the
@@ -119,6 +138,10 @@ Create response additionally contains `"token": "<plaintext>"`, once.
 |---|---|---|
 | HTTP rejection | ≤ 1s | ≤ cache TTL (60s) |
 | WS close | ≤ 5s | ≤ backstop (5 min) |
+
+The ≤1s HTTP SLA is cross-node: it holds only because every node consuming
+`auth:revoke` evicts `sess:{sid}` and `uver:{user_id}`, not just closes its own
+sockets.
 
 ## 6. Error shape
 
@@ -137,7 +160,7 @@ All failures use the Mattermost-shaped error:
 ## 7. Acceptance tests
 
 1. `logout` revokes the current session; the same bearer token then returns 401.
-2. `revoke_all` invalidates every token for the user, from a second client too.
+2. `revoke-all` invalidates every token for the user, from a second client too.
 3. Admin deactivation: existing HTTP token 401 and live socket closed ≤5s.
 4. Password change bumps `token_version`; old tokens 401.
 5. A user cannot list or revoke another user's sessions (403).
@@ -148,7 +171,10 @@ All failures use the Mattermost-shaped error:
    logs but allows (migration window only).
 9. Personal token create/list/revoke round-trip; secret shown once and stored
    hashed.
-10. Audit entries exist for login, logout, revoke, revoke_all, deactivate.
+10. Audit entries exist for login, logout, revoke, revoke-all, deactivate.
+11. Two-node revocation: revoke on node A; the next HTTP request on node B is
+    rejected in ≤1s with healthy Redis, because every node evicted
+    `sess:{sid}` and `uver:{user_id}` — not merely closed sockets.
 
 ## 8. Rollout
 
