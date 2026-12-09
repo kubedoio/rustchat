@@ -1,0 +1,138 @@
+# Contract: Capability Manifest
+
+Implements [ADR-010](../../../adr/ADR-010-capability-advertisement-and-compatibility-honesty.md).
+
+## 1. File and format
+
+Canonical file: `backend/compat/capabilities.json`, embedded with
+`include_str!`. A second copy must never exist. Schema:
+
+```json
+{
+  "schema_version": 1,
+  "mm_compat_version": "9.5.0",
+  "updated_at": "2026-12-08",
+  "features": {
+    "<feature-key>": {
+      "status": "supported",
+      "since": "0.6.0",
+      "note": "human-readable limitation",
+      "contract_test": "api_v4_posts::search_contract"
+    }
+  },
+  "route_overrides": {
+    "<METHOD> <path template>": {
+      "status": "unsupported",
+      "reason": "why",
+      "replaces": "success-shaped no-op removed in E1-T2"
+    }
+  }
+}
+```
+
+Enums:
+
+- `status`: `supported` | `partial` | `unsupported`.
+- `contract_test`: required for `supported`, optional for `partial`, forbidden
+  for `unsupported`.
+- `since`: required for `supported` and `partial`.
+- `reason`: required for `unsupported` and `partial`.
+
+## 2. Semantics
+
+- `supported` — real behaviour plus a contract test asserting shape and key
+  fields. Advertised as available.
+- `partial` — works for a documented subset. Advertised per the feature's
+  `client_visible` rule (default `false` if the missing semantics would make the
+  client misbehave).
+- `unsupported` — returns `501` with the standard shape and
+  `x-mm-compat: unsupported`. Never returns `200` with an empty body.
+
+Every v4 route must resolve to exactly one status:
+
+1. absent from `route_overrides` **and** present in the router → `supported`
+   (subject to the stub scan below);
+2. present in `route_overrides` → the declared status.
+
+The stub scan treats these as non-implemented and therefore requiring an
+override:
+
+- `stub_not_implemented(...)` (`backend/src/api/v4/stubs.rs`);
+- `status_ok()` used as a no-op mutation handler;
+- `Ok(Json(vec![]))` / `Ok(Json(json!({})))` in a mutation or lookup handler
+  where an empty result is not semantically meaningful;
+- `501` literals.
+
+## 3. Client configuration mapping
+
+`GET /api/v4/config/client` is derived, never hardcoded.
+
+| Feature key | Config field(s) |
+|---|---|
+| `saml` | `SAML` |
+| `ldap` | `LDAP`, `LDAPGroups` |
+| `mfa` | `MFA` |
+| `compliance` | `Compliance` |
+| `elasticsearch` | `Elasticsearch` |
+| `data_retention` | `DataRetention` |
+| `plugins` | `Plugins` |
+| `oauth_apps` | `OAuthApps` (new, if present) |
+| `shared_channels` | `SharedChannels` |
+| `remote_cluster` | `RemoteCluster` |
+| `oidc` | `OpenId` |
+| `google_oauth` | `GoogleOAuth` |
+| `office365_oauth` | `Office365OAuth` |
+| `calls` | `CallsPlugin` (if present) |
+
+Rule: `supported` → `"true"`; `partial` → `"true"` only if `client_visible` is
+`true`; `unsupported` → `"false"`.
+
+## 4. Version
+
+`MM_VERSION` reads `mm_compat_version`. The value must be the lowest baseline
+the contract suite passes, proposed `9.5.0` initially. Raising it requires the
+corresponding contract tests in the same change. No change without a release
+note.
+
+## 5. Standard 501
+
+```http
+HTTP/1.1 501 Not Implemented
+Content-Type: application/json
+x-mm-compat: unsupported
+
+{
+  "id": "api.context.501",
+  "message": "This endpoint is not implemented on this server",
+  "detailed_error": "<feature key or route reason>",
+  "request_id": "<request id>",
+  "status_code": 501
+}
+```
+
+No handler may emit a different shape for "unsupported".
+
+## 6. CI checks (must fail the build)
+
+1. JSON parses and validates against the schema (types, enums, required fields).
+2. Every override key matches a real router route.
+3. Stub scan: every detected non-implemented handler has an override.
+4. Every `supported` feature has a contract test that exists and passes.
+5. `/config/client` output matches the mapping for every feature.
+6. `docs/reference/compatibility-matrix.md` matches the manifest (generated or
+   checked).
+7. `MM_VERSION` equals `mm_compat_version`.
+
+## 7. Documentation
+
+`docs/reference/compatibility-matrix.md` and `docs/compatibility-scope.md` are
+generated from the manifest plus test results, or checked against it. Hand-typed
+coverage numbers are forbidden.
+
+## 8. Acceptance tests
+
+- `GET /api/v4/config/client` returns `false` for every unsupported feature.
+- A route override returns 501 with the exact body and header.
+- A supported feature has a passing contract test named in the manifest.
+- Removing a manifest entry while leaving a stub fails CI.
+- Changing `MM_VERSION` without updating `mm_compat_version` fails CI.

@@ -1,0 +1,86 @@
+# Epic E6 — Mobile Light Client
+
+**Goal:** the ten light-client journeys work end-to-end against a real backend.
+**Depends on:** E1 (events, notifications, pinning), E2 (sessions), E3
+(reconnect), E4 (real E2E harness).
+**Exit gate:** P4.
+**Contract:** [mobile-light-client](../contracts/mobile-light-client.md).
+**Target:** 5 weeks after E2/E3 land.
+
+## Tasks
+
+### E6-T1 — Mobile journey contract tests
+- **Scope:** `backend/tests/mobile/` (new), `tools/mm-compat/` fixtures.
+- **Deliverable:** server-side tests for every endpoint in the contract, driven
+  by recorded MM-shaped requests/responses; no mocks.
+- **Tests:** all journeys J1–J10 at the API level.
+- **Risk:** elevated (tests up to 500 lines).
+
+### E6-T2 — Auth and session journeys on mobile
+- **Scope:** `frontend/src/features/auth/**`,
+  `frontend/src/composables/useWebSocket.ts`.
+- **Deliverable:** token storage, silent session-expiry handling, revoked-session
+  modal, logout-all, no token leakage in URLs/logs.
+- **Tests:** Playwright mobile viewport: login, expiry, revoke, logout.
+- **Risk:** standard/elevated.
+
+### E6-T3 — Channel list, unread and presence
+- **Scope:** `frontend/src/features/channels/**`, `features/unreads/**`,
+  `features/presence/**`.
+- **Deliverable:** responsive list, correct unread/mention badges, presence and
+  custom status, live channel lifecycle updates.
+- **Tests:** E2E: unread clears on view; rename/archive reflected live.
+- **Risk:** standard.
+
+### E6-T4 — Mobile messaging and reconnect
+- **Scope:** `frontend/src/features/messages/**`,
+  `frontend/src/composables/useWebSocket.ts`,
+  `frontend/e2e/composer.spec.ts`, `websocket-disconnection.spec.ts`.
+- **Deliverable:** optimistic send with `client_msg_id`, retry, dedupe, paging,
+  reconnect + `resync_required` snapshot refresh, background/foreground.
+- **Tests:** E2E with network flap; duplicate send produces one post.
+- **Risk:** standard/elevated.
+
+### E6-T5 — Threads, search and light interactions
+- **Scope:** `frontend/src/components/channel/**`,
+  `frontend/src/features/messages/**`, search modal.
+- **Deliverable:** thread view with participants, reply/follow, scoped search,
+  reactions, edit/delete, member pin.
+- **Tests:** E2E for thread and search; pin as member.
+- **Risk:** standard.
+
+### E6-T6 — Push registration and deep links
+- **Scope:** `frontend/src/features/notifications/**`, `push-proxy/**`,
+  `backend/src/services/push_notifications.rs` (read-only unless a bug).
+- **Deliverable:** device registration/unregistration; DM/mention/all-activity
+  notifications honour prefs; cold-start deep link resolves exact post.
+- **Tests:** push-proxy unit test; E2E deep-link route resolution; manual device
+  checklist.
+- **Risk:** elevated (push proxy).
+
+### E6-T7 — Voice calls (light)
+- **Scope:** `frontend/src/features/calls/**`,
+  `backend/src/api/v4/calls_plugin/**` (read-only unless a bug).
+- **Deliverable:** join/leave, mute, participant list, ringing/VoIP push; no
+  video/screen share on mobile.
+- **Tests:** two-client E2E join/leave/mute; call_signal WS event received.
+- **Risk:** elevated.
+
+### E6-T8 — Mobile UX baseline
+- **Scope:** `frontend/src/**` layout/responsive only.
+- **Deliverable:** 390×844 no horizontal scroll; primary actions reachable;
+  touch targets ≥44px; offline banner; basic screen-reader labels on J1–J3.
+- **Tests:** Playwright viewport assertions; axe smoke on login/channel.
+- **Risk:** standard.
+
+## Exit checklist
+
+- [ ] T1 API journeys
+- [ ] T2 auth/session
+- [ ] T3 channels/unread/presence
+- [ ] T4 messaging/reconnect
+- [ ] T5 threads/search/interactions
+- [ ] T6 push/deep links
+- [ ] T7 voice calls
+- [ ] T8 mobile UX baseline
+- [ ] P4 gate demonstrated
