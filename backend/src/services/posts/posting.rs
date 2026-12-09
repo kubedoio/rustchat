@@ -233,7 +233,8 @@ fn normalize_push_level(raw: &str) -> &'static str {
 /// 1. channel `channel_members.notify_props.push`, if set and not `default`;
 /// 2. `users.notify_props.push`, if set and non-empty (v4 profile patch);
 /// 3. `user_preferences.notify_push` (web notification settings) — `all` →
-///    `all`, `mentions`/`mention` → `mention`, `none` → `none`;
+///    `all`, `mentions`/`mention` → `mention`, `none` → `none`; auto-created
+///    rows default to `mention`/`mentions`, not `all`;
 /// 4. `mention`, matching Mattermost's fallback.
 fn effective_push_level(
     channel_push: &str,

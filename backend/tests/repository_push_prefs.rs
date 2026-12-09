@@ -6,7 +6,7 @@
 mod common;
 
 use common::spawn_app;
-use rustchat::repositories::ChannelRepository;
+use rustchat::repositories::{ChannelRepository, UserRepository};
 use uuid::Uuid;
 
 struct Fixture {
@@ -175,4 +175,63 @@ async fn get_push_prefs_for_members_excludes_inactive_and_deleted_users() {
         "only the active, non-deleted member should be returned"
     );
     assert_eq!(prefs[0].user_id, active);
+}
+
+#[tokio::test]
+async fn auto_created_preferences_default_to_mentions_not_all() {
+    let fixture = fixture().await;
+    let user_id = insert_user(&fixture.app, fixture.org_id, "autodefault", true, None).await;
+    add_member(
+        &fixture.app,
+        fixture.channel_id,
+        user_id,
+        serde_json::json!({}),
+    )
+    .await;
+
+    // Opening the composer fetches (and therefore auto-creates) preferences.
+    let created = UserRepository::new(&fixture.app.db_pool)
+        .get_or_create_preferences(user_id)
+        .await
+        .expect("preferences should be auto-created");
+    assert_eq!(
+        created.notify_push, "mentions",
+        "the auto-created row must default to mentions, not all"
+    );
+
+    // An ordinary channel message resolves through the web preference. A
+    // `mentions` value normalises to `mention`, which does not push for
+    // ordinary messages; only `all` would.
+    let prefs = ChannelRepository::new(&fixture.app.db_pool)
+        .get_push_prefs_for_members(fixture.channel_id, &[user_id])
+        .await
+        .expect("preference query should succeed");
+    assert_eq!(prefs.len(), 1);
+    assert_eq!(prefs[0].channel_push, "");
+    assert_eq!(prefs[0].user_profile_push, "");
+    assert_eq!(
+        prefs[0].user_pref_push.as_deref(),
+        Some("mentions"),
+        "auto-created preference must resolve to mention, not all"
+    );
+
+    // A user who explicitly opts into all activity is still authoritative.
+    sqlx::query(
+        "UPDATE user_preferences SET notify_push = 'all', updated_at = NOW() WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(&fixture.app.db_pool)
+    .await
+    .expect("explicit preference update should succeed");
+
+    let prefs = ChannelRepository::new(&fixture.app.db_pool)
+        .get_push_prefs_for_members(fixture.channel_id, &[user_id])
+        .await
+        .expect("preference query should succeed");
+    assert_eq!(prefs.len(), 1);
+    assert_eq!(
+        prefs[0].user_pref_push.as_deref(),
+        Some("all"),
+        "an explicit all preference must still resolve to all"
+    );
 }
