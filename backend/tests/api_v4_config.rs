@@ -40,7 +40,7 @@ async fn config_client_returns_diagnostic_id() {
 }
 
 #[tokio::test]
-async fn license_client_returns_boolean() {
+async fn license_client_reports_unlicensed_free_build() {
     let app = build_router(rustchat::testsupport::minimal_app_state());
 
     let response = app
@@ -60,11 +60,12 @@ async fn license_client_returns_boolean() {
         .unwrap();
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
 
-    // Check for IsLicensed
+    // Check for IsLicensed: an unlicensed free build reports the boolean false.
     let is_licensed = body.get("IsLicensed");
     assert!(is_licensed.is_some(), "IsLicensed field is missing");
-    assert!(
-        is_licensed.unwrap().as_bool().unwrap_or(false),
-        "IsLicensed is not true"
+    assert_eq!(
+        is_licensed.unwrap(),
+        &serde_json::Value::Bool(false),
+        "IsLicensed should be the boolean false"
     );
 }

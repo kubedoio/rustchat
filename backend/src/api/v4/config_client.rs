@@ -88,7 +88,10 @@ pub async fn get_client_license(
         legacy_license()
     } else {
         serde_json::to_value(mm::License {
-            is_licensed: true,
+            // RustChat is a free, unlicensed build with no enforcement of
+            // commercial entitlements (ADR-010); report this honestly to
+            // clients in both the current and legacy formats.
+            is_licensed: false,
             issued_at: 0,
             starts_at: 0,
             expires_at: 0,
@@ -302,20 +305,27 @@ fn legacy_config(
         "EnableUserCreation",
         bool_str(auth.allow_registration && auth.enable_user_creation),
     );
+    // MFA enforcement is only honoured when the manifest supports MFA; the
+    // server config alone must not expose an unimplemented capability.
+    let mfa_enforced =
+        auth.enforce_multifactor_authentication && capabilities::client_flag("mfa") == "true";
     insert(
         &mut map,
         "EnforceMultifactorAuthentication",
-        bool_str(auth.enforce_multifactor_authentication),
+        bool_str(mfa_enforced),
     );
     insert(&mut map, "FeatureFlagAppsEnabled", "false");
-    insert(&mut map, "FeatureFlagAttributeBasedAccessControl", "true");
+    // ABAC and custom profile attributes are not implemented (ABAC has no
+    // backend; custom profile creation is a 501 stub), so they are not
+    // advertised until implemented and tracked in the capability manifest.
+    insert(&mut map, "FeatureFlagAttributeBasedAccessControl", "false");
     insert(&mut map, "FeatureFlagChannelBookmarks", "true");
     insert(&mut map, "FeatureFlagCloudAnnualRenewals", "false");
     insert(&mut map, "FeatureFlagCloudDedicatedExportUI", "false");
     insert(&mut map, "FeatureFlagCloudIPFiltering", "false");
     insert(&mut map, "FeatureFlagConsumePostHook", "false");
     insert(&mut map, "FeatureFlagContentFlagging", "false");
-    insert(&mut map, "FeatureFlagCustomProfileAttributes", "true");
+    insert(&mut map, "FeatureFlagCustomProfileAttributes", "false");
     insert(&mut map, "FeatureFlagDeprecateCloudFree", "false");
     insert(&mut map, "FeatureFlagEnableExportDirectDownload", "false");
     insert(&mut map, "FeatureFlagEnableRemoteClusterService", "false");
@@ -362,7 +372,7 @@ fn legacy_config(
     insert(
         &mut map,
         "GuestAccountsEnforceMultifactorAuthentication",
-        bool_str(auth.enforce_multifactor_authentication),
+        bool_str(mfa_enforced),
     );
     insert(&mut map, "HasImageProxy", "false");
     insert(&mut map, "HelpLink", &site.help_link);
@@ -595,6 +605,11 @@ mod tests {
             client_flag("shared_channels")
         );
 
+        // Unimplemented features must not be advertised even when the
+        // corresponding client feature flag exists.
+        assert_eq!(config["FeatureFlagAttributeBasedAccessControl"], "false");
+        assert_eq!(config["FeatureFlagCustomProfileAttributes"], "false");
+
         let calls = client_flag("calls");
         assert_eq!(calls, "true");
         for field in [
@@ -650,6 +665,10 @@ mod tests {
         // config must not advertise them to clients.
         assert_eq!(config["EnableLdap"], "false");
         assert_eq!(config["EnableMultifactorAuthentication"], "false");
+        assert_eq!(
+            config["GuestAccountsEnforceMultifactorAuthentication"],
+            "false"
+        );
         assert_eq!(config["EnableSaml"], "false");
     }
 
