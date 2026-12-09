@@ -62,9 +62,13 @@ async fn create_call_thread_post(
         pending_post_id: String::new(),
         metadata: None,
         is_bot: false,
+        edit_history: Vec::new(),
     };
 
-    let broadcast = WsEnvelope::event(EventType::MessageCreated, mm_post, Some(channel_id))
+    let posted =
+        crate::mattermost_compat::posted::build_posted_data(&state.db, channel_id, mm_post, None)
+            .await;
+    let broadcast = WsEnvelope::event(EventType::MessageCreated, posted, Some(channel_id))
         .with_broadcast(WsBroadcast {
             channel_id: Some(channel_id),
             team_id: None,

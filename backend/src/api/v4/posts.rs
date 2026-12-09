@@ -467,6 +467,8 @@ async fn get_post_thread(
         .into_iter()
         .map(|(id, post)| {
             let mm_id = encode_mm_id(uuid::Uuid::parse_str(&id).unwrap_or_default());
+            let edit_history =
+                crate::mattermost_compat::mappers::edit_history_from_props(&post.props);
             let mm_post = mm::Post {
                 id: mm_id.clone(),
                 create_at: post.created_at.timestamp_millis(),
@@ -488,6 +490,7 @@ async fn get_post_thread(
                 pending_post_id: post.client_msg_id.unwrap_or_default(),
                 metadata: None,
                 is_bot: false,
+                edit_history,
             };
             (mm_id, mm_post)
         })
@@ -688,6 +691,8 @@ async fn set_post_unread(
         // came from a CRT-unsupported client.
         if crt_enabled_for_user && !request.collapsed_threads_supported {
             if let Some(thread_row) = repo.fetch_thread_snapshot(thread_root_id, user_id).await? {
+                let mut participants =
+                    super::threads::thread_participants(&state, &[thread_row.id]).await?;
                 let thread = mm::Thread {
                     id: encode_mm_id(thread_row.id),
                     reply_count: thread_row.reply_count,
@@ -699,7 +704,7 @@ async fn set_post_unread(
                         .last_read_at
                         .map(|dt| dt.timestamp_millis())
                         .unwrap_or(0),
-                    participants: vec![],
+                    participants: participants.remove(&thread_row.id).unwrap_or_default(),
                     post: mm::PostInThread {
                         id: encode_mm_id(thread_row.id),
                         channel_id: encode_mm_id(thread_row.channel_id),
@@ -1240,6 +1245,7 @@ async fn create_ephemeral_post(
         pending_post_id: input.post.pending_post_id,
         metadata: None,
         is_bot: false,
+        edit_history: Vec::new(),
     };
 
     let broadcast = WsEnvelope::event(

@@ -129,6 +129,36 @@ impl PostRepository {
         last_reply_at, seq, client_msg_id
     "#;
 
+    /// Update a post message and append the superseded revision to
+    /// `props.edit_history` so clients can render real (not reconstructed)
+    /// edit history. The timestamp is the previous revision's save time.
+    const UPDATE_POST_WITH_HISTORY: &'static str = r#"
+        UPDATE posts
+        SET message = $1,
+            edited_at = NOW(),
+            props = CASE
+                WHEN message IS DISTINCT FROM $1 THEN
+                    jsonb_set(
+                        CASE
+                            WHEN jsonb_typeof(props) = 'object' THEN props
+                            ELSE '{}'::jsonb
+                        END,
+                        '{edit_history}',
+                        COALESCE(props->'edit_history', '[]'::jsonb) ||
+                            jsonb_build_array(jsonb_build_object(
+                                'timestamp',
+                                (extract(epoch FROM COALESCE(edited_at, created_at)) * 1000)::bigint,
+                                'message',
+                                message
+                            )),
+                        true
+                    )
+                ELSE props
+            END
+        WHERE id = $2
+        RETURNING *
+    "#;
+
     /// Get a single post by ID with user info
     ///
     /// Returns None if the post doesn't exist or has been soft-deleted.
@@ -448,13 +478,9 @@ impl PostRepository {
         post_id: Uuid,
         message: String,
     ) -> ApiResult<PostWithUser> {
-        let row = sqlx::query_as::<_, PostWithUserRow>(
+        let row = sqlx::query_as::<_, PostWithUserRow>(&format!(
             r#"
-            WITH updated_post AS (
-                UPDATE posts SET message = $1, edited_at = NOW()
-                WHERE id = $2
-                RETURNING *
-            )
+            WITH updated_post AS ({})
             SELECT p.id, p.channel_id, p.user_id, p.root_post_id, p.message, p.props, p.file_ids,
                    p.is_pinned, p.created_at, p.edited_at, p.deleted_at,
                    p.reply_count::int8 as reply_count,
@@ -463,7 +489,8 @@ impl PostRepository {
             FROM updated_post p
             LEFT JOIN users u ON p.user_id = u.id
             "#,
-        )
+            Self::UPDATE_POST_WITH_HISTORY
+        ))
         .bind(message)
         .bind(post_id)
         .fetch_one(&self.db)
@@ -1027,6 +1054,34 @@ impl PostRepository {
     // Thread queries
     // ========================================================================
 
+    /// Return `(thread_root_id, author_id)` pairs for the given threads.
+    ///
+    /// Includes the root post and its non-deleted replies, ordered oldest
+    /// first so callers can preserve chronological participant ordering.
+    pub async fn get_thread_participant_ids(
+        &self,
+        thread_ids: &[Uuid],
+    ) -> ApiResult<Vec<(Uuid, Uuid)>> {
+        if thread_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
+            r#"
+            SELECT COALESCE(p.root_post_id, p.id) AS thread_id, p.user_id
+            FROM posts p
+            WHERE (p.id = ANY($1) OR p.root_post_id = ANY($1))
+              AND p.deleted_at IS NULL
+            ORDER BY p.created_at ASC, p.id ASC
+            "#,
+        )
+        .bind(thread_ids)
+        .fetch_all(&self.db)
+        .await?;
+
+        Ok(rows)
+    }
+
     /// List threads for a user in a team
     pub async fn list_threads_for_user_in_team(
         &self,
@@ -1564,9 +1619,10 @@ impl PostRepository {
     ) -> ApiResult<crate::models::Post> {
         let post = sqlx::query_as::<_, crate::models::Post>(&format!(
             r#"
-            UPDATE posts SET message = $1, edited_at = NOW() WHERE id = $2
-            RETURNING {}
+            WITH updated_post AS ({})
+            SELECT {} FROM updated_post
             "#,
+            Self::UPDATE_POST_WITH_HISTORY,
             Self::POST_COLUMNS_NO_USER
         ))
         .bind(message)

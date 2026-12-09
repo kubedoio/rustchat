@@ -138,8 +138,15 @@ async fn broadcast_new_post(
     };
 
     let mm_post = mm::Post::from(response.clone());
+    let posted = crate::mattermost_compat::posted::build_posted_data(
+        &state.db,
+        channel_id,
+        mm_post,
+        response.username.clone(),
+    )
+    .await;
     let broadcast =
-        WsEnvelope::event(event_type, mm_post, Some(channel_id)).with_broadcast(WsBroadcast {
+        WsEnvelope::event(event_type, posted, Some(channel_id)).with_broadcast(WsBroadcast {
             channel_id: Some(channel_id),
             team_id: None,
             user_id: None,

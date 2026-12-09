@@ -596,7 +596,14 @@ async fn run_agent_response(
 
         // Broadcast via WebSocket
         let mm_post = mm::Post::from(post_response.clone());
-        let broadcast = WsEnvelope::event(EventType::MessageCreated, mm_post, Some(channel_id))
+        let posted = crate::mattermost_compat::posted::build_posted_data(
+            &db,
+            channel_id,
+            mm_post,
+            Some(agent_user.username.clone()),
+        )
+        .await;
+        let broadcast = WsEnvelope::event(EventType::MessageCreated, posted, Some(channel_id))
             .with_broadcast(WsBroadcast {
                 channel_id: Some(channel_id),
                 team_id: None,

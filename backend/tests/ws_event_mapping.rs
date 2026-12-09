@@ -66,6 +66,7 @@ fn mm_post_value(message: &str, channel_id: Uuid, user_id: Uuid) -> serde_json::
         pending_post_id: String::new(),
         metadata: None,
         is_bot: false,
+        edit_history: Vec::new(),
     })
     .expect("mm post should serialize")
 }

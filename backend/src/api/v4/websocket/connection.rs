@@ -844,26 +844,53 @@ pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
             broadcast: map_broadcast(env.broadcast.as_ref()),
         }),
         "posted" | "thread_reply_created" => {
-            let mm_post = if let Ok(post_resp) =
-                serde_json::from_value::<crate::models::post::PostResponse>(env.data.clone())
-            {
-                let mapped: mm::Post = post_resp.into();
-                mapped
-            } else if let Ok(post) = serde_json::from_value::<mm::Post>(env.data.clone()) {
-                post
-            } else {
-                return None;
-            };
+            let (mm_post, channel_display_name, channel_name, channel_type, sender_name, team_id) =
+                if let Ok(posted) = serde_json::from_value::<mm::PostedData>(env.data.clone()) {
+                    (
+                        posted.post,
+                        posted.channel_display_name,
+                        posted.channel_name,
+                        posted.channel_type,
+                        posted.sender_name,
+                        posted.team_id,
+                    )
+                } else if let Ok(post_resp) =
+                    serde_json::from_value::<crate::models::post::PostResponse>(env.data.clone())
+                {
+                    // Legacy envelopes that predate identity enrichment. The
+                    // author is still real; channel identity is genuinely
+                    // absent rather than guessed.
+                    let sender_name = post_resp.username.clone().unwrap_or_default();
+                    (
+                        post_resp.into(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        sender_name,
+                        String::new(),
+                    )
+                } else if let Ok(post) = serde_json::from_value::<mm::Post>(env.data.clone()) {
+                    (
+                        post,
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    )
+                } else {
+                    return None;
+                };
 
             let post_json = serde_json::to_string(&mm_post).unwrap_or_default();
 
             let data = json!({
                 "post": post_json,
-                "channel_display_name": "",
-                "channel_name": "",
-                "channel_type": "O",
-                "sender_name": mm_post.user_id,
-                "team_id": ""
+                "channel_display_name": channel_display_name,
+                "channel_name": channel_name,
+                "channel_type": channel_type,
+                "sender_name": sender_name,
+                "team_id": team_id
             });
 
             Some(mm::WebSocketMessage {
@@ -1639,6 +1666,187 @@ mod tests {
             mapped.broadcast.team_id,
             encode_mm_id(team_id),
             "association team routing must be preserved"
+        );
+    }
+
+    fn posted_data(
+        channel_id: Uuid,
+        user_id: Uuid,
+        channel_type: &str,
+        channel_name: &str,
+        channel_display_name: &str,
+        team_id: &str,
+        sender_name: &str,
+    ) -> mm::PostedData {
+        mm::PostedData {
+            post: mm::Post {
+                id: encode_mm_id(Uuid::new_v4()),
+                create_at: 1_739_500_000_000,
+                update_at: 1_739_500_000_000,
+                delete_at: 0,
+                edit_at: 0,
+                user_id: encode_mm_id(user_id),
+                channel_id: encode_mm_id(channel_id),
+                root_id: String::new(),
+                original_id: String::new(),
+                message: "hello".to_string(),
+                post_type: String::new(),
+                props: serde_json::json!({}),
+                hashtags: String::new(),
+                file_ids: Vec::new(),
+                pending_post_id: String::new(),
+                metadata: None,
+                is_bot: false,
+                edit_history: Vec::new(),
+            },
+            channel_display_name: channel_display_name.to_string(),
+            channel_name: channel_name.to_string(),
+            channel_type: channel_type.to_string(),
+            sender_name: sender_name.to_string(),
+            team_id: team_id.to_string(),
+        }
+    }
+
+    #[test]
+    fn map_envelope_to_mm_posted_carries_channel_and_sender_identity() {
+        let channel_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let encoded_team_id = encode_mm_id(team_id);
+
+        let cases = [
+            (
+                "public",
+                "O",
+                "town-square",
+                "Town Square",
+                encoded_team_id.as_str(),
+            ),
+            (
+                "private",
+                "P",
+                "secret-team",
+                "Secret Team",
+                encoded_team_id.as_str(),
+            ),
+            ("direct", "D", "alice__bob", "alice", ""),
+            ("group", "G", "group-42", "Project Group", ""),
+        ];
+
+        for (label, channel_type, channel_name, display_name, expected_team) in cases {
+            let data = posted_data(
+                channel_id,
+                user_id,
+                channel_type,
+                channel_name,
+                display_name,
+                expected_team,
+                "alice",
+            );
+            let env = WsEnvelope {
+                msg_type: "event".to_string(),
+                event: "posted".to_string(),
+                seq: None,
+                channel_id: Some(channel_id),
+                data: serde_json::to_value(data).expect("posted data should serialize"),
+                broadcast: Some(WsBroadcast {
+                    channel_id: Some(channel_id),
+                    team_id: None,
+                    user_id: None,
+                    exclude_user_id: None,
+                }),
+            };
+
+            let mapped = map_envelope_to_mm(&env).expect("posted event should map");
+            assert_eq!(mapped.event, "posted", "{label} event");
+            assert_eq!(mapped.data["channel_type"], channel_type, "{label} type");
+            assert_eq!(mapped.data["channel_name"], channel_name, "{label} name");
+            assert_eq!(
+                mapped.data["channel_display_name"], display_name,
+                "{label} display name"
+            );
+            assert_eq!(mapped.data["team_id"], expected_team, "{label} team");
+            assert_eq!(mapped.data["sender_name"], "alice", "{label} sender");
+
+            let post_json = mapped.data["post"]
+                .as_str()
+                .expect("posted payload should embed a JSON post");
+            let post: mm::Post =
+                serde_json::from_str(post_json).expect("embedded post should parse");
+            assert_eq!(post.user_id, encode_mm_id(user_id), "{label} post author");
+            assert_eq!(
+                post.channel_id,
+                encode_mm_id(channel_id),
+                "{label} post channel"
+            );
+        }
+    }
+
+    #[test]
+    fn post_edited_exposes_ordered_edit_history() {
+        let channel_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let edited_at = chrono::Utc::now();
+
+        let post = crate::models::post::PostResponse {
+            id: Uuid::new_v4(),
+            channel_id,
+            user_id,
+            root_post_id: None,
+            message: "current text".to_string(),
+            props: serde_json::json!({
+                "edit_history": [
+                    { "timestamp": 1_739_400_000_000_i64, "message": "original text" },
+                    { "timestamp": 1_739_450_000_000_i64, "message": "first revision" }
+                ]
+            }),
+            file_ids: Vec::new(),
+            is_pinned: false,
+            created_at: edited_at,
+            edited_at: Some(edited_at),
+            deleted_at: None,
+            reply_count: 0,
+            last_reply_at: None,
+            username: Some("alice".to_string()),
+            avatar_url: None,
+            email: None,
+            is_bot: false,
+            files: Vec::new(),
+            reactions: Vec::new(),
+            is_saved: false,
+            client_msg_id: None,
+            seq: 1,
+        };
+
+        let env = WsEnvelope {
+            msg_type: "event".to_string(),
+            event: "post_edited".to_string(),
+            seq: None,
+            channel_id: Some(channel_id),
+            data: serde_json::to_value(post).expect("post response should serialize"),
+            broadcast: Some(WsBroadcast {
+                channel_id: Some(channel_id),
+                team_id: None,
+                user_id: None,
+                exclude_user_id: None,
+            }),
+        };
+
+        let mapped = map_envelope_to_mm(&env).expect("post_edited should map");
+        let post_json = mapped.data["post"]
+            .as_str()
+            .expect("edited payload should embed a JSON post");
+        let post: mm::Post =
+            serde_json::from_str(post_json).expect("embedded edited post should parse");
+
+        assert_eq!(post.edit_at, edited_at.timestamp_millis());
+        assert_eq!(post.edit_history.len(), 2);
+        assert_eq!(post.edit_history[0].message, "original text");
+        assert_eq!(post.edit_history[0].timestamp, 1_739_400_000_000);
+        assert_eq!(post.edit_history[1].message, "first revision");
+        assert!(
+            post.edit_history[0].timestamp < post.edit_history[1].timestamp,
+            "edit history must be ordered oldest first"
         );
     }
 }

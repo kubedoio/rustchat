@@ -17,6 +17,24 @@ fn post_type_from_props(props: &serde_json::Value) -> String {
         .to_string()
 }
 
+/// Read prior post revisions from `props.edit_history`.
+///
+/// Edits append `{ "timestamp", "message" }` entries to the post props, so the
+/// mapper only surfaces history that was actually recorded. Missing or
+/// malformed history is reported as empty rather than invented.
+pub(crate) fn edit_history_from_props(props: &serde_json::Value) -> Vec<mm::PostEdit> {
+    props
+        .get("edit_history")
+        .and_then(serde_json::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| serde_json::from_value::<mm::PostEdit>(entry.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl From<User> for mm::User {
     fn from(user: User) -> Self {
         let is_deleted = user.deleted_at.is_some();
@@ -175,6 +193,7 @@ impl From<Channel> for mm::Channel {
 impl From<Post> for mm::Post {
     fn from(post: Post) -> Self {
         let post_type = post_type_from_props(&post.props);
+        let edit_history = edit_history_from_props(&post.props);
         mm::Post {
             id: encode_mm_id(post.id),
             create_at: post.created_at.timestamp_millis(),
@@ -193,6 +212,7 @@ impl From<Post> for mm::Post {
             pending_post_id: "".to_string(),
             metadata: None,
             is_bot: false,
+            edit_history,
         }
     }
 }
@@ -200,6 +220,7 @@ impl From<Post> for mm::Post {
 impl From<PostResponse> for mm::Post {
     fn from(post: PostResponse) -> Self {
         let post_type = post_type_from_props(&post.props);
+        let edit_history = edit_history_from_props(&post.props);
         // Build metadata with files if files are present
         let metadata = if !post.files.is_empty() {
             let mm_files: Vec<mm::FileInfo> = post
@@ -268,6 +289,7 @@ impl From<PostResponse> for mm::Post {
             pending_post_id: post.client_msg_id.unwrap_or_default(),
             metadata,
             is_bot: post.is_bot,
+            edit_history,
         }
     }
 }
