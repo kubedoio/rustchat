@@ -204,6 +204,58 @@ async fn empty_handler() -> Json<Value> {
 """
 
 
+BARE_LITERAL_SRC = """
+use axum::{routing::get, Json, Router};
+use axum::response::IntoResponse;
+use serde_json::{json, Value};
+
+pub fn router() -> Router<()> {
+    Router::new()
+        .route("/bare-true", get(bare_true_handler))
+        .route("/bare-false", get(bare_false_handler))
+        .route("/bare-one", get(bare_one_handler))
+        .route("/bare-zero", get(bare_zero_handler))
+        .route("/bare-suffixed", get(bare_suffixed_handler))
+        .route("/unsupported", get(unsupported_handler))
+        .route("/passed-literal", get(passed_literal_handler))
+        .route("/placeholder", get(placeholder_handler))
+}
+
+async fn bare_true_handler() -> Json<Value> {
+    Ok(Json(json!(true)))
+}
+
+async fn bare_false_handler() -> Json<Value> {
+    Ok(Json(json!(false)))
+}
+
+async fn bare_one_handler() -> Json<Value> {
+    Ok(Json(json!(1)))
+}
+
+async fn bare_zero_handler() -> Json<Value> {
+    Ok(Json(json!(0)))
+}
+
+async fn bare_suffixed_handler() -> Json<Value> {
+    Ok(Json(json!(0u64)))
+}
+
+async fn unsupported_handler() -> impl IntoResponse {
+    unsupported("shared_channels")
+}
+
+async fn passed_literal_handler() -> Json<Value> {
+    consume(json!(true));
+    Ok(Json(load().await))
+}
+
+async fn placeholder_handler() -> Json<Value> {
+    Ok(Json(json!({"invite_token": ""})))
+}
+"""
+
+
 def base_manifest() -> dict:
     features = {
         key: {
@@ -299,6 +351,12 @@ class ValidatorTest(unittest.TestCase):
                     [*flags, "--manifest", str(manifest_path), "--src", str(src)]
                 )
             return code, stderr.getvalue()
+
+    def markers(self, body: str, method: str = "GET") -> list[str]:
+        cleaned = validator.clean(body)
+        return validator.direct_markers(
+            cleaned, validator.mask_literals(cleaned), method
+        )
 
     def test_valid_fixture_passes(self) -> None:
         manifest = base_manifest()
@@ -666,6 +724,239 @@ mod tests {
         }
         code, stderr = self.run_validator(manifest, source=FABRICATED_SRC)
         self.assertEqual(code, 0, stderr)
+
+    def test_bare_json_literals_require_override(self) -> None:
+        code, stderr = self.run_validator(base_manifest(), source=BARE_LITERAL_SRC)
+        self.assertEqual(code, 1)
+        for path in (
+            "/bare-true",
+            "/bare-false",
+            "/bare-one",
+            "/bare-zero",
+            "/bare-suffixed",
+        ):
+            self.assertIn(f"missing route_overrides entry: GET {path}", stderr)
+        # A non-literal placeholder object keeps its existing behavior.
+        self.assertIn("missing route_overrides entry: GET /placeholder", stderr)
+        # The 501 handler still needs its override, but for its real 501, not
+        # as a fabricated success payload.
+        self.assertIn("missing route_overrides entry: GET /unsupported", stderr)
+        # A literal passed to another call is not the returned JSON payload.
+        self.assertNotIn("/passed-literal", stderr)
+
+    def test_bare_json_literal_marker_is_only_a_success_payload(self) -> None:
+        for body in (
+            "Ok(Json(json!(true)))",
+            "Ok(Json(json!(false)))",
+            "Ok(Json(json!(1)))",
+            "Ok(Json(json!(0)))",
+            "Json(json!(0))",
+            "Ok(Json(serde_json::json!(1)))",
+            "Ok(Json(json!(0u64)))",
+            "Ok(Json(json!(-1i64)))",
+            "Ok(Json(json!(1.)))",
+            "Ok(Json(json!(0xff)))",
+            "Ok(Json(json!(0o17)))",
+            "Ok(Json(json!(0b1)))",
+            "Ok(Json(json!(1.0f32)))",
+            "Ok(Json(json!(1_000)))",
+            "Ok(Json(json!(-1)))",
+            "Ok(Json(json!(1e3)))",
+        ):
+            self.assertIn("success_literal", self.markers(body), body)
+        for body in (
+            "let x = Json(json!(true)); Ok(Json(value))",
+            "consume(Json(json!(true))); Ok(Json(value))",
+            "FooJson(json!(true))",
+            "let x = match flag { _ => Json(json!(true)) };",
+            "// Ok(Json(json!(true)))",
+            'let s = "Ok(Json(json!(true)))";',
+            'let s = r#"Ok(Json(json!(true)))"#;',
+            "(StatusCode::NOT_IMPLEMENTED, Json(json!(true)))",
+            "(StatusCode::from_u16(501).unwrap(), Json(json!(0)))",
+            "(501, Json(json!(1)))",
+            'Ok(Json(json!({"n": 1})))',
+        ):
+            self.assertNotIn("success_literal", self.markers(body), body)
+
+    def test_block_wrapped_literals_are_not_returned(self) -> None:
+        for body in (
+            "let x = { if flag { Ok(Json(json!(true))) } }; Ok(Json(value))",
+            "let x = if flag { if cond { Ok(Json(json!(true))) } }; "
+            "Ok(Json(value))",
+            "consume({ if cond { Ok(Json(json!(true))) } }); Ok(Json(value))",
+            "let x = match flag { _ => { if cond { Ok(Json(json!(true))) } } }; "
+            "Ok(Json(value))",
+            "let x = { match flag { _ => Ok(Json(json!(true))) } }; "
+            "Ok(Json(value))",
+        ):
+            self.assertNotIn("success_literal", self.markers(body), body)
+
+    def test_return_position_match_arms_are_flagged(self) -> None:
+        for body in (
+            "match flag { _ => Ok(Json(json!(true))) }",
+            "match flag { true => Json(json!(true)), false => Json(json!(false)) }",
+            "return match flag { _ => Json(json!(true)) }",
+            "match flag { _ => { Json(json!(true)) } }",
+        ):
+            self.assertIn("success_literal", self.markers(body), body)
+
+    def test_tail_and_top_level_return_are_flagged(self) -> None:
+        for body in (
+            "Ok(Json(json!(true)))",
+            "async fn h() -> Json<Value> { Ok(Json(json!(true))) }",
+            "return Ok(Json(json!(true)));",
+            'return unsupported("x"); return Ok(Json(json!(true)));',
+            'if cond() { return unsupported("x"); } Ok(Json(json!(true)))',
+        ):
+            self.assertIn("success_literal", self.markers(body), body)
+
+    def test_tail_if_and_else_are_flagged(self) -> None:
+        for body in (
+            "if c { Ok(Json(json!(true))) } else { Ok(Json(value)) }",
+            "if c { Ok(Json(value)) } else { Ok(Json(json!(true))) }",
+        ):
+            self.assertIn("success_literal", self.markers(body), body)
+
+    def test_non_value_wrappers_are_not_returned(self) -> None:
+        for body in (
+            "let x = { Ok(Json(json!(true))) }; Ok(Json(value))",
+            "Some({ Ok(Json(json!(true))) })",
+            "(|| { Ok(Json(json!(true))) })()",
+            "loop { break Ok(Json(json!(true))) }",
+            "unsafe { Ok(Json(json!(true))) }",
+        ):
+            self.assertNotIn("success_literal", self.markers(body), body)
+
+    def test_only_tail_or_top_level_return_is_checked(self) -> None:
+        self.assertNotIn(
+            "success_literal",
+            self.markers("Ok(Json(json!(true))); Ok(Json(value))"),
+        )
+        self.assertIn(
+            "success_literal",
+            self.markers("Ok(Json(value)); Ok(Json(json!(true)))"),
+        )
+        self.assertIn(
+            "success_literal",
+            self.markers("return Ok(Json(json!(true))); Ok(Json(value))"),
+        )
+
+    def test_discarded_tail_statements_are_not_flagged(self) -> None:
+        for body in (
+            "if c { match x { _ => Ok(Json(json!(true))) }; Ok(Json(value)) } "
+            "else { Ok(Json(value)) }",
+            "if c { { Ok(Json(json!(true))) }; Ok(Json(value)) } "
+            "else { Ok(Json(value)) }",
+        ):
+            self.assertNotIn("success_literal", self.markers(body), body)
+        self.assertIn(
+            "success_literal",
+            self.markers(
+                "if c { do_thing(); Ok(Json(json!(true))) } "
+                "else { Ok(Json(value)) }"
+            ),
+        )
+
+    def test_return_operand_with_trailing_semicolon_is_flagged(self) -> None:
+        for body in (
+            "if c { return Ok(Json(json!(true))).into_response(); } "
+            "Ok(Json(value)).into_response()",
+            "if c { return Ok(Json(json!(true))); } Ok(Json(value))",
+            "return Ok(Json(json!(true))).into_response(); Ok(Json(value))",
+        ):
+            self.assertIn("success_literal", self.markers(body), body)
+
+    def test_early_501_branch_does_not_hide_success_tail(self) -> None:
+        for body in (
+            "if c { return (StatusCode::NOT_IMPLEMENTED, "
+            'Json(json!({"status_code": 501}))).into_response(); } '
+            "Ok(Json(json!(true))).into_response()",
+            "if c { return (StatusCode::from_u16(501).unwrap(), "
+            'Json(json!({"status_code": 501}))).into_response(); } '
+            "Ok(Json(json!(true))).into_response()",
+        ):
+            markers = self.markers(body)
+            self.assertIn("not_implemented", markers, body)
+            self.assertIn("success_literal", markers, body)
+
+    def test_non_returned_match_arms_are_not_flagged(self) -> None:
+        for body in (
+            "let x = match flag { _ => Json(json!(true)) };",
+            "let x = match flag { _ => { Json(json!(true)) } };",
+            "let x = match flag { _ => Ok(Json(json!(true))) };",
+            "consume(match flag { _ => Json(json!(true)) });",
+        ):
+            self.assertNotIn("success_literal", self.markers(body), body)
+
+    def test_trailing_generic_wrappers_are_flagged(self) -> None:
+        for body in (
+            "Ok(Json(json!(true)).into_response())",
+            "Ok(Json(json!(true)))?",
+            "Ok(Json(json!(true)),)",
+        ):
+            self.assertIn("success_literal", self.markers(body), body)
+
+    def test_masking_immunizes_semicolons_and_wrappers(self) -> None:
+        for body in (
+            'let s = "x;Ok(Json(json!(true)));";',
+            'let s = r#"x;Ok(Json(json!(true)));"#;',
+            # The `return` makes the fake statement look like a top-level
+            # return if masking is skipped, so this pair also fails the
+            # clean_body mutation.
+            'let s = ";return Ok(Json(json!(true)));";',
+            'let s = r#";return Ok(Json(json!(true)));"#;',
+        ):
+            self.assertNotIn("success_literal", self.markers(body), body)
+
+    def test_mixed_unsupported_and_bare_success_literal_is_flagged(self) -> None:
+        markers = self.markers(
+            'if cond() { return unsupported("x"); } Ok(Json(json!(true)))'
+        )
+        self.assertIn("success_literal", markers)
+        self.assertIn("unsupported", markers)
+
+    def test_computed_json_payload_is_not_a_literal(self) -> None:
+        markers = self.markers(
+            """
+            async fn handler() -> Json<Value> {
+                let value = load().await;
+                Ok(Json(value))
+            }
+            """
+        )
+        self.assertNotIn("success_literal", markers)
+
+    def test_bare_json_literals_pass_with_pending_overrides(self) -> None:
+        pending = {
+            "status": "unsupported",
+            "enforced": False,
+            "reason": "compatibility value is fabricated",
+            "replaces": "success-shaped stub; see E1-T2",
+        }
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /bare-true": dict(pending),
+            "GET /bare-false": dict(pending),
+            "GET /bare-one": dict(pending),
+            "GET /bare-zero": dict(pending),
+            "GET /bare-suffixed": dict(pending),
+            "GET /placeholder": dict(pending),
+            "GET /unsupported": {
+                "status": "unsupported",
+                "enforced": True,
+                "reason": "already returns 501",
+                "replaces": "already returns 501",
+            },
+        }
+        code, stderr = self.run_validator(manifest, source=BARE_LITERAL_SRC)
+        self.assertEqual(code, 0, stderr)
+        # Dropping an override must surface the route again: the green run
+        # above depends on the manifest, not on a disabled detector.
+        del manifest["route_overrides"]["GET /bare-true"]
+        code, stderr = self.run_validator(manifest, source=BARE_LITERAL_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn("missing route_overrides entry: GET /bare-true", stderr)
 
 
 if __name__ == "__main__":
