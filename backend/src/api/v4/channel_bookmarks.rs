@@ -11,6 +11,7 @@ use chrono::Utc;
 
 use crate::api::v4::extractors::MmAuthUser;
 use crate::api::AppState;
+use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 use crate::models::channel_bookmark::{
@@ -196,10 +197,18 @@ async fn delete_bookmark(
         .await?
         .ok_or_else(|| AppError::BookmarkNotFound)?;
 
-    if bookmark.owner_id != auth.user_id && !auth.has_role("admin") {
-        return Err(AppError::Forbidden(
-            "Can only delete your own bookmarks".to_string(),
-        ));
+    // Mattermost authorizes bookmark deletion through channel permissions, not
+    // bookmark ownership. System admins bypass the channel check.
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        let channel_repo = ChannelRepository::new(&state.db);
+        let is_member = channel_repo
+            .is_channel_member(channel_uuid, auth.user_id)
+            .await?;
+        if !is_member {
+            return Err(AppError::Forbidden(
+                "Not a member of this channel".to_string(),
+            ));
+        }
     }
 
     let now = Utc::now().timestamp_millis();

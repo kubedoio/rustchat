@@ -146,11 +146,12 @@ async fn insert_post(app: &common::TestApp, channel: Uuid, author: Uuid, message
 async fn insert_bookmark(app: &common::TestApp, channel: Uuid, owner: Uuid, name: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO channel_bookmarks (channel_id, owner_id, type, display_name, link_url, sort_order) \
-         VALUES ($1, $2, 'link', $3, 'https://example.invalid/bookmark', 0) RETURNING id",
+         VALUES ($1, $2, 'link', $3, $4, 0) RETURNING id",
     )
     .bind(channel)
     .bind(owner)
     .bind(name)
+    .bind(format!("https://example.invalid/{name}"))
     .fetch_one(&app.db_pool)
     .await
     .expect("failed to insert bookmark")
@@ -260,11 +261,21 @@ async fn delete_channel_contract() {
         .app
         .api_client
         .delete(format!("{}/api/v4/channels/{}", f.app.address, missing))
-        .header("Authorization", bearer(&f.root))
+        .header("Authorization", bearer(&f.admin))
         .send()
         .await
         .expect("unknown delete request failed");
     assert_eq!(404, unknown.status().as_u16());
+
+    let unknown_system = f
+        .app
+        .api_client
+        .delete(format!("{}/api/v4/channels/{}", f.app.address, missing))
+        .header("Authorization", bearer(&f.root))
+        .send()
+        .await
+        .expect("unknown system-admin delete request failed");
+    assert_eq!(404, unknown_system.status().as_u16());
 
     let forbidden = f
         .app
@@ -309,12 +320,10 @@ async fn delete_channel_contract() {
 #[tokio::test]
 async fn delete_channel_bookmark_contract() {
     let f = spawn_fixture().await;
-    add_channel_member(&f.app, f.channel_a, f.target.subject, "member", json!({})).await;
     let bookmark =
         insert_bookmark(&f.app, f.channel_a, f.member.subject, "Contract bookmark").await;
 
-    // The mounted handler scopes deletion to the bookmark owner (or a global
-    // `admin` role), so another channel member is rejected.
+    // A user outside the channel gets 403 and the bookmark stays active.
     let forbidden = f
         .app
         .api_client
@@ -325,7 +334,7 @@ async fn delete_channel_bookmark_contract() {
         .header("Authorization", bearer(&f.target))
         .send()
         .await
-        .expect("non-owner bookmark delete failed");
+        .expect("non-member bookmark delete failed");
     assert_eq!(403, forbidden.status().as_u16());
 
     let still_active: bool =
@@ -336,6 +345,8 @@ async fn delete_channel_bookmark_contract() {
             .expect("failed to read bookmark state");
     assert!(still_active);
 
+    // Any channel member may delete a bookmark, even one they do not own.
+    add_channel_member(&f.app, f.channel_a, f.target.subject, "member", json!({})).await;
     let response = f
         .app
         .api_client
@@ -343,10 +354,10 @@ async fn delete_channel_bookmark_contract() {
             "{}/api/v4/channels/{}/bookmarks/{}",
             f.app.address, f.channel_a, bookmark
         ))
-        .header("Authorization", bearer(&f.member))
+        .header("Authorization", bearer(&f.target))
         .send()
         .await
-        .expect("owner bookmark delete failed");
+        .expect("channel member bookmark delete failed");
     assert_eq!(200, response.status().as_u16());
     let body: serde_json::Value = response.json().await.expect("invalid bookmark body");
     assert_eq!(body["status"], "OK");
@@ -368,11 +379,46 @@ async fn delete_channel_bookmark_contract() {
             "{}/api/v4/channels/{}/bookmarks/{}",
             f.app.address, f.channel_a, bookmark
         ))
-        .header("Authorization", bearer(&f.member))
+        .header("Authorization", bearer(&f.target))
         .send()
         .await
         .expect("second bookmark delete failed");
     assert_eq!(404, second.status().as_u16());
+
+    // A system admin may delete another user's bookmark without joining the
+    // channel.
+    let other = insert_bookmark(
+        &f.app,
+        f.channel_a,
+        f.member.subject,
+        "System admin bookmark",
+    )
+    .await;
+    let system = f
+        .app
+        .api_client
+        .delete(format!(
+            "{}/api/v4/channels/{}/bookmarks/{}",
+            f.app.address, f.channel_a, other
+        ))
+        .header("Authorization", bearer(&f.root))
+        .send()
+        .await
+        .expect("system-admin bookmark delete failed");
+    assert_eq!(200, system.status().as_u16());
+    let system_body: serde_json::Value = system.json().await.expect("invalid bookmark body");
+    assert_eq!(system_body["status"], "OK");
+
+    let system_delete_at: i64 =
+        sqlx::query_scalar("SELECT delete_at FROM channel_bookmarks WHERE id = $1")
+            .bind(other)
+            .fetch_one(&f.app.db_pool)
+            .await
+            .expect("failed to read system-admin bookmark delete_at");
+    assert!(
+        system_delete_at > 0,
+        "system admin should soft-delete the row"
+    );
 }
 
 #[tokio::test]
@@ -766,6 +812,34 @@ async fn update_notify_props_contract() {
     .await
     .expect("failed to read target notify_props");
     assert_eq!(target_props, json!({}));
+
+    // A system admin may update another user's notification props.
+    let admin_props = json!({"desktop": "all", "mark_unread": "all"});
+    let system = f
+        .app
+        .api_client
+        .put(format!(
+            "{}/api/v4/channels/{}/members/{}/notify_props",
+            f.app.address, f.channel_a, f.target.subject
+        ))
+        .header("Authorization", bearer(&f.root))
+        .json(&admin_props)
+        .send()
+        .await
+        .expect("system-admin notify_props request failed");
+    assert_eq!(200, system.status().as_u16());
+    let system_body: serde_json::Value = system.json().await.expect("invalid notify body");
+    assert_eq!(system_body["status"], "OK");
+
+    let updated_props: serde_json::Value = sqlx::query_scalar(
+        "SELECT notify_props FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+    )
+    .bind(f.channel_a)
+    .bind(f.target.subject)
+    .fetch_one(&f.app.db_pool)
+    .await
+    .expect("failed to read updated target notify_props");
+    assert_eq!(updated_props, admin_props);
 }
 
 #[tokio::test]

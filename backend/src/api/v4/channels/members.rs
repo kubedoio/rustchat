@@ -346,7 +346,9 @@ pub async fn update_channel_member_notify_props(
         parse_mm_or_uuid(&path.user_id).ok_or_else(|| crate::error::AppError::InvalidUserId)?
     };
 
-    if user_id != auth.user_id {
+    if user_id != auth.user_id
+        && !auth.has_permission(&crate::auth::policy::permissions::SYSTEM_MANAGE)
+    {
         return Err(crate::error::AppError::Forbidden(
             "Cannot update another user's notify props".to_string(),
         ));

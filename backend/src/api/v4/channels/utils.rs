@@ -7,7 +7,7 @@ use super::{encode_mm_id, mm};
 use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
 use crate::repositories::channel_repository::{
-    ChannelWithTeamDataResponse, ChannelWithTeamDataRow,
+    ChannelRepository, ChannelWithTeamDataResponse, ChannelWithTeamDataRow,
 };
 
 pub fn map_channel_with_team_data_row(row: ChannelWithTeamDataRow) -> ChannelWithTeamDataResponse {
@@ -107,9 +107,19 @@ pub async fn ensure_channel_admin_or_system_manage(
                 ))
             }
         }
-        None => Err(AppError::Forbidden(
-            "Channel admin privileges required".to_string(),
-        )),
+        None => {
+            // The join returns no row both when the channel is missing and when
+            // the caller has no role, so distinguish the two the way Mattermost
+            // does by loading the channel first.
+            let channel_exists = ChannelRepository::new(&state.db).exists(channel_id).await?;
+            if channel_exists {
+                Err(AppError::Forbidden(
+                    "Channel admin privileges required".to_string(),
+                ))
+            } else {
+                Err(AppError::ChannelNotFound)
+            }
+        }
     }
 }
 
