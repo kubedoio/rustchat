@@ -1,5 +1,7 @@
+use crate::api::v4::teams::ensure_team_member;
 use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
+use crate::mattermost_compat::id::parse_mm_or_uuid;
 use crate::mattermost_compat::mm_version;
 use crate::models::email::MailProviderSettings;
 use crate::services::team_membership::{
@@ -74,21 +76,21 @@ pub fn router() -> Router<AppState> {
 
 /// GET /system/notices/{team_id}
 async fn get_product_notices(
-    State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_team_id): Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    // Return empty list of notices for now
-    Ok(Json(vec![]))
+    State(state): State<AppState>,
+    auth: crate::api::v4::extractors::MmAuthUser,
+    Path(team_id): Path<String>,
+) -> ApiResult<axum::response::Response> {
+    let team_id = parse_mm_or_uuid(&team_id).ok_or(AppError::InvalidTeamId)?;
+    ensure_team_member(&state, team_id, auth.user_id).await?;
+    Ok(crate::api::v4::stubs::unsupported("product_notices"))
 }
 
 /// PUT /system/notices/view
 async fn update_viewed_notices(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_ids): Json<Vec<String>>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("viewed_notices"))
 }
 
 /// GET /system/support_packet
@@ -115,27 +117,28 @@ async fn get_onboarding_status(
 /// POST /system/onboarding/complete
 async fn complete_onboarding(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("system_onboarding"))
 }
 
 /// GET /system/schema/version
 async fn get_schema_version(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    // Return empty list of migrations for now
-    Ok(Json(vec![]))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("schema_version"))
 }
 
 /// POST /email/test
 async fn test_email(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_config): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("email_test"))
 }
 
 /// POST /notifications/test
@@ -262,19 +265,19 @@ async fn test_notifications(
 /// POST /site_url/test
 async fn test_site_url(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_props): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("site_url_test"))
 }
 
 /// POST /file/s3_test
 async fn test_s3(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_config): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("s3_test"))
 }
 
 /// GET /config
@@ -433,17 +436,18 @@ async fn get_config(
 /// POST /config/reload
 async fn reload_config(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("config_reload"))
 }
 
 /// GET /config/environment
 async fn get_environment_config(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("config_environment"))
 }
 
 /// POST /config/patch
@@ -548,7 +552,7 @@ async fn patch_config(
 fn ensure_manage_system(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiResult<()> {
     if !auth.has_permission(&crate::auth::policy::permissions::SYSTEM_MANAGE) {
         return Err(crate::error::AppError::Forbidden(
-            "Insufficient permissions to manage system license".to_string(),
+            "Insufficient permissions to manage system settings".to_string(),
         ));
     }
 
@@ -786,29 +790,8 @@ async fn ping(
     Ok(Json(body))
 }
 
-async fn client_perf(
-    headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _payload: serde_json::Value = if body.is_empty() {
-        serde_json::json!({})
-    } else {
-        let content_type = headers
-            .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if content_type.starts_with("application/json") {
-            serde_json::from_slice(&body).unwrap_or_else(|_| serde_json::json!({}))
-        } else if content_type.starts_with("application/x-www-form-urlencoded") {
-            serde_urlencoded::from_bytes(&body).unwrap_or_else(|_| serde_json::json!({}))
-        } else {
-            serde_json::from_slice(&body)
-                .or_else(|_| serde_urlencoded::from_bytes(&body))
-                .unwrap_or_else(|_| serde_json::json!({}))
-        }
-    };
-
-    Ok(Json(serde_json::json!({"status": "OK"})))
+async fn client_perf() -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("client_perf"))
 }
 
 async fn version() -> ApiResult<impl IntoResponse> {
@@ -823,27 +806,25 @@ async fn version() -> ApiResult<impl IntoResponse> {
 
 pub async fn invalidate_caches(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("cache_invalidation"))
 }
 
 pub async fn recycle_database(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("database_recycle"))
 }
 
 pub async fn post_logs(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-    Json(input): Json<Vec<String>>,
-) -> ApiResult<Json<serde_json::Value>> {
-    for log in input {
-        tracing::info!("Client log: {}", log);
-    }
-    Ok(Json(serde_json::json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("client_logs"))
 }
 
 /// GET /system/timezones - Returns a list of supported timezones
@@ -898,30 +879,34 @@ async fn get_client_license_load_metric(
 
 async fn get_analytics_old(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("analytics"))
 }
 
 async fn get_server_busy(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("server_busy"))
 }
 
 async fn set_server_busy(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("server_busy"))
 }
 
 async fn clear_server_busy(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("server_busy"))
 }
 
 async fn ack_notification(
@@ -961,16 +946,18 @@ async fn get_upgrade_allowed(
 
 async fn restart_server(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("server_restart"))
 }
 
 async fn check_integrity(
     State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("integrity_check"))
 }
 
 #[cfg(test)]

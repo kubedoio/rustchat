@@ -320,6 +320,23 @@ const DETAIL_TERMS_OF_SERVICE: &str = "terms_of_service";
 const DETAIL_TYPING: &str = "typing";
 const DETAIL_NOTIFICATIONS: &str = "notifications";
 const DETAIL_USER_AUTH: &str = "user_auth";
+const DETAIL_ANALYTICS: &str = "analytics";
+const DETAIL_CONFIG_RELOAD: &str = "config_reload";
+const DETAIL_CACHE_INVALIDATION: &str = "cache_invalidation";
+const DETAIL_DATABASE_RECYCLE: &str = "database_recycle";
+const DETAIL_SERVER_BUSY: &str = "server_busy";
+const DETAIL_SERVER_RESTART: &str = "server_restart";
+const DETAIL_INTEGRITY_CHECK: &str = "integrity_check";
+const DETAIL_SCHEMA_VERSION: &str = "schema_version";
+const DETAIL_SYSTEM_ONBOARDING: &str = "system_onboarding";
+const DETAIL_EMAIL_TEST: &str = "email_test";
+const DETAIL_SITE_URL_TEST: &str = "site_url_test";
+const DETAIL_S3_TEST: &str = "s3_test";
+const DETAIL_CONFIG_ENVIRONMENT: &str = "config_environment";
+const DETAIL_CLIENT_LOGS: &str = "client_logs";
+const DETAIL_VIEWED_NOTICES: &str = "viewed_notices";
+const DETAIL_CLIENT_PERF: &str = "client_perf";
+const DETAIL_PRODUCT_NOTICES: &str = "product_notices";
 const DETAIL_CHANNEL_GROUPS: &str = "channel_groups";
 const DETAIL_CHANNEL_SCHEME: &str = "channel_scheme";
 const DETAIL_CHANNEL_MODERATIONS: &str = "channel_moderations";
@@ -1317,4 +1334,204 @@ async fn channel_stub_routes_require_auth_and_reject_malformed_ids() {
     );
     let body: Value = malformed.json().await.expect("400 response should be JSON");
     assert_eq!(body["error"]["code"], json!("BAD_REQUEST"));
+}
+
+/// System-management stubs mirror Mattermost 9.5's `SYSTEM_MANAGE` gate: a
+/// plain member gets 403 (never the standard 501), while a `system_admin`
+/// gets the standard 501 body. Paths and bodies are fixed placeholders; no
+/// response-derived id flows into a request URL.
+#[tokio::test]
+async fn system_manage_system_stubs_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+    const DELETE: reqwest::Method = reqwest::Method::DELETE;
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (GET, "/api/v4/analytics/old", DETAIL_ANALYTICS),
+        (POST, "/api/v4/config/reload", DETAIL_CONFIG_RELOAD),
+        (POST, "/api/v4/caches/invalidate", DETAIL_CACHE_INVALIDATION),
+        (POST, "/api/v4/database/recycle", DETAIL_DATABASE_RECYCLE),
+        (GET, "/api/v4/server_busy", DETAIL_SERVER_BUSY),
+        (POST, "/api/v4/server_busy", DETAIL_SERVER_BUSY),
+        (DELETE, "/api/v4/server_busy", DETAIL_SERVER_BUSY),
+        (POST, "/api/v4/restart", DETAIL_SERVER_RESTART),
+        (POST, "/api/v4/integrity", DETAIL_INTEGRITY_CHECK),
+        (GET, "/api/v4/system/schema/version", DETAIL_SCHEMA_VERSION),
+        (
+            POST,
+            "/api/v4/system/onboarding/complete",
+            DETAIL_SYSTEM_ONBOARDING,
+        ),
+        (POST, "/api/v4/email/test", DETAIL_EMAIL_TEST),
+        (POST, "/api/v4/site_url/test", DETAIL_SITE_URL_TEST),
+        (POST, "/api/v4/file/s3_test", DETAIL_S3_TEST),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+
+    // The permission gate must run before body extraction: Mattermost returns
+    // 403 for a member even when the request body is not valid JSON.
+    let invalid_body = "{not-json";
+    let member_invalid = app
+        .api_client
+        .post(format!("{}/api/v4/email/test", app.address))
+        .header("Authorization", &member_auth)
+        .header("Content-Type", "application/json")
+        .body(invalid_body)
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(member_invalid, "/api/v4/email/test").await;
+
+    let admin_invalid = app
+        .api_client
+        .post(format!("{}/api/v4/email/test", app.address))
+        .header("Authorization", &admin_auth)
+        .header("Content-Type", "application/json")
+        .body(invalid_body)
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(admin_invalid, DETAIL_EMAIL_TEST).await;
+}
+
+/// Authenticated-only system stubs return 501 to a member and 401 without a
+/// session; client performance telemetry is anonymous per the E1-T2b4
+/// specification (the route is absent from the MM 9.5 reference). Product
+/// notices additionally require team membership.
+#[tokio::test]
+async fn authenticated_system_stubs_return_501() {
+    let app = spawn_app().await;
+    let (a_token, a_user_id, _a_email, _a_password) = setup_user(&app).await;
+    let (b_token, _b_user_id, _b_email, _b_password) = setup_user(&app).await;
+    let a_auth = format!("Bearer {a_token}");
+    let b_auth = format!("Bearer {b_token}");
+    let anonymous = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let authenticated_routes: &[(reqwest::Method, &str, &str)] = &[
+        (
+            reqwest::Method::GET,
+            "/api/v4/config/environment",
+            DETAIL_CONFIG_ENVIRONMENT,
+        ),
+        (
+            reqwest::Method::PUT,
+            "/api/v4/system/notices/view",
+            DETAIL_VIEWED_NOTICES,
+        ),
+        (reqwest::Method::POST, "/api/v4/logs", DETAIL_CLIENT_LOGS),
+    ];
+
+    for (method, path, detailed_error) in authenticated_routes {
+        let response = send_json_request(
+            &app.api_client,
+            &app.address,
+            Some(&a_auth),
+            method.clone(),
+            path,
+            &json!({}),
+        )
+        .await;
+        assert_unsupported(response, detailed_error).await;
+
+        let response = send_json_request(
+            &anonymous,
+            &app.address,
+            None,
+            method.clone(),
+            path,
+            &json!({}),
+        )
+        .await;
+        assert_eq!(
+            401,
+            response.status().as_u16(),
+            "{path} requires authentication"
+        );
+    }
+
+    let client_perf = send_json_request(
+        &anonymous,
+        &app.address,
+        None,
+        reqwest::Method::POST,
+        "/api/v4/client_perf",
+        &json!({}),
+    )
+    .await;
+    assert_unsupported(client_perf, DETAIL_CLIENT_PERF).await;
+
+    let team_id = Uuid::new_v4();
+    let a_uuid = parse_mm_or_uuid(&a_user_id).expect("member id should decode");
+    sqlx::query(
+        "INSERT INTO teams (id, org_id, name, display_name) \
+         SELECT $1, org_id, $2, $3 FROM users WHERE id = $4",
+    )
+    .bind(team_id)
+    .bind(format!("noop-team-{}", team_id.simple()))
+    .bind("Noop Team")
+    .bind(a_uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to create team");
+    sqlx::query("INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(team_id)
+        .bind(a_uuid)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to add team member");
+
+    // A belongs to the team; B does not.
+    assert_route_unsupported(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/system/notices/{team_id}"),
+        DETAIL_PRODUCT_NOTICES,
+    )
+    .await;
+    assert_route_forbidden(
+        &app,
+        &b_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/system/notices/{team_id}"),
+    )
+    .await;
+
+    let malformed = app
+        .api_client
+        .get(format!(
+            "{}/api/v4/system/notices/not-a-team-id",
+            app.address
+        ))
+        .header("Authorization", &a_auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        400,
+        malformed.status().as_u16(),
+        "a malformed team id is a client error"
+    );
 }
