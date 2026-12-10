@@ -45,22 +45,6 @@ pub async fn get_channel_timezones(
 ) -> ApiResult<axum::response::Response> {
     let channel_id =
         parse_mm_or_uuid(&channel_id).ok_or_else(|| crate::error::AppError::InvalidChannelId)?;
-    ensure_channel_member(&state, channel_id, auth.user_id).await?;
+    super::ensure_channel_member(&state, channel_id, auth.user_id).await?;
     Ok(crate::api::v4::stubs::unsupported("channel_timezones"))
-}
-
-/// Require the caller to belong to the channel before a compatibility stub
-/// returns its standard 501, mirroring the membership gate on real handlers.
-async fn ensure_channel_member(
-    state: &AppState,
-    channel_id: uuid::Uuid,
-    user_id: uuid::Uuid,
-) -> ApiResult<()> {
-    let repo = crate::repositories::ChannelRepository::new(&state.db);
-    if !repo.is_channel_member(channel_id, user_id).await? {
-        return Err(crate::error::AppError::Forbidden(
-            "Not a member of this channel".to_string(),
-        ));
-    }
-    Ok(())
 }

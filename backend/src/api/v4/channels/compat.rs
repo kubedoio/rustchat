@@ -310,8 +310,9 @@ fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
 }
 
 /// POST /api/v4/channels/group/search
-pub(super) async fn search_group_channels(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
-    ensure_system_manage(&auth)?;
+pub(super) async fn search_group_channels(
+    _auth: MmAuthUser,
+) -> ApiResult<axum::response::Response> {
     Ok(unsupported("channel_groups"))
 }
 
@@ -331,9 +332,12 @@ pub(super) async fn get_channel_members_minus_group_members(
 
 /// GET /api/v4/channels/{channel_id}/member_counts_by_group
 pub(super) async fn get_channel_member_counts_by_group(
+    State(state): State<AppState>,
     auth: MmAuthUser,
+    Path(channel_id): Path<String>,
 ) -> ApiResult<axum::response::Response> {
-    ensure_system_manage(&auth)?;
+    let channel_id = parse_mm_or_uuid(&channel_id).ok_or(AppError::InvalidChannelId)?;
+    super::ensure_channel_member(&state, channel_id, auth.user_id).await?;
     Ok(unsupported("channel_groups"))
 }
 
@@ -355,9 +359,17 @@ pub(super) async fn patch_channel_moderations(
 
 /// GET /api/v4/channels/{channel_id}/common_teams
 pub(super) async fn get_channel_common_teams(
+    State(state): State<AppState>,
     auth: MmAuthUser,
+    Path(channel_id): Path<String>,
 ) -> ApiResult<axum::response::Response> {
-    ensure_system_manage(&auth)?;
+    let channel_id = parse_mm_or_uuid(&channel_id).ok_or(AppError::InvalidChannelId)?;
+    super::ensure_channel_member(&state, channel_id, auth.user_id).await?;
+    if auth.has_role("guest") {
+        return Err(AppError::Forbidden(
+            "Guests cannot get common teams for a channel".to_string(),
+        ));
+    }
     Ok(unsupported("channel_groups"))
 }
 

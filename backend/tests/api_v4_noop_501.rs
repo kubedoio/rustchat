@@ -1034,11 +1034,6 @@ async fn system_manage_channel_stubs_forbid_members_and_return_501_for_system_ad
 
     let routes: &[(reqwest::Method, &str, &str)] = &[
         (
-            reqwest::Method::POST,
-            "/api/v4/channels/group/search",
-            DETAIL_CHANNEL_GROUPS,
-        ),
-        (
             reqwest::Method::PUT,
             "/api/v4/channels/placeholder-channel/scheme",
             DETAIL_CHANNEL_SCHEME,
@@ -1050,11 +1045,6 @@ async fn system_manage_channel_stubs_forbid_members_and_return_501_for_system_ad
         ),
         (
             reqwest::Method::GET,
-            "/api/v4/channels/placeholder-channel/member_counts_by_group",
-            DETAIL_CHANNEL_GROUPS,
-        ),
-        (
-            reqwest::Method::GET,
             "/api/v4/channels/placeholder-channel/moderations",
             DETAIL_CHANNEL_MODERATIONS,
         ),
@@ -1062,11 +1052,6 @@ async fn system_manage_channel_stubs_forbid_members_and_return_501_for_system_ad
             reqwest::Method::PUT,
             "/api/v4/channels/placeholder-channel/moderations/patch",
             DETAIL_CHANNEL_MODERATIONS,
-        ),
-        (
-            reqwest::Method::GET,
-            "/api/v4/channels/placeholder-channel/common_teams",
-            DETAIL_CHANNEL_GROUPS,
         ),
         (
             reqwest::Method::GET,
@@ -1099,9 +1084,11 @@ async fn channel_and_team_membership_stubs_return_501_for_members() {
     let app = spawn_app().await;
     let (a_token, a_user_id, _a_email, _a_password) = setup_user(&app).await;
     let (b_token, _b_user_id, _b_email, _b_password) = setup_user(&app).await;
+    let (_c_token, c_user_id, c_email, c_password) = setup_user(&app).await;
     let a_auth = format!("Bearer {a_token}");
     let b_auth = format!("Bearer {b_token}");
     let a_uuid = parse_mm_or_uuid(&a_user_id).expect("member id should decode");
+    let c_uuid = parse_mm_or_uuid(&c_user_id).expect("guest id should decode");
 
     let team_id = Uuid::new_v4();
     sqlx::query(
@@ -1157,6 +1144,22 @@ async fn channel_and_team_membership_stubs_return_501_for_members() {
         &app,
         &a_auth,
         reqwest::Method::GET,
+        &format!("/api/v4/channels/{channel_id}/member_counts_by_group"),
+        DETAIL_CHANNEL_GROUPS,
+    )
+    .await;
+    assert_route_unsupported(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/channels/{channel_id}/common_teams"),
+        DETAIL_CHANNEL_GROUPS,
+    )
+    .await;
+    assert_route_unsupported(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
         &format!("/api/v4/teams/{team_id}/commands/autocomplete"),
         DETAIL_TEAM_COMMANDS,
     )
@@ -1174,7 +1177,45 @@ async fn channel_and_team_membership_stubs_return_501_for_members() {
         &app,
         &b_auth,
         reqwest::Method::GET,
+        &format!("/api/v4/channels/{channel_id}/member_counts_by_group"),
+    )
+    .await;
+    assert_route_forbidden(
+        &app,
+        &b_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/channels/{channel_id}/common_teams"),
+    )
+    .await;
+    assert_route_forbidden(
+        &app,
+        &b_auth,
+        reqwest::Method::GET,
         &format!("/api/v4/teams/{team_id}/commands/autocomplete"),
+    )
+    .await;
+
+    // C is a channel member but a guest: common teams explicitly rejects guests.
+    sqlx::query("UPDATE users SET role = 'guest' WHERE id = $1")
+        .bind(c_uuid)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to guest");
+    sqlx::query(
+        "INSERT INTO channel_members (channel_id, user_id, role) VALUES ($1, $2, 'member')",
+    )
+    .bind(channel_id)
+    .bind(c_uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to add guest channel member");
+    let c_guest_token = login_token(&app, &c_email, &c_password).await;
+    let c_guest_auth = format!("Bearer {c_guest_token}");
+    assert_route_forbidden(
+        &app,
+        &c_guest_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/channels/{channel_id}/common_teams"),
     )
     .await;
 
@@ -1187,4 +1228,93 @@ async fn channel_and_team_membership_stubs_return_501_for_members() {
         &format!("/api/v4/channels/{unknown_channel}/timezones"),
     )
     .await;
+}
+
+/// Channel stubs require authentication, `group/search` is available to any
+/// authenticated member, and a malformed channel id is a client error rather
+/// than a server error.
+#[tokio::test]
+async fn channel_stub_routes_require_auth_and_reject_malformed_ids() {
+    let app = spawn_app().await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
+    let auth = format!("Bearer {token}");
+    let anonymous = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    assert_route_unsupported(
+        &app,
+        &auth,
+        reqwest::Method::POST,
+        "/api/v4/channels/group/search",
+        DETAIL_CHANNEL_GROUPS,
+    )
+    .await;
+
+    let anonymous_routes: &[(reqwest::Method, &str)] = &[
+        (reqwest::Method::POST, "/api/v4/channels/group/search"),
+        (
+            reqwest::Method::PUT,
+            "/api/v4/channels/placeholder-channel/scheme",
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/members_minus_group_members",
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/member_counts_by_group",
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/moderations",
+        ),
+        (
+            reqwest::Method::PUT,
+            "/api/v4/channels/placeholder-channel/moderations/patch",
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/common_teams",
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/access_control/attributes",
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/timezones",
+        ),
+    ];
+
+    for (method, path) in anonymous_routes {
+        let request = anonymous.request(method.clone(), format!("{}{path}", app.address));
+        let request = if *method == reqwest::Method::POST || *method == reqwest::Method::PUT {
+            request.json(&json!({}))
+        } else {
+            request
+        };
+        let response = request.send().await.unwrap();
+        assert_eq!(
+            401,
+            response.status().as_u16(),
+            "anonymous caller must be unauthenticated on {path}"
+        );
+    }
+
+    let malformed = send_route_request(
+        &app,
+        &auth,
+        reqwest::Method::GET,
+        "/api/v4/channels/not-a-uuid/member_counts_by_group",
+    )
+    .await;
+    assert_eq!(
+        400,
+        malformed.status().as_u16(),
+        "a malformed channel id must be a client error"
+    );
+    let body: Value = malformed.json().await.expect("400 response should be JSON");
+    assert_eq!(body["error"]["code"], json!("BAD_REQUEST"));
 }

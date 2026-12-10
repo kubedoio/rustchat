@@ -12,6 +12,7 @@ use crate::mattermost_compat::{
     models as mm,
 };
 use crate::models::Channel;
+use uuid::Uuid;
 
 mod compat;
 mod crud;
@@ -35,6 +36,25 @@ use view::{view_channel, view_channel_for_user};
 
 pub use direct::{create_direct_channel_internal, create_group_channel_internal};
 pub use utils::ensure_channel_admin_or_system_manage;
+
+/// Require the caller to belong to the channel before continuing.
+///
+/// Mirrors `teams::ensure_team_member`. Keeping the membership query in this
+/// helper also leaves a 501 stub handler free of direct DB work, so the
+/// capability scanner does not suppress its `unsupported` marker.
+pub(crate) async fn ensure_channel_member(
+    state: &AppState,
+    channel_id: Uuid,
+    user_id: Uuid,
+) -> ApiResult<()> {
+    let repo = crate::repositories::ChannelRepository::new(&state.db);
+    if !repo.is_channel_member(channel_id, user_id).await? {
+        return Err(AppError::Forbidden(
+            "Not a member of this channel".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 pub fn router(state: AppState) -> Router<AppState> {
     let search_routes = Router::new()
