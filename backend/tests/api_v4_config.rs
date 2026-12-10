@@ -46,7 +46,7 @@ async fn license_client_reports_unlicensed_free_build() {
     let response = app
         .oneshot(
             Request::builder()
-                .uri("/api/v4/license/client")
+                .uri("/api/v4/license/client?format=old")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -60,12 +60,8 @@ async fn license_client_reports_unlicensed_free_build() {
         .unwrap();
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
 
-    // Check for IsLicensed: an unlicensed free build reports the boolean false.
-    let is_licensed = body.get("IsLicensed");
-    assert!(is_licensed.is_some(), "IsLicensed field is missing");
-    assert_eq!(
-        is_licensed.unwrap(),
-        &serde_json::Value::Bool(false),
-        "IsLicensed should be the boolean false"
-    );
+    // Mattermost's unlicensed payload guarantees `IsLicensed: "false"`.
+    // RustChat also returns free-build extension keys, but the MM contract
+    // only requires this field.
+    assert_eq!(body["IsLicensed"], "false");
 }

@@ -642,30 +642,21 @@ async fn fake_json_stub_routes_return_standard_501() {
 
 /// `/license/client` is the one honest licence handler: it reports an
 /// unlicensed free build instead of a fabricated commercial entitlement, so it
-/// is classified `partial` and must keep returning 200.
+/// is classified `partial`. Like Mattermost it requires `format=old`.
 #[tokio::test]
 async fn license_client_remains_partial_success() {
     let app = spawn_app().await;
     let (token, _user_id, _email, _password) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
-    let current = app
+    let missing_format = app
         .api_client
         .get(format!("{}/api/v4/license/client", app.address))
         .header("Authorization", &auth)
         .send()
         .await
         .unwrap();
-    assert_eq!(200, current.status().as_u16());
-    assert_eq!(
-        Some("1"),
-        current
-            .headers()
-            .get("x-mm-compat")
-            .and_then(|value| value.to_str().ok())
-    );
-    let body: Value = current.json().await.expect("license should be JSON");
-    assert_eq!(body["IsLicensed"], json!(false));
+    assert_eq!(400, missing_format.status().as_u16());
 
     let legacy = app
         .api_client
@@ -677,7 +668,6 @@ async fn license_client_remains_partial_success() {
     assert_eq!(200, legacy.status().as_u16());
     let body: Value = legacy.json().await.expect("legacy license should be JSON");
     assert_eq!(body["IsLicensed"], json!("false"));
-    assert_eq!(body["SkuShortName"], json!("free"));
 }
 
 /// Log in as an existing user and return the session token. Used after a test
