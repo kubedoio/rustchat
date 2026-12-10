@@ -178,11 +178,19 @@ All failures use the Mattermost-shaped error:
 
 ## 8. Rollout
 
-`AUTH_SESSION_ENFORCEMENT`:
+`AUTH_SESSION_ENFORCEMENT` controls whether tokens without a `sid` — issued
+before the session model — are still accepted:
 
-- `off` — issue new-format tokens, validate signature only, log what would be
-  rejected.
-- `on` — full §2 validation.
+- `off` (default, migration window) — new-format tokens are always validated by
+  §2; legacy tokens without `sid` are accepted and each acceptance is logged.
+  The window is bounded by the maximum token lifetime (24 h) and exists only so
+  rollout does not log out every existing client at once.
+- `on` — §2 applies to every token; legacy tokens are rejected with `401`.
+
+New-format tokens are never accepted on signature alone, even when the flag is
+off. Issuance and enforcement ship together, so revocation must take effect as
+soon as a token exists; the flag therefore does not weaken revocation for any
+token the server issues.
 
 Remove the legacy escape hatch before GA. The flag must not be exposed in the
 client configuration.

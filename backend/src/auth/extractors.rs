@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::api_key::{extract_prefix, validate_api_key};
 use super::jwt::validate_token_with_policy;
 use crate::api::AppState;
-use crate::auth::middleware::{ensure_user_access_active, FromRef};
+use crate::auth::middleware::{authenticate_claims, FromRef};
 use crate::error::AppError;
 use crate::models::entity::EntityType;
 use crate::services::rate_limit::RateLimitService;
@@ -237,18 +237,18 @@ where
             app_state.jwt_issuer.as_deref(),
             app_state.jwt_audience.as_deref(),
         ) {
-            if ensure_user_access_active(&app_state, token_data.claims.sub)
-                .await
-                .is_ok()
-            {
-                return Ok(PolymorphicAuth {
-                    user_id: token_data.claims.sub,
-                    email: token_data.claims.email,
-                    role: token_data.claims.role,
-                    org_id: token_data.claims.org_id,
-                    is_api_key: false,
-                });
-            }
+            // A valid JWT must resolve through session validation. Only a
+            // JWT decoding failure may fall through to API-key validation;
+            // 401/503 from session validation are authoritative.
+            authenticate_claims(&app_state, &token_data.claims).await?;
+
+            return Ok(PolymorphicAuth {
+                user_id: token_data.claims.sub,
+                email: token_data.claims.email,
+                role: token_data.claims.role,
+                org_id: token_data.claims.org_id,
+                is_api_key: false,
+            });
         }
 
         // API keys are only sent as Bearer tokens

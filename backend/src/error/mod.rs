@@ -43,6 +43,9 @@ pub enum AppError {
     #[error("Configuration error: {0}")]
     Config(String),
 
+    #[error("Service unavailable: {0}")]
+    ServiceUnavailable(String),
+
     #[error("External service error: {0}")]
     ExternalService(String),
 
@@ -328,6 +331,7 @@ impl AppError {
             AppError::Redis(_) => "REDIS_ERROR",
             AppError::Validation(_) => "VALIDATION_ERROR",
             AppError::Config(_) => "CONFIG_ERROR",
+            AppError::ServiceUnavailable(_) => "SERVICE_UNAVAILABLE",
             AppError::ExternalService(_) => "EXTERNAL_SERVICE_ERROR",
             AppError::TooManyRequests(_, _) => "TOO_MANY_REQUESTS",
             AppError::RateLimitExceeded(_) => "RATE_LIMIT_EXCEEDED",
@@ -432,6 +436,7 @@ impl AppError {
             AppError::Redis(_) => StatusCode::INTERNAL_SERVER_ERROR,
             AppError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::Config(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            AppError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::ExternalService(_) => StatusCode::BAD_GATEWAY,
             AppError::TooManyRequests(_, _) => StatusCode::TOO_MANY_REQUESTS,
             AppError::RateLimitExceeded(_) => StatusCode::TOO_MANY_REQUESTS,

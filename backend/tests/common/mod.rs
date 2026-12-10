@@ -36,6 +36,7 @@ pub struct TestApp {
     pub address: String,
     pub db_pool: PgPool,
     pub redis_pool: deadpool_redis::Pool,
+    pub state: Arc<rustchat::api::AppState>,
     pub api_client: reqwest::Client,
 }
 
@@ -107,7 +108,7 @@ pub async fn spawn_app() -> TestApp {
     spawn_app_with_config(test_config()).await
 }
 
-pub async fn spawn_app_with_config(config: Config) -> TestApp {
+pub async fn spawn_app_with_config(mut config: Config) -> TestApp {
     dotenvy::dotenv().ok();
     std::sync::LazyLock::force(&TRACING);
 
@@ -154,7 +155,10 @@ pub async fn spawn_app_with_config(config: Config) -> TestApp {
     }
 
     // Initialize Redis using explicit test URL first, then known local fallbacks.
-    let redis_pool = configure_redis_with_fallback(&collect_test_redis_urls()).await;
+    // The background workers read `config.redis_url`, so point it at whichever
+    // candidate actually answered PING instead of the `test_config()` default.
+    let (redis_pool, redis_url) = configure_redis_with_fallback(&collect_test_redis_urls()).await;
+    config.redis_url = redis_url;
 
     // Assemble the application through the production bootstrap path so the
     // test server exercises the same composition as `main`.
@@ -167,6 +171,7 @@ pub async fn spawn_app_with_config(config: Config) -> TestApp {
             config,
             shutdown: tokio_util::sync::CancellationToken::new(),
         });
+    let state = application.state.clone();
     let app = application.router;
 
     let server = axum::serve(
@@ -181,6 +186,7 @@ pub async fn spawn_app_with_config(config: Config) -> TestApp {
         address,
         db_pool,
         redis_pool,
+        state,
         api_client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .cookie_store(true)
@@ -203,6 +209,7 @@ pub fn test_config() -> Config {
         jwt_audience: None,
         encryption_key: "test-encryption-key".to_string(),
         jwt_expiry_hours: 1,
+        auth_session_enforcement: false,
         log_level: "info".to_string(),
         s3_endpoint: Some("http://localhost:9000".to_string()),
         s3_public_endpoint: None,
@@ -309,7 +316,7 @@ fn collect_test_redis_urls() -> Vec<String> {
     urls
 }
 
-async fn configure_redis_with_fallback(candidates: &[String]) -> deadpool_redis::Pool {
+async fn configure_redis_with_fallback(candidates: &[String]) -> (deadpool_redis::Pool, String) {
     let mut failures = Vec::new();
 
     for candidate in candidates {
@@ -336,7 +343,7 @@ async fn configure_redis_with_fallback(candidates: &[String]) -> deadpool_redis:
         {
             Ok(reply) if reply.eq_ignore_ascii_case("PONG") => {
                 tracing::info!(redis_url = %redact_url(candidate), "Using Redis test URL");
-                return pool;
+                return (pool, candidate.clone());
             }
             Ok(reply) => {
                 failures.push(format!(
@@ -422,8 +429,9 @@ async fn configure_database(database_url: &str) -> Result<PgPool, String> {
 #[allow(dead_code)]
 pub async fn create_test_state(pool: PgPool) -> anyhow::Result<rustchat::api::AppState> {
     dotenvy::dotenv().ok();
-    let redis_pool = configure_redis_with_fallback(&collect_test_redis_urls()).await;
-    let config = test_config();
+    let (redis_pool, redis_url) = configure_redis_with_fallback(&collect_test_redis_urls()).await;
+    let mut config = test_config();
+    config.redis_url = redis_url;
     let ws_hub = WsHub::new();
     let s3_client = S3Client::new(
         Some("http://localhost:9000".to_string()),

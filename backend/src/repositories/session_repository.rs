@@ -1,0 +1,145 @@
+//! Session lookup and revocation queries.
+//!
+//! Backs the `sid`/`ver` claims validated on every authenticated request.
+//! Authoritative validity is decided by [`SessionRepository::get_active_session`],
+//! which combines the session row with the user row in a single query.
+
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::models::session::{NewUserSession, UserSession};
+
+/// Minimal projection returned by active-session validation.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SessionWithUser {
+    pub user_id: Uuid,
+    pub token_version: i64,
+    /// Whole seconds left before `expires_at`, computed by PostgreSQL so the
+    /// cache TTL never outlives the session.
+    pub remaining_ttl_secs: i64,
+}
+
+pub struct SessionRepository<'a> {
+    pool: &'a PgPool,
+}
+
+impl<'a> SessionRepository<'a> {
+    pub fn new(pool: &'a PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Insert a session row. The caller supplies `id` separately as `sid` for
+    /// the JWT, so this method only takes the insert DTO.
+    pub async fn create_session(
+        &self,
+        session: &NewUserSession,
+    ) -> Result<UserSession, sqlx::Error> {
+        sqlx::query_as::<_, UserSession>(
+            r#"
+            INSERT INTO user_sessions
+                (id, user_id, token_version, expires_at, user_agent, ip_address, props)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING *
+            "#,
+        )
+        .bind(session.id)
+        .bind(session.user_id)
+        .bind(session.token_version)
+        .bind(session.expires_at)
+        .bind(session.user_agent.as_deref())
+        .bind(session.ip_address.as_deref())
+        .bind(&session.props)
+        .fetch_one(self.pool)
+        .await
+    }
+
+    /// Return the session only when it is usable right now.
+    ///
+    /// Any mismatch — missing/revoked/expired session, stale token version,
+    /// inactive or deleted user — returns `None` so callers cannot distinguish
+    /// the failure reason.
+    pub async fn get_active_session(
+        &self,
+        sid: Uuid,
+        ver: i64,
+    ) -> Result<Option<SessionWithUser>, sqlx::Error> {
+        sqlx::query_as::<_, SessionWithUser>(
+            r#"
+            SELECT s.user_id,
+                   s.token_version,
+                   FLOOR(EXTRACT(EPOCH FROM (s.expires_at - NOW())))::BIGINT
+                       AS remaining_ttl_secs
+            FROM user_sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.id = $1
+              AND s.revoked_at IS NULL
+              AND s.expires_at > NOW()
+              AND s.token_version = u.token_version
+              AND u.is_active
+              AND u.deleted_at IS NULL
+              AND u.token_version = $2
+            "#,
+        )
+        .bind(sid)
+        .bind(ver)
+        .fetch_optional(self.pool)
+        .await
+    }
+
+    /// Revoke one session owned by `user_id`. Returns rows affected.
+    pub async fn revoke_session(
+        &self,
+        sid: Uuid,
+        user_id: Uuid,
+        reason: &str,
+    ) -> Result<u64, sqlx::Error> {
+        sqlx::query(
+            r#"
+            UPDATE user_sessions
+            SET revoked_at = NOW(), revoked_reason = $3
+            WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(sid)
+        .bind(user_id)
+        .bind(reason)
+        .execute(self.pool)
+        .await
+        .map(|result| result.rows_affected())
+    }
+
+    /// Revoke every active session for a user. Returns rows affected.
+    pub async fn revoke_all_for_user(
+        &self,
+        user_id: Uuid,
+        reason: &str,
+    ) -> Result<u64, sqlx::Error> {
+        sqlx::query(
+            r#"
+            UPDATE user_sessions
+            SET revoked_at = NOW(), revoked_reason = $2
+            WHERE user_id = $1 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(user_id)
+        .bind(reason)
+        .execute(self.pool)
+        .await
+        .map(|result| result.rows_affected())
+    }
+
+    /// Increment `users.token_version`, invalidating every issued token.
+    pub async fn bump_token_version(&self, user_id: Uuid) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"
+            UPDATE users
+            SET token_version = token_version + 1
+            WHERE id = $1
+            RETURNING token_version
+            "#,
+        )
+        .bind(user_id)
+        .fetch_one(self.pool)
+        .await
+    }
+}

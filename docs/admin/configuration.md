@@ -15,6 +15,7 @@ All configuration is done via environment variables with the `RUSTCHAT_` prefix.
 | `RUSTCHAT_JWT_SECRET` | Yes | - | Secret key for JWT signing (min 32 chars) |
 | `RUSTCHAT_JWT_ISSUER` | Yes | - | JWT issuer claim |
 | `RUSTCHAT_JWT_AUDIENCE` | Yes | - | JWT audience claim |
+| `AUTH_SESSION_ENFORCEMENT` | No | `false` | Reject legacy JWTs without `sid`/`jti`/`ver`. Temporary migration window; remove before GA |
 | `RUSTCHAT_ENCRYPTION_KEY` | Yes | - | 32-byte key for sensitive data encryption |
 
 ### Database

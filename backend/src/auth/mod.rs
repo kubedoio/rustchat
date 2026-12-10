@@ -9,6 +9,7 @@ pub mod jwt;
 pub mod middleware;
 pub mod password;
 pub mod policy;
+pub mod revocation;
 
 pub use api_key::*;
 pub use cookies::*;

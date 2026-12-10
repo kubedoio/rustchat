@@ -14,6 +14,43 @@ fn test_default_values() {
 }
 
 #[test]
+fn test_auth_session_enforcement_defaults_off() {
+    let config: Config = serde_json::from_str(
+        r#"{"database_url":"postgres://x:x@localhost/x","jwt_secret":"s","encryption_key":"k"}"#,
+    )
+    .expect("minimal config");
+    assert!(!config.auth_session_enforcement);
+}
+
+#[test]
+fn test_auth_session_enforcement_parses_env() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let minimal = || -> Config {
+        serde_json::from_str(
+            r#"{"database_url":"postgres://x:x@localhost/x","jwt_secret":"s","encryption_key":"k"}"#,
+        )
+        .expect("minimal config")
+    };
+
+    for raw in ["true", "TRUE", "1", "false", "0"] {
+        std::env::set_var("AUTH_SESSION_ENFORCEMENT", raw);
+        let mut config = minimal();
+        config.apply_auth_env_overrides().unwrap();
+        assert_eq!(
+            config.auth_session_enforcement,
+            matches!(raw.to_ascii_lowercase().as_str(), "true" | "1"),
+            "raw value {raw}"
+        );
+    }
+
+    std::env::set_var("AUTH_SESSION_ENFORCEMENT", "definitely");
+    let mut config = minimal();
+    assert!(config.apply_auth_env_overrides().is_err());
+
+    std::env::remove_var("AUTH_SESSION_ENFORCEMENT");
+}
+
+#[test]
 fn test_retention_job_defaults() {
     let config = RetentionJobConfig::default();
     assert!(!config.orphan_scan_enabled);

@@ -8,7 +8,7 @@ use axum::{
 use uuid::Uuid;
 
 use crate::api::AppState;
-use crate::auth::middleware::{ensure_user_access_active, FromRef};
+use crate::auth::middleware::{authenticate_claims, FromRef};
 use crate::auth::policy::{AuthzResult, Permission, PolicyEngine};
 use crate::auth::{validate_token_with_policy, Claims};
 use crate::error::AppError;
@@ -101,7 +101,7 @@ where
             app_state.jwt_issuer.as_deref(),
             app_state.jwt_audience.as_deref(),
         )?;
-        ensure_user_access_active(&app_state, token_data.claims.sub).await?;
+        authenticate_claims(&app_state, &token_data.claims).await?;
 
         Ok(MmAuthUser::from(token_data.claims))
     }
