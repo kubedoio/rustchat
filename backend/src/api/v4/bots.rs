@@ -21,12 +21,12 @@ pub fn router() -> Router<AppState> {
         )
 }
 use crate::api::v4::extractors::MmAuthUser;
+use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
 use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::{id::encode_mm_id, models as mm};
 use crate::models::{validate_username_token, Bot};
-use axum::extract::Path;
 use uuid::Uuid;
 
 #[derive(serde::Deserialize)]
@@ -149,74 +149,61 @@ fn map_bot(bot: Bot, username: String) -> mm::Bot {
     }
 }
 
-async fn get_bot(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_bot_user_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+// Mattermost scopes bot management to bot ownership (`ReadBots`/`ReadOthersBots`
+// plus `SessionHasPermissionToManageBot`), `PermissionAssignBot`, and
+// `PermissionManageSystem` for convert_to_user. RustChat has no bot-ownership
+// store to evaluate that ownership, and under-granting is forbidden, so every
+// bot route is tightened to `SYSTEM_MANAGE`.
+fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Insufficient permissions to manage system bots".to_string(),
+        ));
+    }
+    Ok(())
 }
 
-async fn update_bot(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_bot_user_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+async fn get_bot(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
 }
 
-async fn disable_bot(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_bot_user_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+async fn update_bot(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
 }
 
-async fn enable_bot(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_bot_user_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+async fn disable_bot(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
 }
 
-async fn assign_bot(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path((_bot_user_id, _user_id)): Path<(String, String)>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+async fn enable_bot(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
 }
 
-async fn get_bot_icon(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_bot_user_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+async fn assign_bot(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
 }
 
-async fn set_bot_icon(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_bot_user_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+async fn get_bot_icon(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
 }
 
-async fn delete_bot_icon(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_bot_user_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+async fn set_bot_icon(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
 }
 
-async fn convert_bot_to_user(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_bot_user_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+async fn delete_bot_icon(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
+}
+
+async fn convert_bot_to_user(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("bots"))
 }

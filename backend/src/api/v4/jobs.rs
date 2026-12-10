@@ -1,7 +1,10 @@
+use crate::api::v4::extractors::MmAuthUser;
+use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
-use crate::error::ApiResult;
+use crate::auth::policy::permissions;
+use crate::error::{ApiResult, AppError};
 use axum::{
-    extract::{Path, State},
+    extract::State,
     routing::{get, post},
     Json, Router,
 };
@@ -51,47 +54,45 @@ async fn get_jobs(
     Ok(Json(jobs_json))
 }
 
+// Mattermost gates job routes on per-job-type permissions. RustChat has no job
+// store to resolve a job's type before authorization, and under-granting is
+// forbidden, so every job-inspection route is tightened to `SYSTEM_MANAGE`.
+// The implemented `GET /jobs` list route is intentionally left unchanged.
+fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Insufficient permissions to inspect system jobs".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// GET /api/v4/jobs/{job_id}
-async fn get_job(
-    State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_job_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+async fn get_job(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("jobs"))
 }
 
 /// GET /api/v4/jobs/{job_id}/download
-async fn download_job_data(
-    State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_job_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+async fn download_job_data(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("jobs"))
 }
 
 /// POST /api/v4/jobs/{job_id}/cancel
-async fn cancel_job(
-    State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_job_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({"status": "OK"})))
+async fn cancel_job(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("jobs"))
 }
 
 /// GET /api/v4/jobs/type/{type}
-async fn get_jobs_by_type(
-    State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_type): Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+async fn get_jobs_by_type(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("jobs"))
 }
 
 /// GET /api/v4/jobs/{job_id}/status
-async fn get_job_status(
-    State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_job_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(json!({})))
+async fn get_job_status(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("jobs"))
 }
