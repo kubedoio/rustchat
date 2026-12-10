@@ -352,6 +352,10 @@ const DETAIL_CHANNEL_MODERATIONS: &str = "channel_moderations";
 const DETAIL_ACCESS_CONTROL: &str = "access_control";
 const DETAIL_CHANNEL_TIMEZONES: &str = "channel_timezones";
 const DETAIL_TEAM_COMMANDS: &str = "team_commands";
+const DETAIL_AGENTS: &str = "agents";
+const DETAIL_RECAPS: &str = "recaps";
+const DETAIL_SHARED_CHANNELS: &str = "shared_channels";
+const DETAIL_NPS: &str = "nps";
 
 /// Fire a request for a stubbed route. Mutation routes send an empty JSON body
 /// so handlers that still extract one keep their signature. Path ids are fixed
@@ -1696,4 +1700,156 @@ async fn session_only_cloud_stubs_return_501() {
             "anonymous caller must be unauthenticated on {path}"
         );
     }
+}
+
+/// Authenticated-only AI, recap, shared-channel, and NPS stubs return the
+/// standard 501 to a member and 401 without a session. Paths use fixed
+/// placeholder ids so no response-derived id flows into a request URL.
+#[tokio::test]
+async fn authenticated_stub_group_returns_501() {
+    let app = spawn_app().await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
+    let auth = format!("Bearer {token}");
+    let anonymous = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (GET, "/api/v4/agents", DETAIL_AGENTS),
+        (GET, "/api/v4/agents/status", DETAIL_AGENTS),
+        (GET, "/api/v4/ai/agents", DETAIL_AGENTS),
+        (GET, "/api/v4/ai/services", DETAIL_AGENTS),
+        (GET, "/api/v4/llmservices", DETAIL_AGENTS),
+        (GET, "/api/v4/recaps", DETAIL_RECAPS),
+        (GET, "/api/v4/recaps/placeholder-recap", DETAIL_RECAPS),
+        (POST, "/api/v4/recaps/placeholder-recap/read", DETAIL_RECAPS),
+        (
+            POST,
+            "/api/v4/recaps/placeholder-recap/regenerate",
+            DETAIL_RECAPS,
+        ),
+        (
+            GET,
+            "/api/v4/sharedchannels/remote_info/placeholder-remote",
+            DETAIL_SHARED_CHANNELS,
+        ),
+        (
+            GET,
+            "/api/v4/sharedchannels/placeholder-channel/remotes",
+            DETAIL_SHARED_CHANNELS,
+        ),
+        (POST, "/api/v4/nps", DETAIL_NPS),
+    ];
+
+    for (method, path, detailed_error) in routes {
+        let response = send_json_request(
+            &app.api_client,
+            &app.address,
+            Some(&auth),
+            method.clone(),
+            path,
+            &json!({}),
+        )
+        .await;
+        assert_unsupported(response, detailed_error).await;
+
+        let response = send_json_request(
+            &anonymous,
+            &app.address,
+            None,
+            method.clone(),
+            path,
+            &json!({}),
+        )
+        .await;
+        assert_eq!(
+            401,
+            response.status().as_u16(),
+            "{path} requires authentication"
+        );
+    }
+}
+
+/// `GET /sharedchannels/{team_id}` mirrors Mattermost 9.5's
+/// `PermissionViewTeam` gate: a team member reaches the standard 501, a
+/// non-member gets a real 403 without the unsupported marker, and a malformed
+/// team id is a client error.
+#[tokio::test]
+async fn shared_channels_team_route_requires_team_membership() {
+    let app = spawn_app().await;
+    let (a_token, a_user_id, _a_email, _a_password) = setup_user(&app).await;
+    let (b_token, _b_user_id, _b_email, _b_password) = setup_user(&app).await;
+    let a_auth = format!("Bearer {a_token}");
+    let b_auth = format!("Bearer {b_token}");
+    let a_uuid = parse_mm_or_uuid(&a_user_id).expect("member id should decode");
+    let anonymous = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO teams (id, org_id, name, display_name) \
+         SELECT $1, org_id, $2, $3 FROM users WHERE id = $4",
+    )
+    .bind(team_id)
+    .bind(format!("noop-shared-{}", team_id.simple()))
+    .bind("Noop Shared Team")
+    .bind(a_uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to create team");
+    sqlx::query("INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(team_id)
+        .bind(a_uuid)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to add team member");
+
+    assert_route_unsupported(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/sharedchannels/{team_id}"),
+        DETAIL_SHARED_CHANNELS,
+    )
+    .await;
+
+    assert_route_forbidden(
+        &app,
+        &b_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/sharedchannels/{team_id}"),
+    )
+    .await;
+
+    let anonymous_response = anonymous
+        .get(format!("{}/api/v4/sharedchannels/{team_id}", app.address))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        401,
+        anonymous_response.status().as_u16(),
+        "anonymous caller must be unauthenticated on the shared channel team route"
+    );
+
+    let malformed = send_route_request(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        "/api/v4/sharedchannels/not-a-team-id",
+    )
+    .await;
+    assert_eq!(
+        400,
+        malformed.status().as_u16(),
+        "a malformed team id must be a client error"
+    );
+    let body: Value = malformed.json().await.expect("400 response should be JSON");
+    assert_eq!(body["error"]["code"], json!("BAD_REQUEST"));
 }
