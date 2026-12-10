@@ -160,17 +160,17 @@ pub async fn get_profiles_in_group_channels(
 pub async fn set_user_typing(
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    Ok(Json(serde_json::json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    super::ensure_self_or_system_manage(&user_id, &auth)?;
+    Ok(crate::api::v4::stubs::unsupported("typing"))
 }
 
 pub async fn get_user_uploads(
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    Ok(Json(vec![]))
+) -> ApiResult<axum::response::Response> {
+    super::ensure_self(&user_id, &auth)?;
+    Ok(crate::api::v4::stubs::unsupported("uploads"))
 }
 
 pub async fn get_user_channel_members(

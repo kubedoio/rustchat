@@ -1,65 +1,52 @@
-use axum::{body::Bytes, extract::State, http::HeaderMap, Json};
+use axum::{
+    extract::{Path, State},
+    response::Response,
+    Json,
+};
 use serde::Deserialize;
 
 use super::MmAuthUser;
+use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
 use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 
-pub async fn update_user_auth(
-    auth: MmAuthUser,
-    axum::extract::Path(user_id): axum::extract::Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid auth body")?;
-    Ok(super::status_ok())
+pub async fn update_user_auth(auth: MmAuthUser) -> ApiResult<Response> {
+    super::ensure_system_manage(&auth)?;
+    Ok(unsupported("user_auth"))
 }
 
-pub async fn accept_terms_of_service(
-    auth: MmAuthUser,
-    axum::extract::Path(user_id): axum::extract::Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid terms body")?;
-    Ok(super::status_ok())
+pub async fn accept_terms_of_service(_auth: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("terms_of_service"))
 }
 
-pub async fn migrate_auth_ldap(
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid migrate body")?;
-    Ok(super::status_ok())
+pub async fn migrate_auth_ldap(auth: MmAuthUser) -> ApiResult<Response> {
+    super::ensure_system_manage(&auth)?;
+    Ok(unsupported("migrate_auth"))
 }
 
-pub async fn migrate_auth_saml(
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid migrate body")?;
-    Ok(super::status_ok())
+pub async fn migrate_auth_saml(auth: MmAuthUser) -> ApiResult<Response> {
+    super::ensure_system_manage(&auth)?;
+    Ok(unsupported("migrate_auth"))
 }
 
 pub async fn reset_failed_attempts(
     auth: MmAuthUser,
-    axum::extract::Path(user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    Ok(super::status_ok())
+    Path(_user_id): Path<String>,
+) -> ApiResult<Response> {
+    super::ensure_system_manage(&auth)?;
+    Ok(unsupported("reset_failed_attempts"))
 }
 
 /// GET /api/v4/users/{user_id}/oauth/apps/authorized
 pub async fn get_authorized_oauth_apps(
     State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    axum::extract::Path(_user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+    auth: MmAuthUser,
+    Path(user_id): Path<String>,
+) -> ApiResult<Response> {
+    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    Ok(unsupported("oauth_apps"))
 }
 
 #[derive(Debug, Deserialize, Default)]

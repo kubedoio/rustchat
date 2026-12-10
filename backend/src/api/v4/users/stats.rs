@@ -22,6 +22,7 @@ pub async fn get_user_stats_filtered(
     get_user_stats(State(state), auth).await
 }
 
-pub async fn get_invalid_emails() -> ApiResult<Json<Vec<String>>> {
-    Ok(Json(vec![]))
+pub async fn get_invalid_emails(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    super::ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("invalid_emails"))
 }

@@ -8,6 +8,7 @@ use axum::{
 use serde::de::DeserializeOwned;
 
 use crate::api::AppState;
+use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
 use crate::middleware::rate_limit;
 
@@ -117,8 +118,8 @@ pub use management::{
     check_user_mfa, convert_user_to_bot, demote_user, generate_mfa_secret, get_user_audits,
     promote_user, reset_password, send_email_verification, send_password_reset, update_user_active,
     update_user_mfa, update_user_password, update_user_roles, verify_email, verify_member_email,
-    CheckMfaRequest, SendVerificationRequest, UpdateMfaRequest, UpdatePasswordRequest,
-    UserActiveRequest, UserRolesRequest, VerifyEmailRequest,
+    CheckMfaRequest, SendVerificationRequest, UpdatePasswordRequest, UserActiveRequest,
+    UserRolesRequest, VerifyEmailRequest,
 };
 
 // Re-exports from tokens module
@@ -379,6 +380,54 @@ pub fn parse_body<T: DeserializeOwned>(
 /// Helper for returning OK status
 pub fn status_ok() -> Json<serde_json::Value> {
     Json(serde_json::json!({"status": "OK"}))
+}
+
+/// Reject callers without `system:manage` before a stub returns its standard
+/// 501. Unsupported system-admin routes must still forbid plain members rather
+/// than advertise the endpoint as merely unimplemented.
+pub(crate) fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Insufficient permissions to manage system settings".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve a path user id and require it to address the caller.
+///
+/// Used for endpoints that are strictly self-only. `USER_MANAGE` must not
+/// widen access here, unlike `resolve_user_id`.
+pub(crate) fn ensure_self(user_id: &str, auth: &MmAuthUser) -> ApiResult<()> {
+    let target = if user_id == "me" {
+        auth.user_id
+    } else {
+        crate::mattermost_compat::id::parse_mm_or_uuid(user_id)
+            .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?
+    };
+    if target != auth.user_id {
+        return Err(AppError::Forbidden(
+            "Cannot access another user's uploads".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve a path user id and require it to be the caller or a caller with
+/// `system:manage`. `USER_MANAGE` alone is intentionally insufficient.
+pub(crate) fn ensure_self_or_system_manage(user_id: &str, auth: &MmAuthUser) -> ApiResult<()> {
+    let target = if user_id == "me" {
+        auth.user_id
+    } else {
+        crate::mattermost_compat::id::parse_mm_or_uuid(user_id)
+            .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?
+    };
+    if target != auth.user_id && !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Cannot publish typing for another user".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 // Import MmAuthUser from parent module
