@@ -11,6 +11,7 @@ use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
 use crate::auth::clear_auth_cookie;
 use crate::error::{ApiResult, AppError};
+use crate::services::session_revocation::{record_logout_audit, revoke_current_session};
 
 #[derive(Deserialize)]
 pub struct AttachDeviceRequest {
@@ -176,7 +177,27 @@ pub async fn get_sessions() -> ApiResult<Response> {
     Ok(unsupported("user_sessions"))
 }
 
-pub async fn logout(State(state): State<AppState>) -> ApiResult<impl IntoResponse> {
+pub async fn logout(
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+) -> ApiResult<impl IntoResponse> {
+    match auth.sid {
+        Some(sid) => {
+            revoke_current_session(&state, sid, auth.user_id).await?;
+            record_logout_audit(&state, auth.user_id, Some(sid), false).await;
+        }
+        None => {
+            // Legacy token (minted before session claims existed) has no sid,
+            // so only the cookie can be cleared. Enforcement-off mode keeps
+            // accepting that token until it expires.
+            tracing::warn!(
+                user_id = %auth.user_id,
+                "legacy token without sid cannot be revoked on logout; clearing cookie only"
+            );
+            record_logout_audit(&state, auth.user_id, None, true).await;
+        }
+    }
+
     let mut headers = HeaderMap::new();
     let cookie_header =
         axum::http::HeaderValue::from_str(&clear_auth_cookie(state.config.is_production()))

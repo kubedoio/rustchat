@@ -477,7 +477,40 @@ async fn login_inner(
     ))
 }
 
-async fn logout(State(state): State<AppState>) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
+async fn logout(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
+    match auth.sid {
+        Some(sid) => {
+            crate::services::session_revocation::revoke_current_session(&state, sid, auth.user_id)
+                .await?;
+            crate::services::session_revocation::record_logout_audit(
+                &state,
+                auth.user_id,
+                Some(sid),
+                false,
+            )
+            .await;
+        }
+        None => {
+            // Legacy token (minted before session claims existed) has no sid,
+            // so only the cookie can be cleared. Enforcement-off mode keeps
+            // accepting that token until it expires.
+            tracing::warn!(
+                user_id = %auth.user_id,
+                "legacy token without sid cannot be revoked on logout; clearing cookie only"
+            );
+            crate::services::session_revocation::record_logout_audit(
+                &state,
+                auth.user_id,
+                None,
+                true,
+            )
+            .await;
+        }
+    }
+
     let mut headers = HeaderMap::new();
     let cookie_header =
         axum::http::HeaderValue::from_str(&clear_auth_cookie(state.config.is_production()))
