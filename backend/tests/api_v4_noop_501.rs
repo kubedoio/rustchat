@@ -307,6 +307,18 @@ const DETAIL_LICENSE: &str = "license";
 const DETAIL_TRIAL_LICENSE: &str = "trial_license";
 const DETAIL_UPGRADE: &str = "upgrade_to_enterprise";
 const DETAIL_REDIRECT: &str = "system_redirect";
+const DETAIL_INVALID_EMAILS: &str = "invalid_emails";
+const DETAIL_AUDITS: &str = "audits";
+const DETAIL_UPLOADS: &str = "uploads";
+const DETAIL_MIGRATE_AUTH: &str = "migrate_auth";
+const DETAIL_PASSWORD_RESET: &str = "password_reset";
+const DETAIL_EMAIL_VERIFICATION: &str = "email_verification";
+const DETAIL_MFA: &str = "mfa";
+const DETAIL_RESET_FAILED_ATTEMPTS: &str = "reset_failed_attempts";
+const DETAIL_TERMS_OF_SERVICE: &str = "terms_of_service";
+const DETAIL_TYPING: &str = "typing";
+const DETAIL_NOTIFICATIONS: &str = "notifications";
+const DETAIL_USER_AUTH: &str = "user_auth";
 
 /// Fire a request for a stubbed route. Mutation routes send an empty JSON body
 /// so handlers that still extract one keep their signature. Path ids are fixed
@@ -331,6 +343,80 @@ async fn assert_route_unsupported(
     assert_unsupported(response, detailed_error).await;
 }
 
+/// Assert a forbidden response is a real authorization denial, never the
+/// `x-mm-compat: unsupported` 501 body. A stubbed route that leaks the
+/// unsupported marker to a plain member has silently dropped its auth check.
+async fn assert_forbidden(response: reqwest::Response, path: &str) {
+    assert_eq!(
+        403,
+        response.status().as_u16(),
+        "plain member must be forbidden on {path}"
+    );
+    assert_ne!(
+        Some("unsupported"),
+        response
+            .headers()
+            .get("x-mm-compat")
+            .and_then(|value| value.to_str().ok()),
+        "forbidden responses must never use the unsupported body for {path}"
+    );
+    let body: Value = response.json().await.expect("403 response should be JSON");
+    assert_eq!(
+        body["error"]["code"],
+        json!("FORBIDDEN"),
+        "member response for {path} must be a FORBIDDEN error"
+    );
+}
+
+/// Fire a stub route without asserting the outcome, so callers can check a
+/// 403 or a 501 from the same route table.
+async fn send_route_request(
+    app: &common::TestApp,
+    auth: &str,
+    method: reqwest::Method,
+    path: &str,
+) -> reqwest::Response {
+    let request = app
+        .api_client
+        .request(method.clone(), format!("{}{path}", app.address))
+        .header("Authorization", auth);
+    let request = if method == reqwest::Method::POST || method == reqwest::Method::PUT {
+        request.json(&json!({}))
+    } else {
+        request
+    };
+    request.send().await.unwrap()
+}
+
+/// Assert a route denies a caller that is allowed to reach it at all.
+async fn assert_route_forbidden(
+    app: &common::TestApp,
+    auth: &str,
+    method: reqwest::Method,
+    path: &str,
+) {
+    let response = send_route_request(app, auth, method, path).await;
+    assert_forbidden(response, path).await;
+}
+
+/// Send a request with an explicit client (so callers can bypass the test
+/// client's cookie jar), optional auth, and an explicit JSON body.
+async fn send_json_request(
+    client: &reqwest::Client,
+    address: &str,
+    auth: Option<&str>,
+    method: reqwest::Method,
+    path: &str,
+    payload: &Value,
+) -> reqwest::Response {
+    let mut request = client
+        .request(method, format!("{address}{path}"))
+        .json(payload);
+    if let Some(auth) = auth {
+        request = request.header("Authorization", auth);
+    }
+    request.send().await.unwrap()
+}
 #[tokio::test]
 async fn fake_json_stub_routes_return_standard_501() {
     let app = spawn_app().await;
@@ -651,4 +737,207 @@ async fn license_admin_routes_forbid_members_and_return_501_for_system_admin() {
     for (method, path, detailed_error) in routes {
         assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
     }
+}
+
+/// System-admin user stubs must keep their `SYSTEM_MANAGE` gate: a plain
+/// member gets 403 (with no unsupported marker), while a `system_admin` gets
+/// the standard 501. Path ids are fixed placeholders because the handlers
+/// either ignore them or reject them before returning the 501 body.
+#[tokio::test]
+async fn system_manage_user_stubs_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (
+            reqwest::Method::GET,
+            "/api/v4/users/invalid_emails",
+            DETAIL_INVALID_EMAILS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/users/placeholder-user/audits",
+            DETAIL_AUDITS,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/users/placeholder-user/email/verify/member",
+            DETAIL_EMAIL_VERIFICATION,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/users/placeholder-user/reset_failed_attempts",
+            DETAIL_RESET_FAILED_ATTEMPTS,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/users/migrate_auth/ldap",
+            DETAIL_MIGRATE_AUTH,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/users/migrate_auth/saml",
+            DETAIL_MIGRATE_AUTH,
+        ),
+        (
+            reqwest::Method::PUT,
+            "/api/v4/users/placeholder-user/auth",
+            DETAIL_USER_AUTH,
+        ),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+}
+
+/// Self-service user stubs resolve the path id through `resolve_user_id`, so
+/// the caller may reach their own id but not another user's. Both paths must
+/// stay honest: own id returns the standard 501, someone else's id is a real
+/// 403 rather than an unimplemented endpoint.
+#[tokio::test]
+async fn self_service_user_stubs_return_501_and_reject_other_users() {
+    let app = spawn_app().await;
+    let (token_a, user_id_a, _email_a, _password_a) = setup_user(&app).await;
+    let (_token_b, user_id_b, _email_b, _password_b) = setup_user(&app).await;
+    let auth_a = format!("Bearer {token_a}");
+
+    let own_routes: &[(reqwest::Method, String, &str)] = &[
+        (
+            reqwest::Method::GET,
+            format!("/api/v4/users/{user_id_a}/uploads"),
+            DETAIL_UPLOADS,
+        ),
+        (
+            reqwest::Method::GET,
+            format!("/api/v4/users/{user_id_a}/oauth/apps/authorized"),
+            DETAIL_OAUTH_APPS,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/api/v4/users/{user_id_a}/mfa/generate"),
+            DETAIL_MFA,
+        ),
+        (
+            reqwest::Method::PUT,
+            format!("/api/v4/users/{user_id_a}/mfa"),
+            DETAIL_MFA,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/api/v4/users/{user_id_a}/terms_of_service"),
+            DETAIL_TERMS_OF_SERVICE,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/api/v4/users/{user_id_a}/typing"),
+            DETAIL_TYPING,
+        ),
+    ];
+
+    for (method, path, detailed_error) in own_routes {
+        assert_route_unsupported(&app, &auth_a, method.clone(), path, detailed_error).await;
+    }
+
+    let other_routes: &[(reqwest::Method, String)] = &[
+        (
+            reqwest::Method::GET,
+            format!("/api/v4/users/{user_id_b}/uploads"),
+        ),
+        (
+            reqwest::Method::GET,
+            format!("/api/v4/users/{user_id_b}/oauth/apps/authorized"),
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/api/v4/users/{user_id_b}/mfa/generate"),
+        ),
+        (
+            reqwest::Method::PUT,
+            format!("/api/v4/users/{user_id_b}/mfa"),
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/api/v4/users/{user_id_b}/terms_of_service"),
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/api/v4/users/{user_id_b}/typing"),
+        ),
+    ];
+
+    for (method, path) in other_routes {
+        assert_route_forbidden(&app, &auth_a, method.clone(), path).await;
+    }
+}
+
+/// Public password-reset stubs return the standard 501 without auth, while the
+/// notification-settings mutation requires an authenticated member.
+#[tokio::test]
+async fn public_and_authenticated_user_stubs_return_501() {
+    let app = spawn_app().await;
+    let (token, _user_id, _email, _password) = setup_user(&app).await;
+    let auth = format!("Bearer {token}");
+    let payload = json!({"email": "someone@example.com"});
+    // The shared test client stores the login cookie, so a "no auth" request
+    // from it would still be authenticated. Use a clean client for anonymity.
+    let anonymous = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    for path in [
+        "/api/v4/users/password/reset",
+        "/api/v4/users/password/reset/send",
+    ] {
+        let response = send_json_request(
+            &anonymous,
+            &app.address,
+            None,
+            reqwest::Method::POST,
+            path,
+            &payload,
+        )
+        .await;
+        assert_unsupported(response, DETAIL_PASSWORD_RESET).await;
+    }
+
+    let anonymous_update = send_json_request(
+        &anonymous,
+        &app.address,
+        None,
+        reqwest::Method::PUT,
+        "/api/v4/users/notifications",
+        &json!({}),
+    )
+    .await;
+    assert_eq!(
+        401,
+        anonymous_update.status().as_u16(),
+        "notification settings require authentication"
+    );
+
+    let member_update = send_json_request(
+        &app.api_client,
+        &app.address,
+        Some(&auth),
+        reqwest::Method::PUT,
+        "/api/v4/users/notifications",
+        &json!({}),
+    )
+    .await;
+    assert_unsupported(member_update, DETAIL_NOTIFICATIONS).await;
 }

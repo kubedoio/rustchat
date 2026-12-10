@@ -1,5 +1,6 @@
 use axum::Json;
 
+use super::MmAuthUser;
 use crate::error::ApiResult;
 
 pub async fn get_notifications() -> ApiResult<Json<serde_json::Value>> {
@@ -19,8 +20,6 @@ pub async fn get_notifications() -> ApiResult<Json<serde_json::Value>> {
     })))
 }
 
-pub async fn update_notifications(
-    Json(_input): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+pub async fn update_notifications(_auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("notifications"))
 }

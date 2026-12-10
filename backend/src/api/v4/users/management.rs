@@ -154,17 +154,12 @@ pub async fn update_user_password(
     Ok(super::status_ok())
 }
 
-pub async fn reset_password(headers: HeaderMap, body: Bytes) -> ApiResult<Json<serde_json::Value>> {
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid reset body")?;
-    Ok(super::status_ok())
+pub async fn reset_password() -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("password_reset"))
 }
 
-pub async fn send_password_reset(
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _value: serde_json::Value = super::parse_body(&headers, &body, "Invalid reset body")?;
-    Ok(super::status_ok())
+pub async fn send_password_reset() -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("password_reset"))
 }
 
 #[derive(Deserialize)]
@@ -178,42 +173,33 @@ pub async fn check_user_mfa(headers: HeaderMap, body: Bytes) -> ApiResult<Json<s
     Ok(Json(serde_json::json!({"mfa_required": false})))
 }
 
-#[derive(Deserialize)]
-pub struct UpdateMfaRequest {
-    #[serde(rename = "activate")]
-    pub _activate: bool,
-    #[allow(dead_code)]
-    pub code: Option<String>,
-}
-
 pub async fn update_user_mfa(
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
-    Json(_input): Json<UpdateMfaRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    let _ = user_id;
-    Ok(super::status_ok())
+) -> ApiResult<axum::response::Response> {
+    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    Ok(crate::api::v4::stubs::unsupported("mfa"))
 }
 
 pub async fn generate_mfa_secret(
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<axum::response::Response> {
     let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    Ok(Json(serde_json::json!({"secret": "", "qr_code": ""})))
+    Ok(crate::api::v4::stubs::unsupported("mfa"))
 }
 
 pub async fn get_user_audits(
     auth: MmAuthUser,
-    axum::extract::Path(user_id): axum::extract::Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
-    Ok(Json(vec![]))
+    axum::extract::Path(_user_id): axum::extract::Path<String>,
+) -> ApiResult<axum::response::Response> {
+    super::ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("audits"))
 }
 
-pub async fn verify_member_email() -> ApiResult<Json<serde_json::Value>> {
-    Ok(super::status_ok())
+pub async fn verify_member_email(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    super::ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("email_verification"))
 }
 
 #[derive(Debug, Deserialize)]
