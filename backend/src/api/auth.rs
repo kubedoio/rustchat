@@ -498,7 +498,6 @@ async fn logout(
             // so only the cookie can be cleared. Enforcement-off mode keeps
             // accepting that token until it expires.
             tracing::warn!(
-                user_id = %auth.user_id,
                 "legacy token without sid cannot be revoked on logout; clearing cookie only"
             );
             crate::services::session_revocation::record_logout_audit(

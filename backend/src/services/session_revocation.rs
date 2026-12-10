@@ -37,7 +37,6 @@ pub async fn revoke_current_session(
         .map_err(|error| {
             tracing::error!(
                 %error,
-                %user_id,
                 "failed to publish session revocation on logout"
             );
             AppError::ServiceUnavailable("session revocation unavailable".to_string())
@@ -49,7 +48,6 @@ pub async fn revoke_current_session(
         .map_err(|error| {
             tracing::error!(
                 %error,
-                %user_id,
                 "failed to persist session revocation on logout"
             );
             AppError::ServiceUnavailable("session revocation unavailable".to_string())
@@ -75,7 +73,6 @@ pub async fn record_logout_audit(state: &AppState, user_id: Uuid, sid: Option<Uu
     {
         tracing::warn!(
             %error,
-            %user_id,
             has_sid = sid.is_some(),
             "failed to record auth.logout audit entry"
         );
