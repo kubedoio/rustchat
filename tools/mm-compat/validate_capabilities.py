@@ -7,11 +7,13 @@ ADR: docs/adr/ADR-010-capability-advertisement-and-compatibility-honesty.md
 The route scanner is heuristic, not a proof of completeness. It detects
 structural stubs (``stub_not_implemented``/``unsupported`` helpers, empty
 results, ``status_ok`` no-ops, 501 literals), small status-only success
-literals such as ``json!({"status": "OK"})``, and placeholder-only success
+literals such as ``json!({"status": "OK"})``, placeholder-only success
 objects such as ``json!({"invite_token": ""})`` or
-``json!({"policies": [], "total_count": 0})``. It follows local helper calls up
-to three levels. It cannot prove that a handler implements the full Mattermost
-semantics, nor does it execute handlers: a route absent from
+``json!({"policies": [], "total_count": 0})``, and bare boolean/numeric
+payloads such as ``Ok(Json(json!(true)))`` or ``Json(json!(1))``. It follows
+local helper calls up to three levels. It cannot prove that a handler
+implements the full Mattermost semantics, nor does it execute handlers: a
+route absent from
 ``route_overrides`` and not matched by a heuristic marker is treated as
 supported.
 
@@ -51,6 +53,29 @@ EMPTY_RESULT = re.compile(
     r"(?:Ok\s*\(\s*)?Json\s*\(\s*(?:vec!\s*\[\s*\]|"
     r"(?:serde_json::)?json!\s*(?:\(\s*\{\s*\}\s*\)|\{\s*\}))\s*\)"
 )
+# A bare `Json(json!(...))` payload whose argument is a boolean or number
+# fabricates a success value just like a placeholder object (e.g.
+# `Ok(Json(json!(true)))` for "can this user DM?"). The match is gated on
+# statement position in ``bare_success_literal``; this pattern only finds the
+# returned ``Json`` payload, never a literal passed to another call.
+NUMERIC_LITERAL = (
+    r"(?:-?\d[\d_]*(?:\.\d*)?(?:[eE][+-]?\d+)?"
+    r"(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)?"
+    r"|0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+)"
+)
+BARE_LITERAL = re.compile(
+    r"(?<![A-Za-z0-9_])Json\s*\(\s*(?:serde_json::)?json!\s*\(\s*"
+    r"(?:true|false|" + NUMERIC_LITERAL + r")\s*,?\s*\)\s*\)"
+)
+RETURN_TAIL = re.compile(r"\s*(?:return\s+)?(?:Ok\(\s*)?")
+RETURN_OPERAND = re.compile(r"\breturn\s+(?:Ok\(\s*)?$")
+RETURN_REST = re.compile(r"(?:\.into_response\(\)|\s|\)|,|\?)*")
+ASSIGNMENT = re.compile(r"(?<![=!<>])=(?![=>])")
+NON_VALUE_KEYWORD = re.compile(
+    r"(?<![A-Za-z0-9_])(?:unsafe|loop|while|for)(?![A-Za-z0-9_])"
+)
+FROM_U16_501 = re.compile(r"from_u16\s*\(\s*501\s*\)")
+RESPONSE_SEPARATORS = (";", "{", "}", "(", ",")
 JSON_OBJECT_CALL = re.compile(r"(?:serde_json::)?json!\s*([\(\{])")
 SUCCESS_LITERAL_KEYS = {"status", "success", "message", "msg", "detail", "detailed_error"}
 LITERAL_VALUE = re.compile(
@@ -247,6 +272,143 @@ def success_literal(body: str) -> bool:
     return False
 
 
+def top_level_spans(masked_body: str) -> list[tuple[int, int]]:
+    """Split a masked body into inclusive spans at depth-zero semicolons.
+
+    A handler body is normally a braced block; its outer braces are treated as
+    transparent so statements are split at depth zero inside the block. The
+    trailing span after the last semicolon is always returned (possibly blank),
+    so callers can identify the tail expression.
+    """
+    first = len(masked_body) - len(masked_body.lstrip())
+    last = len(masked_body.rstrip()) - 1
+    if (
+        first < len(masked_body)
+        and masked_body[first] == "{"
+        and match_pair(masked_body, first, "{", "}") == last
+    ):
+        start = first + 1
+        limit = last
+    else:
+        start = 0
+        limit = len(masked_body)
+    depth = 0
+    spans: list[tuple[int, int]] = []
+    for index in range(start, limit):
+        char = masked_body[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == ";" and depth == 0:
+            spans.append((start, index))
+            start = index + 1
+    spans.append((start, limit - 1))
+    return spans
+
+
+def bare_success_literal(masked_body: str) -> bool:
+    """Detect a bare boolean/numeric ``Json(json!(...))`` success payload.
+
+    A handler that returns ``Ok(Json(json!(true)))`` or ``Json(json!(1))``
+    fabricates a success value exactly like a placeholder object does. Only two
+    positions can expose such a literal: the handler's tail expression or a
+    top-level ``return`` statement. Statements are split at depth-zero ``;``
+    (see ``top_level_spans``); a match outside those spans is ignored.
+
+    Within an accepted span, the text before the literal (cut at the last
+    ``;``/``{``/``}``/``=>``) must be empty, ``return``, or ``Ok(``, the text
+    after it up to the next ``;``/``}`` must be trailing punctuation or
+    ``.into_response()``, and the immediate outer context must not be an
+    assignment, an unclosed call, or a non-value construct such as
+    ``unsafe``/``loop``. A tail literal followed by ``;`` belongs to a
+    discarded statement, not the tail expression, and is ignored unless it is
+    the operand of ``return``. A literal
+    whose own tuple contains ``NOT_IMPLEMENTED``, ``from_u16(501)``, or
+    ``501,`` is exempt, but an early 501 branch in the same tail span does not
+    hide a later success literal. A mixed handler with an early
+    ``unsupported(...)``/501 branch and a later success tail is still reported
+    as success-shaped.
+
+    Literals inside non-tail, non-return statements are out of scope, as are
+    computed/tuple-wrapped success forms such as
+    ``Ok((StatusCode::OK, Json(json!(true))))``.
+    """
+    spans = top_level_spans(masked_body)
+    nonblank = [
+        span for span in spans if masked_body[span[0]:span[1] + 1].strip()
+    ]
+    if not nonblank:
+        return False
+    tail_span = nonblank[-1]
+    for match in BARE_LITERAL.finditer(masked_body):
+        span = next(
+            (item for item in spans if item[0] <= match.start() <= item[1]),
+            None,
+        )
+        if span is None:
+            continue
+        span_text = masked_body[span[0]:span[1] + 1]
+        before = masked_body[span[0]:match.start()]
+        literal_start = match.start() - span[0]
+        literal_end = match.end() - span[0]
+        cut = max(before.rfind(";"), before.rfind("{"), before.rfind("}"))
+        arrow = before.rfind("=>")
+        if arrow > cut:
+            cut = arrow
+            tail = before[arrow + 2:]
+        else:
+            tail = before[cut + 1:]
+        if span == tail_span:
+            # A ``;`` after the literal means the literal belongs to a
+            # discarded statement, not to the tail expression. A literal that
+            # is the operand of ``return`` is the exception: the ``;``
+            # terminates that return statement.
+            span_end = len(span_text.rstrip()) - 1
+            if not RETURN_OPERAND.search(tail) and any(
+                literal_end + offset != span_end
+                for offset, char in enumerate(span_text[literal_end:])
+                if char == ";"
+            ):
+                continue
+        elif not span_text.strip().startswith("return"):
+            continue
+        # Only exempt the 501 tuple this literal itself belongs to; an early
+        # 501 branch in the same tail span must not hide a later success.
+        boundary = max(
+            span_text.rfind(char, 0, literal_start)
+            for char in RESPONSE_SEPARATORS
+        )
+        preceding = span_text[boundary + 1:literal_start]
+        if (
+            "NOT_IMPLEMENTED" in preceding
+            or FROM_U16_501.search(preceding)
+            or "501," in preceding
+        ):
+            continue
+        if not RETURN_TAIL.fullmatch(tail):
+            continue
+        outer = before[:cut] if cut >= 0 else ""
+        if (
+            outer.count("(") > outer.count(")")
+            or ASSIGNMENT.search(outer)
+            or NON_VALUE_KEYWORD.search(outer)
+        ):
+            continue
+        ends = [
+            index
+            for index in (
+                masked_body.find(";", match.end()),
+                masked_body.find("}", match.end()),
+            )
+            if index >= 0
+        ]
+        rest = masked_body[match.end():min(ends)] if ends else masked_body[match.end():]
+        if RETURN_REST.fullmatch(rest):
+            return True
+    return False
+
+
 def fabricated_payload(body: str) -> bool:
     """Detect a small placeholder-only JSON object returned as a success.
 
@@ -388,7 +550,8 @@ def direct_markers(clean_body: str, masked_body: str, method: str) -> list[str]:
         markers.append("not_implemented")
     if EMPTY_RESULT.search(masked_body): markers.append("empty_result")
     if method in MUTATIONS and STATUS_OK.search(masked_body): markers.append("status_ok_noop")
-    if success_literal(clean_body): markers.append("success_literal")
+    if success_literal(clean_body) or bare_success_literal(masked_body):
+        markers.append("success_literal")
     if fabricated_payload(clean_body): markers.append("fabricated_payload")
     return markers
 def markers_for(clean_body: str, masked_body: str, method: str, from_file: Path,
