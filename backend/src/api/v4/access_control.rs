@@ -2,7 +2,7 @@ use crate::api::AppState;
 use crate::auth::policy::permissions;
 use crate::error::ApiResult;
 use axum::{
-    extract::{Path, State},
+    extract::State,
     middleware,
     routing::{delete, get, post, put},
     Json, Router,
@@ -77,7 +77,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(search_routes)
 }
 
-fn ensure_manage_system(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiResult<()> {
+// Access-control policies are not part of the Mattermost 9.5 core. RustChat's
+// access-control module is admin-only, so every route requires `SYSTEM_MANAGE`.
+fn ensure_system_manage(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiResult<()> {
     if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
         return Err(crate::error::AppError::Forbidden(
             "Insufficient permissions to access access-control policies".to_string(),
@@ -89,21 +91,22 @@ fn ensure_manage_system(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiRes
 
 /// PUT /api/v4/access_control_policies
 async fn create_access_control_policy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// Temporary compatibility shim for legacy RustChat GET behavior.
 async fn get_access_control_policies_legacy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(vec![]))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// POST /api/v4/access_control_policies/cel/check
@@ -112,7 +115,7 @@ async fn check_access_control_cel(
     auth: crate::api::v4::extractors::MmAuthUser,
     Json(_body): Json<serde_json::Value>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
+    ensure_system_manage(&auth)?;
     Ok(Json(json!({"allowed": true})))
 }
 
@@ -122,168 +125,166 @@ async fn validate_access_control_requester(
     auth: crate::api::v4::extractors::MmAuthUser,
     Json(_body): Json<serde_json::Value>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
+    ensure_system_manage(&auth)?;
     Ok(Json(json!({"valid": true})))
 }
 
 /// POST /api/v4/access_control_policies/cel/test
 async fn test_access_control_cel(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// POST /api/v4/access_control_policies/search
 async fn search_access_control_policies(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(vec![]))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// GET /api/v4/access_control_policies/cel/autocomplete/fields
 async fn get_access_control_cel_autocomplete_fields(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(vec![]))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// GET /api/v4/access_control_policies/{policy_id}
 async fn get_access_control_policy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// DELETE /api/v4/access_control_policies/{policy_id}
 async fn delete_access_control_policy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// GET /api/v4/access_control_policies/{policy_id}/activate
 async fn update_access_control_policy_active_status(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// Temporary compatibility shim for legacy RustChat POST behavior.
 async fn activate_access_control_policy_legacy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// POST /api/v4/access_control_policies/{policy_id}/assign
 async fn assign_access_control_policy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// DELETE /api/v4/access_control_policies/{policy_id}/unassign
 async fn unassign_access_control_policy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// Temporary compatibility shim for legacy RustChat POST behavior.
 async fn unassign_access_control_policy_legacy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// GET /api/v4/access_control_policies/{policy_id}/resources/channels
 async fn get_access_control_policy_channels(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(vec![]))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// POST /api/v4/access_control_policies/{policy_id}/resources/channels/search
 async fn search_access_control_policy_channels(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_policy_id): Path<String>,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(vec![]))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// POST /api/v4/access_control_policies/cel/visual_ast
 async fn get_access_control_cel_visual_ast(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// Temporary compatibility shim for legacy RustChat GET behavior.
 async fn get_access_control_cel_visual_ast_legacy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// PUT /api/v4/access_control_policies/activate
 async fn activate_access_control_policies(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }
 
 /// Temporary compatibility shim for legacy RustChat POST behavior.
 async fn activate_access_control_policies_legacy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported(
+        "access_control_policies",
+    ))
 }

@@ -356,6 +356,9 @@ const DETAIL_AGENTS: &str = "agents";
 const DETAIL_RECAPS: &str = "recaps";
 const DETAIL_SHARED_CHANNELS: &str = "shared_channels";
 const DETAIL_NPS: &str = "nps";
+const DETAIL_ACCESS_CONTROL_POLICIES: &str = "access_control_policies";
+const DETAIL_ROLES: &str = "roles";
+const DETAIL_PLUGINS: &str = "plugins";
 const DETAIL_REPORTS: &str = "reports";
 const DETAIL_AUDIT_CERTIFICATE: &str = "audit_certificate";
 
@@ -1956,4 +1959,159 @@ async fn can_dm_route_requires_auth_and_returns_501() {
         response.status().as_u16(),
         "anonymous caller must be unauthenticated on {path}"
     );
+}
+
+/// Access-control policy, role-patch, and plugin-marketplace stubs are
+/// admin-only: Mattermost 9.5 gates role patching and the marketplace on
+/// system-console permissions, and RustChat's access-control module is
+/// admin-only, so all 20 routes require `SYSTEM_MANAGE`. A plain member gets
+/// 403 (never the standard 501), while a `system_admin` gets the standard 501
+/// body. Paths use fixed placeholder ids; no response-derived id flows into a
+/// request URL.
+#[tokio::test]
+async fn system_manage_access_control_stubs_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+    const PUT: reqwest::Method = reqwest::Method::PUT;
+    const DELETE: reqwest::Method = reqwest::Method::DELETE;
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (
+            GET,
+            "/api/v4/access_control_policies",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            PUT,
+            "/api/v4/access_control_policies",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            POST,
+            "/api/v4/access_control_policies/search",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            GET,
+            "/api/v4/access_control_policies/placeholder-policy",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            DELETE,
+            "/api/v4/access_control_policies/placeholder-policy",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            PUT,
+            "/api/v4/access_control_policies/activate",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            POST,
+            "/api/v4/access_control_policies/activate",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            GET,
+            "/api/v4/access_control_policies/placeholder-policy/activate",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            POST,
+            "/api/v4/access_control_policies/placeholder-policy/activate",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            POST,
+            "/api/v4/access_control_policies/placeholder-policy/assign",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            DELETE,
+            "/api/v4/access_control_policies/placeholder-policy/unassign",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            POST,
+            "/api/v4/access_control_policies/placeholder-policy/unassign",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            GET,
+            "/api/v4/access_control_policies/placeholder-policy/resources/channels",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            POST,
+            "/api/v4/access_control_policies/placeholder-policy/resources/channels/search",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            POST,
+            "/api/v4/access_control_policies/cel/test",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            GET,
+            "/api/v4/access_control_policies/cel/visual_ast",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            POST,
+            "/api/v4/access_control_policies/cel/visual_ast",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (
+            GET,
+            "/api/v4/access_control_policies/cel/autocomplete/fields",
+            DETAIL_ACCESS_CONTROL_POLICIES,
+        ),
+        (PUT, "/api/v4/roles/placeholder-role/patch", DETAIL_ROLES),
+        (GET, "/api/v4/plugins/marketplace", DETAIL_PLUGINS),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    // The permission gate must run before body extraction: the policy create
+    // route answers 403 for a member even when the request body is not JSON.
+    let invalid_body = "{not-json";
+    let member_invalid = app
+        .api_client
+        .put(format!("{}/api/v4/access_control_policies", app.address))
+        .header("Authorization", &member_auth)
+        .header("Content-Type", "application/json")
+        .body(invalid_body)
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(member_invalid, "/api/v4/access_control_policies").await;
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+
+    let admin_invalid = app
+        .api_client
+        .put(format!("{}/api/v4/access_control_policies", app.address))
+        .header("Authorization", &admin_auth)
+        .header("Content-Type", "application/json")
+        .body(invalid_body)
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(admin_invalid, DETAIL_ACCESS_CONTROL_POLICIES).await;
 }
