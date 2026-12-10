@@ -646,12 +646,16 @@ async fn get_remote_cluster_info(_s: State<AppState>, _a: MmAuthUser) -> ApiResu
 async fn get_channel_remotes(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
     Ok(unsupported("shared_channels"))
 }
-async fn can_dm_user(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Path((_u, _o)): Path<(String, String)>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!(true)))
+/// `GET /sharedchannels/users/{user_id}/can_dm/{other_user_id}`
+///
+/// This route is absent from Mattermost 9.5. In the master branch it is an
+/// `APISessionRequired(canUserDirectMessage)` endpoint that answers
+/// `{"can_dm": bool}` from shared-channel membership rules. The program keeps
+/// it session-only (any authenticated user may call it), and the eligibility
+/// check is not implemented in this build, so it returns the standard 501
+/// instead of fabricating `true`.
+async fn can_dm_user(_a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("shared_channels"))
 }
 
 // Data Retention
