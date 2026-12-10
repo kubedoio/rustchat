@@ -1295,6 +1295,24 @@ async fn set_post_reminder(
         .ok_or_else(|| AppError::ValidationInvalidTargetAt)?;
 
     let repo = PostRepository::new(state.db.clone());
+
+    // Mattermost authorizes reminder creation against the post's channel. Resolve the
+    // post's real channel and require membership before writing the reminder. A missing
+    // or deleted post and a post in a channel the caller cannot see both map to
+    // PostNotFound so the response does not reveal channel/post existence.
+    let channel_id = repo
+        .get_post_channel_id_optional(post_id)
+        .await?
+        .ok_or(AppError::PostNotFound)?;
+    match repo
+        .require_channel_membership(channel_id, auth.user_id)
+        .await
+    {
+        Ok(_) => {}
+        Err(AppError::NotAMember) => return Err(AppError::PostNotFound),
+        Err(err) => return Err(err),
+    }
+
     repo.set_post_reminder(auth.user_id, post_id, target_at)
         .await?;
 

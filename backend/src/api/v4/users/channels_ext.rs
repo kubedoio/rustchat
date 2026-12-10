@@ -22,6 +22,13 @@ pub async fn user_typing(
         return Err(AppError::Forbidden("Mismatch user_id".to_string()));
     }
 
+    // Mattermost requires `SessionHasPermissionToChannel(..., PermissionReadChannelContent)`
+    // before broadcasting a typing event. Verify membership so a user cannot type into a
+    // channel they do not belong to.
+    let repo = crate::repositories::PostRepository::new(state.db.clone());
+    repo.require_channel_membership(channel_id, auth.user_id)
+        .await?;
+
     let broadcast = crate::realtime::WsEnvelope::event(
         crate::realtime::EventType::UserTyping,
         crate::realtime::TypingEvent {
