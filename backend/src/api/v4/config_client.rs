@@ -1,6 +1,5 @@
 use crate::api::AppState;
 use crate::error::ApiResult;
-use crate::mattermost_compat::models as mm;
 use crate::mattermost_compat::{capabilities, id::encode_mm_id, mm_version};
 use crate::models::email::MailProviderSettings;
 use crate::models::server_config::{AuthConfig, SiteConfig};
@@ -84,22 +83,17 @@ pub async fn get_client_license(
     State(_state): State<AppState>,
     Query(query): Query<LicenseQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    let body = if matches!(query.format.as_deref(), Some("old")) {
-        legacy_license()
-    } else {
-        serde_json::to_value(mm::License {
-            // RustChat is a free, unlicensed build with no enforcement of
-            // commercial entitlements (ADR-010); report this honestly to
-            // clients in both the current and legacy formats.
-            is_licensed: false,
-            issued_at: 0,
-            starts_at: 0,
-            expires_at: 0,
-        })
-        .map_err(|e| crate::error::AppError::Internal(e.to_string()))?
-    };
+    // Mattermost only serves the legacy licence payload and rejects a missing
+    // or unknown `format` with 400 (`channels/api4/license.go`). RustChat has
+    // no modern licence payload to expose, so keep the same contract.
+    if !matches!(query.format.as_deref(), Some("old")) {
+        return Err(crate::error::AppError::BadRequest(
+            "api.license.client.old_format.app_error: The client licence endpoint requires \"format=old\"."
+                .to_string(),
+        ));
+    }
 
-    Ok(Json(body))
+    Ok(Json(legacy_license()))
 }
 
 /// Capability fields in the `format=old` license payload.
@@ -675,6 +669,9 @@ mod tests {
     #[test]
     fn legacy_license_is_honest_about_unsupported_features() {
         let license = legacy_license();
+        // Mattermost's unlicensed payload guarantees `IsLicensed`. RustChat's
+        // `SkuShortName` and capability flags are an extension, exercised here
+        // directly so the route contract test can stay MM-only.
         assert_eq!(license["IsLicensed"], "false");
         assert_eq!(license["SkuShortName"], "free");
 
