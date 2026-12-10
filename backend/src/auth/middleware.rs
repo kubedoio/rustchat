@@ -26,6 +26,9 @@ pub struct AuthUser {
     pub email: String,
     pub role: String,
     pub org_id: Option<Uuid>,
+    /// Session id from the signed token. `None` for a legacy token minted
+    /// before sessions existed.
+    pub sid: Option<Uuid>,
 }
 
 impl From<Claims> for AuthUser {
@@ -35,6 +38,7 @@ impl From<Claims> for AuthUser {
             email: claims.email,
             role: claims.role,
             org_id: claims.org_id,
+            sid: claims.sid,
         }
     }
 }
@@ -307,6 +311,7 @@ mod tests {
             email: "test@example.com".to_string(),
             role: "system_admin team_admin".to_string(),
             org_id: None,
+            sid: None,
         };
 
         assert!(user.has_role("system_admin"));
@@ -323,6 +328,7 @@ mod tests {
             email: "test@example.com".to_string(),
             role: "member org_admin".to_string(),
             org_id: None,
+            sid: None,
         };
 
         // org_admin does NOT grant SYSTEM_MANAGE (removed to prevent privilege escalation)
