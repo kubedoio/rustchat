@@ -8,7 +8,9 @@ use serde::Deserialize;
 
 use crate::api::integrations::{execute_command_internal, CommandAuth};
 use crate::api::v4::extractors::MmAuthUser;
+use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
+use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::parse_mm_or_uuid;
 use crate::models::{CommandResponse, ExecuteCommand};
@@ -155,44 +157,40 @@ async fn autocomplete_suggestions(
     })))
 }
 
-async fn get_command(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_command_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+// Mattermost scopes slash-command management to the owning team and its
+// command permissions. RustChat has no command store to evaluate that
+// ownership, and under-granting is forbidden, so these routes are tightened to
+// `SYSTEM_MANAGE`.
+fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Insufficient permissions to manage slash commands".to_string(),
+        ));
+    }
+    Ok(())
 }
 
-async fn update_command(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_command_id): Path<String>,
-    Json(_command): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+async fn get_command(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("commands"))
 }
 
-async fn delete_command(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_command_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+async fn update_command(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("commands"))
 }
 
-async fn move_command(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_command_id): Path<String>,
-    Json(_body): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+async fn delete_command(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("commands"))
 }
 
-async fn regenerate_command_token(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_command_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"token": ""})))
+async fn move_command(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("commands"))
+}
+
+async fn regenerate_command_token(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("commands"))
 }

@@ -2328,3 +2328,155 @@ async fn content_flagging_team_status_requires_membership_and_session_routes_nee
         );
     }
 }
+
+const DETAIL_BOTS: &str = "bots";
+const DETAIL_SCHEMES: &str = "schemes";
+const DETAIL_COMMANDS: &str = "commands";
+const DETAIL_JOBS: &str = "jobs";
+const DETAIL_IMPORTS: &str = "imports";
+const DETAIL_EXPORTS: &str = "exports";
+
+/// Bot and permission-scheme stubs are `SYSTEM_MANAGE`-gated: Mattermost scopes
+/// them to bot ownership/system-console permissions that RustChat cannot
+/// evaluate, so a plain member gets 403 (never the standard 501) while a
+/// `system_admin` gets the standard 501 body. Path ids are fixed placeholders;
+/// no response-derived id flows into a request URL.
+#[tokio::test]
+async fn system_manage_bot_and_scheme_stubs_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+    const PUT: reqwest::Method = reqwest::Method::PUT;
+    const DELETE: reqwest::Method = reqwest::Method::DELETE;
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (GET, "/api/v4/bots/placeholder", DETAIL_BOTS),
+        (PUT, "/api/v4/bots/placeholder", DETAIL_BOTS),
+        (POST, "/api/v4/bots/placeholder/disable", DETAIL_BOTS),
+        (POST, "/api/v4/bots/placeholder/enable", DETAIL_BOTS),
+        (
+            POST,
+            "/api/v4/bots/placeholder/assign/placeholder",
+            DETAIL_BOTS,
+        ),
+        (GET, "/api/v4/bots/placeholder/icon", DETAIL_BOTS),
+        (POST, "/api/v4/bots/placeholder/icon", DETAIL_BOTS),
+        (DELETE, "/api/v4/bots/placeholder/icon", DETAIL_BOTS),
+        (
+            POST,
+            "/api/v4/bots/placeholder/convert_to_user",
+            DETAIL_BOTS,
+        ),
+        (GET, "/api/v4/schemes", DETAIL_SCHEMES),
+        (POST, "/api/v4/schemes", DETAIL_SCHEMES),
+        (GET, "/api/v4/schemes/placeholder", DETAIL_SCHEMES),
+        (PUT, "/api/v4/schemes/placeholder", DETAIL_SCHEMES),
+        (PUT, "/api/v4/schemes/placeholder/patch", DETAIL_SCHEMES),
+        (DELETE, "/api/v4/schemes/placeholder", DETAIL_SCHEMES),
+        (GET, "/api/v4/schemes/placeholder/teams", DETAIL_SCHEMES),
+        (GET, "/api/v4/schemes/placeholder/channels", DETAIL_SCHEMES),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+}
+
+/// Command, job, and import/export stubs are `SYSTEM_MANAGE`-gated because
+/// Mattermost scopes them to command/team ownership, per-job-type permissions,
+/// and `PermissionManageSystem` (plus `IsSystemAdmin` for imports). RustChat has
+/// no command/job store to evaluate that, so a plain member gets 403 (never the
+/// standard 501) while a `system_admin` gets the standard 501 body. A malformed
+/// `POST /imports` body proves the authorization gate runs before body parsing.
+#[tokio::test]
+async fn system_manage_command_job_and_import_stubs_forbid_members_and_return_501_for_system_admin()
+{
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+    const PUT: reqwest::Method = reqwest::Method::PUT;
+    const DELETE: reqwest::Method = reqwest::Method::DELETE;
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (GET, "/api/v4/commands/placeholder", DETAIL_COMMANDS),
+        (PUT, "/api/v4/commands/placeholder", DETAIL_COMMANDS),
+        (DELETE, "/api/v4/commands/placeholder", DETAIL_COMMANDS),
+        (PUT, "/api/v4/commands/placeholder/move", DETAIL_COMMANDS),
+        (
+            POST,
+            "/api/v4/commands/placeholder/regen_token",
+            DETAIL_COMMANDS,
+        ),
+        (GET, "/api/v4/jobs/placeholder", DETAIL_JOBS),
+        (GET, "/api/v4/jobs/placeholder/download", DETAIL_JOBS),
+        (POST, "/api/v4/jobs/placeholder/cancel", DETAIL_JOBS),
+        (GET, "/api/v4/jobs/type/placeholder", DETAIL_JOBS),
+        (GET, "/api/v4/jobs/placeholder/status", DETAIL_JOBS),
+        (GET, "/api/v4/exports", DETAIL_EXPORTS),
+        (POST, "/api/v4/exports", DETAIL_EXPORTS),
+        (GET, "/api/v4/exports/placeholder", DETAIL_EXPORTS),
+        (DELETE, "/api/v4/exports/placeholder", DETAIL_EXPORTS),
+        (GET, "/api/v4/imports", DETAIL_IMPORTS),
+        (POST, "/api/v4/imports", DETAIL_IMPORTS),
+        (GET, "/api/v4/imports/placeholder", DETAIL_IMPORTS),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    // The permission gate must run before body extraction: the create-import
+    // route answers 403 for a member even when the request body is not JSON.
+    let invalid_body = "{not-json";
+    let member_invalid = app
+        .api_client
+        .post(format!("{}/api/v4/imports", app.address))
+        .header("Authorization", &member_auth)
+        .header("Content-Type", "application/json")
+        .body(invalid_body)
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(member_invalid, "/api/v4/imports").await;
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+
+    let admin_invalid = app
+        .api_client
+        .post(format!("{}/api/v4/imports", app.address))
+        .header("Authorization", &admin_auth)
+        .header("Content-Type", "application/json")
+        .body(invalid_body)
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(admin_invalid, DETAIL_IMPORTS).await;
+}
