@@ -344,6 +344,25 @@ async fn v1_logout_revokes_only_the_presented_session() {
 }
 
 #[tokio::test]
+async fn logout_revocation_dependency_failure_returns_503() {
+    let app = spawn_app().await;
+    let member = register_member(&app, "v4failure").await;
+    let access = v4_login(&app, &member).await;
+
+    // Warm both auth cache entries so the extractor itself does not need
+    // PostgreSQL; the closed pool must only affect the revocation write.
+    assert_eq!(200, get_me(&app, &access).await);
+    app.db_pool.close().await;
+
+    let response = request_logout(&app, Method::POST, "/api/v4/users/logout", &access).await;
+    assert_eq!(
+        503,
+        response.status().as_u16(),
+        "dependency failure must be Service Unavailable, not Internal Server Error"
+    );
+}
+
+#[tokio::test]
 async fn get_logout_behaves_like_post_for_an_authenticated_session() {
     let app = spawn_app().await;
     let member = register_member(&app, "v4getlogout").await;
