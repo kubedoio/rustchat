@@ -394,6 +394,42 @@ pub(crate) fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
     Ok(())
 }
 
+/// Resolve a path user id and require it to address the caller.
+///
+/// Used for endpoints that are strictly self-only. `USER_MANAGE` must not
+/// widen access here, unlike `resolve_user_id`.
+pub(crate) fn ensure_self(user_id: &str, auth: &MmAuthUser) -> ApiResult<()> {
+    let target = if user_id == "me" {
+        auth.user_id
+    } else {
+        crate::mattermost_compat::id::parse_mm_or_uuid(user_id)
+            .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?
+    };
+    if target != auth.user_id {
+        return Err(AppError::Forbidden(
+            "Cannot access another user's uploads".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve a path user id and require it to be the caller or a caller with
+/// `system:manage`. `USER_MANAGE` alone is intentionally insufficient.
+pub(crate) fn ensure_self_or_system_manage(user_id: &str, auth: &MmAuthUser) -> ApiResult<()> {
+    let target = if user_id == "me" {
+        auth.user_id
+    } else {
+        crate::mattermost_compat::id::parse_mm_or_uuid(user_id)
+            .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?
+    };
+    if target != auth.user_id && !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Cannot publish typing for another user".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 // Import MmAuthUser from parent module
 pub use super::extractors::MmAuthUser;
 

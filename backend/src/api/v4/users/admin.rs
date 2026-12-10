@@ -17,11 +17,7 @@ pub async fn update_user_auth(auth: MmAuthUser) -> ApiResult<Response> {
     Ok(unsupported("user_auth"))
 }
 
-pub async fn accept_terms_of_service(
-    auth: MmAuthUser,
-    Path(user_id): Path<String>,
-) -> ApiResult<Response> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+pub async fn accept_terms_of_service(_auth: MmAuthUser) -> ApiResult<Response> {
     Ok(unsupported("terms_of_service"))
 }
 

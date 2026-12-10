@@ -191,9 +191,9 @@ pub async fn generate_mfa_secret(
 
 pub async fn get_user_audits(
     auth: MmAuthUser,
-    axum::extract::Path(_user_id): axum::extract::Path<String>,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
 ) -> ApiResult<axum::response::Response> {
-    super::ensure_system_manage(&auth)?;
+    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
     Ok(crate::api::v4::stubs::unsupported("audits"))
 }
 

@@ -757,7 +757,7 @@ async fn system_manage_user_stubs_forbid_members_and_return_501_for_system_admin
         ),
         (
             reqwest::Method::GET,
-            "/api/v4/users/placeholder-user/audits",
+            "/api/v4/users/00000000-0000-0000-0000-000000000001/audits",
             DETAIL_AUDITS,
         ),
         (
@@ -804,88 +804,141 @@ async fn system_manage_user_stubs_forbid_members_and_return_501_for_system_admin
     }
 }
 
-/// Self-service user stubs resolve the path id through `resolve_user_id`, so
-/// the caller may reach their own id but not another user's. Both paths must
-/// stay honest: own id returns the standard 501, someone else's id is a real
-/// 403 rather than an unimplemented endpoint.
+/// Self-service user stubs must not widen access beyond Mattermost 9.5:
+/// audits/oauth/mfa/typing stay self-or-privileged, uploads are strictly
+/// self-only, and terms of service ignores the path id. Paths use the literal
+/// `"me"` or a locally generated UUID so no response id flows into a URL.
 #[tokio::test]
 async fn self_service_user_stubs_return_501_and_reject_other_users() {
     let app = spawn_app().await;
-    let (token_a, user_id_a, _email_a, _password_a) = setup_user(&app).await;
-    let (_token_b, user_id_b, _email_b, _password_b) = setup_user(&app).await;
-    let auth_a = format!("Bearer {token_a}");
+    let (token, _user_id, email, password) = setup_user(&app).await;
+    let auth = format!("Bearer {token}");
+    let other_id = Uuid::new_v4();
 
-    let own_routes: &[(reqwest::Method, String, &str)] = &[
+    let own_routes: &[(reqwest::Method, &str, &str)] = &[
         (
             reqwest::Method::GET,
-            format!("/api/v4/users/{user_id_a}/uploads"),
+            "/api/v4/users/me/uploads",
             DETAIL_UPLOADS,
         ),
         (
             reqwest::Method::GET,
-            format!("/api/v4/users/{user_id_a}/oauth/apps/authorized"),
+            "/api/v4/users/me/oauth/apps/authorized",
             DETAIL_OAUTH_APPS,
         ),
         (
-            reqwest::Method::POST,
-            format!("/api/v4/users/{user_id_a}/mfa/generate"),
-            DETAIL_MFA,
-        ),
-        (
-            reqwest::Method::PUT,
-            format!("/api/v4/users/{user_id_a}/mfa"),
-            DETAIL_MFA,
+            reqwest::Method::GET,
+            "/api/v4/users/me/audits",
+            DETAIL_AUDITS,
         ),
         (
             reqwest::Method::POST,
-            format!("/api/v4/users/{user_id_a}/terms_of_service"),
+            "/api/v4/users/me/mfa/generate",
+            DETAIL_MFA,
+        ),
+        (reqwest::Method::PUT, "/api/v4/users/me/mfa", DETAIL_MFA),
+        (
+            reqwest::Method::POST,
+            "/api/v4/users/me/terms_of_service",
             DETAIL_TERMS_OF_SERVICE,
         ),
         (
             reqwest::Method::POST,
-            format!("/api/v4/users/{user_id_a}/typing"),
+            "/api/v4/users/me/typing",
             DETAIL_TYPING,
         ),
     ];
 
     for (method, path, detailed_error) in own_routes {
-        assert_route_unsupported(&app, &auth_a, method.clone(), path, detailed_error).await;
+        assert_route_unsupported(&app, &auth, method.clone(), path, detailed_error).await;
     }
 
     let other_routes: &[(reqwest::Method, String)] = &[
         (
             reqwest::Method::GET,
-            format!("/api/v4/users/{user_id_b}/uploads"),
+            format!("/api/v4/users/{other_id}/uploads"),
         ),
         (
             reqwest::Method::GET,
-            format!("/api/v4/users/{user_id_b}/oauth/apps/authorized"),
+            format!("/api/v4/users/{other_id}/oauth/apps/authorized"),
+        ),
+        (
+            reqwest::Method::GET,
+            format!("/api/v4/users/{other_id}/audits"),
         ),
         (
             reqwest::Method::POST,
-            format!("/api/v4/users/{user_id_b}/mfa/generate"),
+            format!("/api/v4/users/{other_id}/mfa/generate"),
         ),
         (
             reqwest::Method::PUT,
-            format!("/api/v4/users/{user_id_b}/mfa"),
+            format!("/api/v4/users/{other_id}/mfa"),
         ),
         (
             reqwest::Method::POST,
-            format!("/api/v4/users/{user_id_b}/terms_of_service"),
-        ),
-        (
-            reqwest::Method::POST,
-            format!("/api/v4/users/{user_id_b}/typing"),
+            format!("/api/v4/users/{other_id}/typing"),
         ),
     ];
 
     for (method, path) in other_routes {
-        assert_route_forbidden(&app, &auth_a, method.clone(), path).await;
+        assert_route_forbidden(&app, &auth, method.clone(), path).await;
     }
+
+    // `saveUserTermsOfService` always targets the session user and ignores the
+    // path id, so a foreign id still gets the standard 501.
+    assert_route_unsupported(
+        &app,
+        &auth,
+        reqwest::Method::POST,
+        &format!("/api/v4/users/{other_id}/terms_of_service"),
+        DETAIL_TERMS_OF_SERVICE,
+    )
+    .await;
+
+    // `org_admin` carries USER_MANAGE, but uploads are self-only and typing is
+    // self-or-SYSTEM_MANAGE, so neither may widen to another user.
+    sqlx::query("UPDATE users SET role = 'member org_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to org_admin");
+
+    let org_admin_token = login_token(&app, &email, &password).await;
+    let org_admin_auth = format!("Bearer {org_admin_token}");
+    assert_route_forbidden(
+        &app,
+        &org_admin_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/users/{other_id}/uploads"),
+    )
+    .await;
+    assert_route_unsupported(
+        &app,
+        &org_admin_auth,
+        reqwest::Method::GET,
+        "/api/v4/users/me/uploads",
+        DETAIL_UPLOADS,
+    )
+    .await;
+    assert_route_forbidden(
+        &app,
+        &org_admin_auth,
+        reqwest::Method::POST,
+        &format!("/api/v4/users/{other_id}/typing"),
+    )
+    .await;
+    assert_route_unsupported(
+        &app,
+        &org_admin_auth,
+        reqwest::Method::POST,
+        "/api/v4/users/me/typing",
+        DETAIL_TYPING,
+    )
+    .await;
 }
 
 /// Public password-reset stubs return the standard 501 without auth, while the
-/// notification-settings mutation requires an authenticated member.
+/// notification-settings endpoints require an authenticated member.
 #[tokio::test]
 async fn public_and_authenticated_user_stubs_return_501() {
     let app = spawn_app().await;
@@ -898,6 +951,26 @@ async fn public_and_authenticated_user_stubs_return_501() {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
+
+    let anonymous_get = anonymous
+        .get(format!("{}/api/v4/users/notifications", app.address))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        401,
+        anonymous_get.status().as_u16(),
+        "reading notification settings requires authentication"
+    );
+
+    let member_get = app
+        .api_client
+        .get(format!("{}/api/v4/users/notifications", app.address))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(member_get, DETAIL_NOTIFICATIONS).await;
 
     for path in [
         "/api/v4/users/password/reset",
