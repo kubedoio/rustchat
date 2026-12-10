@@ -1,4 +1,5 @@
 use crate::api::AppState;
+use crate::auth::policy::permissions;
 use crate::error::ApiResult;
 use crate::mattermost_compat::models::Role;
 use axum::{
@@ -7,7 +8,6 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use serde_json::json;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -237,11 +237,21 @@ async fn get_role_by_name(
 
 /// PUT /api/v4/roles/{role_id}/patch
 async fn patch_role(
-    State(_state): State<AppState>,
-    _auth: crate::api::v4::extractors::MmAuthUser,
-    Path(_role_id): Path<String>,
-    Json(_patch): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    // We don't support patching hardcoded roles, just return a success-like stub
-    Ok(Json(json!({"status": "OK"})))
+    auth: crate::api::v4::extractors::MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("roles"))
+}
+
+// Mattermost 9.5 guards role patching with
+// `PermissionSysconsoleWriteUserManagementPermissions`, which maps to
+// RustChat's `SYSTEM_MANAGE`.
+fn ensure_system_manage(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiResult<()> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(crate::error::AppError::Forbidden(
+            "Insufficient permissions to manage system roles".to_string(),
+        ));
+    }
+
+    Ok(())
 }

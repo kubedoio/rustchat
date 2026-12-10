@@ -2,12 +2,11 @@ use crate::api::AppState;
 use crate::auth::policy::permissions;
 use crate::error::ApiResult;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
-use serde::Deserialize;
 use serde_json::json;
 
 const CALLS_PLUGIN_ID: &str = "com.mattermost.calls";
@@ -17,12 +16,6 @@ const CALLS_PLUGIN_NAME: &str = "Calls";
 const CALLS_PLUGIN_DESCRIPTION: &str = "Mattermost Calls plugin for voice and video conferencing";
 const FIRST_ADMIN_VISIT_MARKETPLACE_KEY: &str = "FirstAdminVisitMarketplace";
 const FIRST_ADMIN_VISIT_MARKETPLACE_EVENT: &str = "first_admin_visit_marketplace_status_received";
-
-#[derive(Debug, Deserialize)]
-struct MarketplaceQuery {
-    local_only: Option<bool>,
-    remote_only: Option<bool>,
-}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -208,27 +201,11 @@ async fn get_webapp_plugins(
 
 /// GET /api/v4/plugins/marketplace
 async fn get_marketplace_plugins(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Query(query): Query<MarketplaceQuery>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    let local_only = query.local_only.unwrap_or(false);
-    let remote_only = query.remote_only.unwrap_or(false);
+) -> ApiResult<axum::response::Response> {
+    ensure_manage_system(&auth)?;
 
-    if local_only && remote_only {
-        // Keep parity with Mattermost behavior, which surfaces this conflict as server error.
-        return Err(crate::error::AppError::Internal(
-            "local_only and remote_only cannot be both true".to_string(),
-        ));
-    }
-
-    // Mattermost allows authenticated users to query remote-only marketplace
-    // without plugin-management permission.
-    if !remote_only {
-        ensure_manage_system(&auth)?;
-    }
-
-    Ok(Json(vec![]))
+    Ok(crate::api::v4::stubs::unsupported("plugins"))
 }
 
 /// POST /api/v4/plugins/marketplace
