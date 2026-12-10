@@ -78,3 +78,70 @@ pub async fn record_logout_audit(state: &AppState, user_id: Uuid, sid: Option<Uu
         );
     }
 }
+
+/// Invalidate every session for `user_id` after a password change or reset.
+///
+/// The version bump and row revocation commit together (see
+/// [`SessionRepository::bump_version_and_revoke_all`]); the `auth:revoke` event
+/// is published afterwards with `current_version = Some(new_version)` so every
+/// node moves its `uver:{user_id}` fence. `acting_sid` is the session that
+/// performed the change when one exists, so its warm `sess:{sid}` entry is
+/// tombstoned too. An admin reset passes `None` because the admin's session
+/// must survive; the version fence is what revokes the target's warm entries.
+///
+/// Dependency failure returns 503 rather than 500: the request, not the
+/// service, is available and the caller may retry.
+pub async fn revoke_all_after_password_change(
+    state: &AppState,
+    user_id: Uuid,
+    acting_sid: Option<Uuid>,
+    reason: &str,
+) -> Result<(), AppError> {
+    let new_version = SessionRepository::new(&state.db)
+        .bump_version_and_revoke_all(user_id, reason)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "failed to persist password-change session revocation");
+            AppError::ServiceUnavailable("session revocation unavailable".to_string())
+        })?;
+
+    publish_revoke(
+        &state.redis,
+        acting_sid.unwrap_or_else(Uuid::new_v4),
+        user_id,
+        reason,
+        Some(new_version),
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "failed to publish password-change session revocation");
+        AppError::ServiceUnavailable("session revocation unavailable".to_string())
+    })?;
+
+    Ok(())
+}
+
+/// Record an `auth.password_change` audit row.
+///
+/// `detail` distinguishes the path that performed the change: `self`, `admin`,
+/// or `token`. Audit failure only warns: the password and revocation are
+/// already committed.
+pub async fn record_password_change_audit(
+    state: &AppState,
+    actor_user_id: Uuid,
+    target_user_id: Uuid,
+    detail: &str,
+) {
+    if let Err(error) = audit(
+        &state.db,
+        Some(actor_user_id),
+        AuditAction::PasswordChange,
+        "user",
+        Some(target_user_id),
+        json!({ "via": detail }),
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to record auth.password_change audit entry");
+    }
+}

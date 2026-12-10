@@ -23,6 +23,9 @@ use crate::services::password_reset::{
     request_password_reset, reset_password, validate_token, PasswordResetError,
 };
 use crate::services::session_issuance::issue_session_token;
+use crate::services::session_revocation::{
+    record_password_change_audit, revoke_all_after_password_change,
+};
 use crate::services::turnstile;
 
 /// Build auth routes
@@ -752,11 +755,20 @@ async fn reset_password_handler(
     Json(input): Json<ResetPasswordRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     match reset_password(&state.db, &input.token, &input.new_password).await {
-        Ok(user_id) => Ok(Json(serde_json::json!({
-            "success": true,
-            "message": "Password reset successful",
-            "user_id": user_id.to_string()
-        }))),
+        Ok(user_id) => {
+            // The service owns the token/password transaction and stays free
+            // of Redis; the revocation and fence happen here where AppState is
+            // available. A token reset has no acting session of its own, so
+            // the version fence is what invalidates every pre-existing one.
+            revoke_all_after_password_change(&state, user_id, None, "password_reset").await?;
+            record_password_change_audit(&state, user_id, user_id, "token").await;
+
+            Ok(Json(serde_json::json!({
+                "success": true,
+                "message": "Password reset successful",
+                "user_id": user_id.to_string()
+            })))
+        }
         Err(
             PasswordResetError::TokenNotFound
             | PasswordResetError::TokenExpired

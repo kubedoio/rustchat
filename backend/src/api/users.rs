@@ -16,6 +16,9 @@ use crate::models::{
     normalize_avatar_url, validate_username_token, ChangePassword, UpdateUser, User, UserResponse,
 };
 use crate::repositories::UserRepository;
+use crate::services::session_revocation::{
+    record_password_change_audit, revoke_all_after_password_change,
+};
 
 /// User status response
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +276,11 @@ async fn change_password(
     UserRepository::new(&state.db)
         .update_password_hash(id, &new_hash)
         .await?;
+
+    // Revoke every session for this user, including the one that performed the
+    // change, and fence the token version so old tokens cannot validate.
+    revoke_all_after_password_change(&state, id, auth.sid, "password_change").await?;
+    record_password_change_audit(&state, auth.user_id, id, "self").await;
 
     Ok(Json(
         serde_json::json!({ "status": "success", "message": "Password updated successfully" }),

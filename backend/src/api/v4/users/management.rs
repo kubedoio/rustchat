@@ -9,6 +9,9 @@ use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::parse_mm_or_uuid;
 use crate::models::User;
 use crate::repositories::{SystemRepository, UserRepository};
+use crate::services::session_revocation::{
+    record_password_change_audit, revoke_all_after_password_change,
+};
 
 #[derive(Deserialize)]
 pub struct UserRolesRequest {
@@ -124,7 +127,9 @@ pub async fn update_user_password(
         .await?
         .ok_or_else(|| AppError::UserNotFound)?;
 
-    if user_id != auth.user_id {
+    let is_self = user_id == auth.user_id;
+
+    if !is_self {
         // Admins resetting another user's password do not need current_password
         if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
             return Err(AppError::Forbidden(
@@ -150,6 +155,25 @@ pub async fn update_user_password(
     UserRepository::new(&state.db)
         .update_password_hash(user_id, &new_hash)
         .await?;
+
+    // Every session, including the one that performed a self-service change,
+    // is revoked at the new token version. An admin reset only touches the
+    // target: `None` keeps the admin's own session out of the tombstone.
+    revoke_all_after_password_change(
+        &state,
+        user_id,
+        if is_self { auth.sid } else { None },
+        "password_change",
+    )
+    .await?;
+
+    record_password_change_audit(
+        &state,
+        auth.user_id,
+        user_id,
+        if is_self { "self" } else { "admin" },
+    )
+    .await;
 
     Ok(super::status_ok())
 }

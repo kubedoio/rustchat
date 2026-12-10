@@ -142,4 +142,46 @@ impl<'a> SessionRepository<'a> {
         .fetch_one(self.pool)
         .await
     }
+
+    /// Bump `users.token_version` and revoke every active session in one
+    /// transaction.
+    ///
+    /// Password change/reset must never leave a session at a pre-bump version:
+    /// validation requires `session.token_version == users.token_version`, so
+    /// the fence and the row revocation have to commit together. Returns the
+    /// new token version for the revocation publish.
+    pub async fn bump_version_and_revoke_all(
+        &self,
+        user_id: Uuid,
+        reason: &str,
+    ) -> Result<i64, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+
+        let token_version: i64 = sqlx::query_scalar(
+            r#"
+            UPDATE users
+            SET token_version = token_version + 1
+            WHERE id = $1
+            RETURNING token_version
+            "#,
+        )
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            UPDATE user_sessions
+            SET revoked_at = NOW(), revoked_reason = $2
+            WHERE user_id = $1 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(user_id)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(token_version)
+    }
 }
