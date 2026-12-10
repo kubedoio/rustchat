@@ -22,8 +22,8 @@ use common::spawn_app;
 // ============================================
 
 async fn create_test_user(db: &PgPool, email: &str) -> (Uuid, String) {
-    let user_id = Uuid::new_v4();
-    let username = format!("user_{}", user_id.to_string().split('-').next().unwrap());
+    let row_id = Uuid::new_v4();
+    let username = format!("user_{}", row_id.to_string().split('-').next().unwrap());
     let password_hash = "$argon2id$v=19$m=19456,t=2,p=1$..."; // Dummy hash
 
     sqlx::query(
@@ -37,7 +37,7 @@ async fn create_test_user(db: &PgPool, email: &str) -> (Uuid, String) {
         RETURNING id
         "#,
     )
-    .bind(user_id)
+    .bind(row_id)
     .bind(&username)
     .bind(email)
     .bind(password_hash)
@@ -46,7 +46,7 @@ async fn create_test_user(db: &PgPool, email: &str) -> (Uuid, String) {
     .await
     .expect("Failed to create test user");
 
-    (user_id, username)
+    (row_id, username)
 }
 
 async fn setup_mail_provider(db: &PgPool) {

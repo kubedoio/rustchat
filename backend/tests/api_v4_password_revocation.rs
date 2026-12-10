@@ -60,9 +60,9 @@ async fn register_member(app: &TestApp, prefix: &str) -> Member {
     }
 }
 
-async fn set_role(app: &TestApp, user_id: Uuid, role: &str) {
+async fn set_role(app: &TestApp, row_id: Uuid, role: &str) {
     sqlx::query("UPDATE users SET role = $2 WHERE id = $1")
-        .bind(user_id)
+        .bind(row_id)
         .bind(role)
         .execute(&app.db_pool)
         .await
@@ -123,29 +123,29 @@ async fn get_me(app: &TestApp, access: &str) -> u16 {
         .as_u16()
 }
 
-async fn token_version(app: &TestApp, user_id: Uuid) -> i64 {
+async fn token_version(app: &TestApp, row_id: Uuid) -> i64 {
     sqlx::query_scalar("SELECT token_version FROM users WHERE id = $1")
-        .bind(user_id)
+        .bind(row_id)
         .fetch_one(&app.db_pool)
         .await
         .expect("read users.token_version")
 }
 
-async fn active_session_count(app: &TestApp, user_id: Uuid) -> i64 {
+async fn active_session_count(app: &TestApp, row_id: Uuid) -> i64 {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM user_sessions WHERE user_id = $1 AND revoked_at IS NULL",
     )
-    .bind(user_id)
+    .bind(row_id)
     .fetch_one(&app.db_pool)
     .await
     .expect("count active sessions")
 }
 
-async fn revoked_with_reason(app: &TestApp, user_id: Uuid, reason: &str) -> i64 {
+async fn revoked_with_reason(app: &TestApp, row_id: Uuid, reason: &str) -> i64 {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM user_sessions WHERE user_id = $1 AND revoked_reason = $2",
     )
-    .bind(user_id)
+    .bind(row_id)
     .bind(reason)
     .fetch_one(&app.db_pool)
     .await
@@ -175,7 +175,7 @@ async fn password_audit(app: &TestApp, actor: Uuid, target: Uuid) -> (i64, Optio
 async fn v4_change_password(
     app: &TestApp,
     access: &str,
-    user_id: Uuid,
+    row_id: Uuid,
     current_password: Option<&str>,
     new_password: &str,
 ) -> reqwest::Response {
@@ -187,7 +187,7 @@ async fn v4_change_password(
     app.api_client
         .request(
             Method::PUT,
-            format!("{}/api/v4/users/{}/password", app.address, user_id),
+            format!("{}/api/v4/users/{}/password", app.address, row_id),
         )
         .header("Authorization", format!("Bearer {access}"))
         .json(&body)
@@ -199,12 +199,12 @@ async fn v4_change_password(
 async fn v1_change_password(
     app: &TestApp,
     access: &str,
-    user_id: Uuid,
+    row_id: Uuid,
     current_password: &str,
     new_password: &str,
 ) -> reqwest::Response {
     app.api_client
-        .post(format!("{}/api/v1/users/{}/password", app.address, user_id))
+        .post(format!("{}/api/v1/users/{}/password", app.address, row_id))
         .header("Authorization", format!("Bearer {access}"))
         .json(&json!({
             "current_password": current_password,
@@ -498,12 +498,12 @@ async fn revocation_publish_failure_returns_503_not_200() {
     );
 }
 
-fn failure_function(user_id: Uuid) -> String {
-    format!("fail_sessions_{}", user_id.simple())
+fn failure_function(row_id: Uuid) -> String {
+    format!("fail_sessions_{}", row_id.simple())
 }
 
-async fn install_revocation_failure(app: &TestApp, user_id: Uuid) {
-    let name = failure_function(user_id);
+async fn install_revocation_failure(app: &TestApp, row_id: Uuid) {
+    let name = failure_function(row_id);
     sqlx::query(&format!(
         "CREATE FUNCTION {name}() RETURNS trigger AS $$ \
          BEGIN RAISE EXCEPTION 'injected revocation failure'; END; $$ LANGUAGE plpgsql"
@@ -513,15 +513,15 @@ async fn install_revocation_failure(app: &TestApp, user_id: Uuid) {
     .expect("create failure function");
     sqlx::query(&format!(
         "CREATE TRIGGER {name} BEFORE UPDATE ON user_sessions \
-         FOR EACH ROW WHEN (OLD.user_id = '{user_id}') EXECUTE FUNCTION {name}()"
+         FOR EACH ROW WHEN (OLD.user_id = '{row_id}') EXECUTE FUNCTION {name}()"
     ))
     .execute(&app.db_pool)
     .await
     .expect("create failure trigger");
 }
 
-async fn drop_revocation_failure(app: &TestApp, user_id: Uuid) {
-    let name = failure_function(user_id);
+async fn drop_revocation_failure(app: &TestApp, row_id: Uuid) {
+    let name = failure_function(row_id);
     sqlx::query(&format!("DROP TRIGGER IF EXISTS {name} ON user_sessions"))
         .execute(&app.db_pool)
         .await
