@@ -469,21 +469,41 @@ async fn remove_own_reaction_contract() {
         .expect("idempotent reaction removal failed");
     assert_eq!(200, repeated.status().as_u16());
 
-    // An empty emoji segment has no Mattermost route and is a 404, not the
-    // global 501 fallback.
-    let empty_emoji = f
+    // Both `/reactions/` and `/reactions` carry no emoji segment. Mattermost
+    // has no route for either form and answers 404, not the global 501 fallback.
+    for suffix in ["reactions/", "reactions"] {
+        let missing_emoji = f
+            .app
+            .api_client
+            .delete(format!(
+                "{}/api/v4/users/me/posts/{}/{}",
+                f.app.address,
+                encode_mm_id(post),
+                suffix
+            ))
+            .header("Authorization", bearer(&f.member))
+            .send()
+            .await
+            .expect("emoji-less reaction removal failed");
+        assert_eq!(404, missing_emoji.status().as_u16(), "suffix: {suffix}");
+    }
+
+    // A system admin skips the membership requirement, but the post must still
+    // exist: Mattermost's `DeleteReactionForPost` loads it and returns 404.
+    let missing_post = Uuid::new_v4();
+    let admin_missing_post = f
         .app
         .api_client
         .delete(format!(
-            "{}/api/v4/users/me/posts/{}/reactions/",
+            "{}/api/v4/users/me/posts/{}/reactions/smile",
             f.app.address,
-            encode_mm_id(post)
+            encode_mm_id(missing_post)
         ))
-        .header("Authorization", bearer(&f.member))
+        .header("Authorization", bearer(&f.root))
         .send()
         .await
-        .expect("empty-emoji reaction removal failed");
-    assert_eq!(404, empty_emoji.status().as_u16());
+        .expect("system-admin reaction removal on missing post failed");
+    assert_eq!(404, admin_missing_post.status().as_u16());
 
     // `RequireEmojiName` rejects over-length and out-of-charset names with 400.
     for invalid in [
@@ -617,6 +637,43 @@ async fn remove_user_reaction_contract() {
         .await
         .expect("idempotent foreign reaction removal failed");
     assert_eq!(200, repeated.status().as_u16());
+
+    // Both emoji-less forms also have no route on the per-user path.
+    for suffix in ["reactions/", "reactions"] {
+        let missing_emoji = f
+            .app
+            .api_client
+            .delete(format!(
+                "{}/api/v4/users/{}/posts/{}/{}",
+                f.app.address,
+                encode_mm_id(f.member.subject),
+                encode_mm_id(post),
+                suffix
+            ))
+            .header("Authorization", bearer(&f.root))
+            .send()
+            .await
+            .expect("emoji-less foreign reaction removal failed");
+        assert_eq!(404, missing_emoji.status().as_u16(), "suffix: {suffix}");
+    }
+
+    // The admin permission fallback does not bypass post existence: an unknown
+    // post is a 404, matching `DeleteReactionForPost`'s `GetSinglePost`.
+    let missing_post = Uuid::new_v4();
+    let admin_missing_post = f
+        .app
+        .api_client
+        .delete(format!(
+            "{}/api/v4/users/{}/posts/{}/reactions/smile",
+            f.app.address,
+            encode_mm_id(f.member.subject),
+            encode_mm_id(missing_post)
+        ))
+        .header("Authorization", bearer(&f.root))
+        .send()
+        .await
+        .expect("system-admin foreign reaction removal on missing post failed");
+    assert_eq!(404, admin_missing_post.status().as_u16());
 
     // Invalid emoji names are rejected before the permission check.
     let invalid_emoji = f

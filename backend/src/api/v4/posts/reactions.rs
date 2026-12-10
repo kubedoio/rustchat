@@ -61,13 +61,18 @@ fn validate_emoji_name(emoji_name: &str) -> ApiResult<()> {
 
 /// Mattermost's `SessionHasPermissionToChannelByPost` falls back to the
 /// session's own permissions, so a system admin does not need a
-/// `channel_members` row to remove a reaction.
+/// `channel_members` row to remove a reaction. `DeleteReactionForPost` still
+/// loads the post first, so an unknown post id is a 404 for admins too.
 async fn check_remove_reaction_permission(
     state: &AppState,
     auth: &MmAuthUser,
     post_id: Uuid,
 ) -> ApiResult<()> {
     if auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        PostRepository::new(state.db.clone())
+            .get_post_channel_id_optional(post_id)
+            .await?
+            .ok_or(AppError::PostNotFound)?;
         return Ok(());
     }
 
@@ -242,9 +247,9 @@ pub(super) async fn remove_reaction_for_user(
     Ok(Json(serde_json::json!({"status": "OK"})))
 }
 
-/// `/users/{user_id}/posts/{post_id}/reactions/` has an empty emoji segment.
-/// Mattermost has no route for it and answers 404; without this explicit route
-/// RustChat's global v4 fallback would answer 501.
+/// `/users/.../reactions/` and `/users/.../reactions` carry no emoji segment.
+/// Mattermost has no route for either form and answers 404; without these
+/// explicit routes RustChat's global v4 fallback would answer 501.
 pub(super) async fn remove_reaction_empty_emoji() -> AppError {
     AppError::NotFound("Emoji not found".to_string())
 }

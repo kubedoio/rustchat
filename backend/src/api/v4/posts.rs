@@ -130,11 +130,19 @@ pub fn router(state: AppState) -> Router<AppState> {
             delete(remove_reaction_empty_emoji),
         )
         .route(
+            "/users/me/posts/{post_id}/reactions",
+            delete(remove_reaction_empty_emoji),
+        )
+        .route(
             "/users/{user_id}/posts/{post_id}/reactions/{emoji_name}",
             delete(remove_reaction_for_user),
         )
         .route(
             "/users/{user_id}/posts/{post_id}/reactions/",
+            delete(remove_reaction_empty_emoji),
+        )
+        .route(
+            "/users/{user_id}/posts/{post_id}/reactions",
             delete(remove_reaction_empty_emoji),
         )
         .route("/posts/{post_id}/reactions", get(get_reactions))
