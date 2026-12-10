@@ -3,13 +3,14 @@ use serde::Deserialize;
 
 use super::parse_request_body;
 use crate::api::AppState;
-use crate::auth::{build_auth_cookie, create_token_with_policy, verify_password};
+use crate::auth::{build_auth_cookie, verify_password};
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::models as mm;
 use crate::middleware::rate_limit::{self, RateLimitConfig};
 use crate::models::User;
 use crate::services::auth_config;
 use crate::services::oauth_token_exchange::{exchange_code_with_sso_verification, ExchangeError};
+use crate::services::session_issuance::issue_session_token;
 
 #[derive(Deserialize)]
 pub struct LoginRequest {
@@ -123,17 +124,21 @@ pub async fn login(
         .execute(&state.db)
         .await?;
 
-    // Generate token
-    let token = create_token_with_policy(
+    // Generate a durable, session-bound token.
+    let user_agent = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let token = issue_session_token(
+        &state,
         user.id,
         &user.email,
         &user.role,
         user.org_id,
-        &state.jwt_secret,
-        state.jwt_issuer.as_deref(),
-        state.jwt_audience.as_deref(),
-        state.jwt_expiry_hours,
-    )?;
+        user_agent,
+        None,
+    )
+    .await?
+    .token;
 
     let mm_user: mm::User = user.into();
 
@@ -247,16 +252,20 @@ pub async fn login_sso_code_exchange(
         }
     };
 
-    let token = create_token_with_policy(
+    let user_agent = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let token = issue_session_token(
+        &state,
         payload.user_id,
         &payload.email,
         &payload.role,
         payload.org_id,
-        &state.jwt_secret,
-        state.jwt_issuer.as_deref(),
-        state.jwt_audience.as_deref(),
-        state.jwt_expiry_hours,
-    )?;
+        user_agent,
+        None,
+    )
+    .await?
+    .token;
 
     Ok(Json(serde_json::json!({
         "token": token,

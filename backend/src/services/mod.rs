@@ -22,6 +22,7 @@ pub mod password_reset;
 pub mod posts;
 pub mod push_notifications;
 pub mod rate_limit;
+pub mod session_issuance;
 pub mod sync;
 pub mod team_membership;
 pub mod template_renderer;
