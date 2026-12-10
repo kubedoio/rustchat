@@ -204,6 +204,21 @@ async fn empty_handler() -> Json<Value> {
 """
 
 
+REAL_ONLY_SRC = """
+use axum::{routing::get, Json, Router};
+use serde_json::Value;
+
+pub fn router() -> Router<()> {
+    Router::new().route("/real", get(real_handler))
+}
+
+async fn real_handler() -> Json<Value> {
+    let value = load().await;
+    Ok(Json(value))
+}
+"""
+
+
 BARE_LITERAL_SRC = """
 use axum::{routing::get, Json, Router};
 use axum::response::IntoResponse;
@@ -613,7 +628,210 @@ mod tests {
         manifest["route_overrides"] = valid_override()
         code, stderr = self.run_validator(manifest, flags=("--strict",))
         self.assertEqual(code, 1)
-        self.assertIn("pending E1-T2", stderr)
+        self.assertIn(
+            "strict mode: 4 unsupported route overrides are still success-shaped stubs",
+            stderr,
+        )
+
+    def test_partial_override_with_contract_test_passes_check_and_strict(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "status": "partial",
+                "enforced": False,
+                "reason": "returns the Mattermost status-only success envelope",
+                "contract_test": "api_v4_real::test_real_contract",
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 0, stderr)
+        code, stderr = self.run_validator(
+            manifest, source=REAL_ONLY_SRC, flags=("--strict",)
+        )
+        self.assertEqual(code, 0, stderr)
+
+    def test_unsupported_override_forbids_contract_test(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "not implemented",
+                "contract_test": "api_v4_real::test_real_contract",
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route_overrides['GET /real'] (unsupported) forbids contract_test",
+            stderr,
+        )
+
+    def test_non_partial_override_forbids_contract_test(self) -> None:
+        # Only `partial` overrides may name a contract_test; a supported
+        # override is already an invalid status, but the schema must also say
+        # plainly that contract_test is not allowed there.
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "status": "supported",
+                "enforced": False,
+                "reason": "claims full support",
+                "contract_test": "api_v4_real::test_real_contract",
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route_overrides['GET /real'] (supported) forbids contract_test",
+            stderr,
+        )
+
+    def test_partial_override_rejects_non_string_contract_test(self) -> None:
+        # An explicit JSON null is a present value, not an absent field.
+        for value in (None, 1, True, ["api_v4_real::test_real_contract"]):
+            with self.subTest(value=value):
+                manifest = base_manifest()
+                manifest["route_overrides"] = {
+                    "GET /real": {
+                        "status": "partial",
+                        "enforced": False,
+                        "reason": "returns the Mattermost status-only envelope",
+                        "contract_test": value,
+                    }
+                }
+                code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "route_overrides['GET /real'] contract_test must be a "
+                    "string when present",
+                    stderr,
+                )
+
+    def test_partial_override_rejects_blank_contract_test(self) -> None:
+        for value in ("", "   ", "\t\n"):
+            with self.subTest(value=value):
+                manifest = base_manifest()
+                manifest["route_overrides"] = {
+                    "GET /real": {
+                        "status": "partial",
+                        "enforced": False,
+                        "reason": "returns the Mattermost status-only envelope",
+                        "contract_test": value,
+                    }
+                }
+                code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "route_overrides['GET /real'] contract_test must be a "
+                    "non-empty string",
+                    stderr,
+                )
+
+    def test_partial_override_rejects_surrounding_whitespace(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "status": "partial",
+                "enforced": False,
+                "reason": "returns the Mattermost status-only envelope",
+                "contract_test": " api_v4_real::test_real_contract ",
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route_overrides['GET /real'] contract_test must not have "
+            "surrounding whitespace",
+            stderr,
+        )
+
+    def test_unsupported_override_with_null_contract_test_is_rejected(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "status": "unsupported",
+                "enforced": False,
+                "reason": "not implemented",
+                "contract_test": None,
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route_overrides['GET /real'] (unsupported) forbids contract_test",
+            stderr,
+        )
+        self.assertIn(
+            "route_overrides['GET /real'] contract_test must be a string "
+            "when present",
+            stderr,
+        )
+
+    def test_missing_status_with_contract_test_does_not_forbid(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "enforced": False,
+                "reason": "status omitted",
+                "contract_test": "api_v4_real::test_real_contract",
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn("has invalid status None", stderr)
+        self.assertNotIn("forbids contract_test", stderr)
+
+    def test_invalid_status_with_contract_test_does_not_forbid(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "status": "bogus",
+                "enforced": False,
+                "reason": "status is invalid",
+                "contract_test": "api_v4_real::test_real_contract",
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn("has invalid status 'bogus'", stderr)
+        self.assertNotIn("forbids contract_test", stderr)
+
+    def test_partial_override_without_contract_test_fails_strict(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "status": "partial",
+                "enforced": False,
+                "reason": "returns the Mattermost status-only success envelope",
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 0, stderr)
+        code, stderr = self.run_validator(
+            manifest, source=REAL_ONLY_SRC, flags=("--strict",)
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "strict mode: 1 partial route overrides have no contract test", stderr
+        )
+
+    def test_enforced_partial_with_contract_test_still_requires_501(self) -> None:
+        manifest = base_manifest()
+        manifest["route_overrides"] = {
+            "GET /real": {
+                "status": "partial",
+                "enforced": True,
+                "reason": "returns the Mattermost status-only success envelope",
+                "contract_test": "api_v4_real::test_real_contract",
+            }
+        }
+        code, stderr = self.run_validator(manifest, source=REAL_ONLY_SRC)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route override `GET /real` is enforced but its handler is success-shaped",
+            stderr,
+        )
 
     def test_fabricated_placeholder_payloads_require_override(self) -> None:
         code, stderr = self.run_validator(base_manifest(), source=FABRICATED_SRC)
