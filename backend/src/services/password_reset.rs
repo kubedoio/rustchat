@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::auth::hash_password;
 use crate::error::AppError;
 use crate::models::email::EmailPriority;
+use crate::repositories::SessionRepository;
 use crate::services::email_service::{EmailService, EnqueueOptions};
 
 /// Token validity duration (60 minutes for password reset)
@@ -317,12 +318,18 @@ pub async fn validate_token(
     }
 }
 
-/// Reset password with token
+/// Reset password with token.
+///
+/// The token consumption, password update, token-version bump, and session
+/// revocation all commit in the transaction opened for the locked token row.
+/// Returns the user id and the new token version so the caller can publish the
+/// revocation fence after commit. A revocation failure rolls the password and
+/// token consumption back, leaving the token retryable.
 pub async fn reset_password(
     db: &PgPool,
     token: &str,
     new_password: &str,
-) -> Result<Uuid, PasswordResetError> {
+) -> Result<(Uuid, i64), PasswordResetError> {
     // Use the same policy source and validation logic as registration.
     let auth_config = crate::services::auth_config::get_password_rules(db)
         .await
@@ -378,7 +385,7 @@ pub async fn reset_password(
         PasswordResetError::Internal("Token validation failed".to_string())
     })?;
 
-    let (user_id, email, stored_hash, used_at, expires_at, purpose) = match result {
+    let (user_id, _email, stored_hash, used_at, expires_at, purpose) = match result {
         Some(r) => r,
         None => return Err(PasswordResetError::TokenNotFound),
     };
@@ -448,13 +455,23 @@ pub async fn reset_password(
         PasswordResetError::Internal("Failed to update password".to_string())
     })?;
 
+    // Bump the token version and revoke sessions in the same transaction, so
+    // a failure rolls the consumed token and the new password back as well.
+    let new_version =
+        SessionRepository::bump_version_and_revoke_all_tx(&mut tx, user_id, "password_reset")
+            .await
+            .map_err(|e| {
+                error!("Session revocation failed: {}", e);
+                PasswordResetError::Internal("Failed to revoke sessions".to_string())
+            })?;
+
     tx.commit().await.map_err(|e| {
         error!("Transaction commit failed: {}", e);
         PasswordResetError::Internal("Database error".to_string())
     })?;
 
-    info!("Password reset successful for user {} ({})", user_id, email);
-    Ok(user_id)
+    info!("Password reset successful");
+    Ok((user_id, new_version))
 }
 
 /// Check if user needs password setup (invited users without password)

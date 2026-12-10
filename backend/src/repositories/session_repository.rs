@@ -4,7 +4,7 @@
 //! Authoritative validity is decided by [`SessionRepository::get_active_session`],
 //! which combines the session row with the user row in a single query.
 
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres};
 use uuid::Uuid;
 
 use crate::models::session::{NewUserSession, UserSession};
@@ -141,5 +141,44 @@ impl<'a> SessionRepository<'a> {
         .bind(user_id)
         .fetch_one(self.pool)
         .await
+    }
+
+    /// Bump `users.token_version` and revoke every active session inside a
+    /// caller-owned transaction.
+    ///
+    /// Password change/reset must never leave a session at a pre-bump version:
+    /// validation requires `session.token_version == users.token_version`, so
+    /// the fence, the password hash, and the row revocation all commit or roll
+    /// back together. Returns the new token version for the revocation publish.
+    pub async fn bump_version_and_revoke_all_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        user_id: Uuid,
+        reason: &str,
+    ) -> Result<i64, sqlx::Error> {
+        let token_version: i64 = sqlx::query_scalar(
+            r#"
+            UPDATE users
+            SET token_version = token_version + 1
+            WHERE id = $1
+            RETURNING token_version
+            "#,
+        )
+        .bind(user_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            UPDATE user_sessions
+            SET revoked_at = NOW(), revoked_reason = $2
+            WHERE user_id = $1 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(user_id)
+        .bind(reason)
+        .execute(&mut **tx)
+        .await?;
+
+        Ok(token_version)
     }
 }

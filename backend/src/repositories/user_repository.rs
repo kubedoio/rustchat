@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres};
 use uuid::Uuid;
 
 use crate::models::User;
@@ -307,6 +307,24 @@ impl<'a> UserRepository<'a> {
             .bind(password_hash)
             .bind(id)
             .execute(self.pool)
+            .await
+            .map(|_| ())
+    }
+
+    /// Set a new password hash inside a caller-owned transaction.
+    ///
+    /// Password change/reset commits this update together with the token
+    /// version bump and session revocation, so a later failure rolls the
+    /// password back instead of leaving it active without revocation.
+    pub async fn update_password_hash_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        password_hash: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2")
+            .bind(password_hash)
+            .bind(id)
+            .execute(&mut **tx)
             .await
             .map(|_| ())
     }

@@ -78,3 +78,71 @@ pub async fn record_logout_audit(state: &AppState, user_id: Uuid, sid: Option<Uu
         );
     }
 }
+
+/// Map a password-change transaction failure to 503.
+///
+/// The handler's password write, version bump, and session revocation share
+/// one transaction, so any database failure rolls all of them back. Database
+/// unavailability is reported as 503 (retryable), not 500, and the error is
+/// logged without identifiers.
+pub fn password_change_db_error(error: sqlx::Error) -> AppError {
+    tracing::error!(%error, "password-change transaction failed");
+    AppError::ServiceUnavailable("password change unavailable".to_string())
+}
+
+/// Publish the `auth:revoke` fence after a password transaction committed.
+///
+/// The version bump and row revocation committed with the password write; this
+/// only propagates the new version so every node moves its `uver:{user_id}`
+/// fence and warm `sess:{sid}` entries stop validating. `acting_sid` is the
+/// session that performed the change when one exists, so its warm entry is
+/// tombstoned too. An admin reset passes `None` because the admin's session
+/// must survive; the version fence revokes the target's warm entries.
+///
+/// A publish failure after commit returns 503: the password change is durable
+/// but other nodes may keep a warm cache for up to the 60s TTL.
+pub async fn publish_password_change_revocation(
+    state: &AppState,
+    user_id: Uuid,
+    acting_sid: Option<Uuid>,
+    reason: &str,
+    new_version: i64,
+) -> Result<(), AppError> {
+    publish_revoke(
+        &state.redis,
+        acting_sid.unwrap_or_else(Uuid::new_v4),
+        user_id,
+        reason,
+        Some(new_version),
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "failed to publish password-change session revocation");
+        AppError::ServiceUnavailable("session revocation unavailable".to_string())
+    })
+}
+
+/// Record an `auth.password_change` audit row.
+///
+/// `detail` distinguishes the path that performed the change: `self`, `admin`,
+/// or `token`. Audit failure only warns: the password and revocation are
+/// already committed.
+pub async fn record_password_change_audit(
+    state: &AppState,
+    actor_user_id: Uuid,
+    target_user_id: Uuid,
+    detail: &str,
+) {
+    if let Err(error) = audit(
+        &state.db,
+        Some(actor_user_id),
+        AuditAction::PasswordChange,
+        "user",
+        Some(target_user_id),
+        json!({ "via": detail }),
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to record auth.password_change audit entry");
+    }
+}

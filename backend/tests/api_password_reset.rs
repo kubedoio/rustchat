@@ -22,8 +22,8 @@ use common::spawn_app;
 // ============================================
 
 async fn create_test_user(db: &PgPool, email: &str) -> (Uuid, String) {
-    let user_id = Uuid::new_v4();
-    let username = format!("user_{}", user_id.to_string().split('-').next().unwrap());
+    let row_id = Uuid::new_v4();
+    let username = format!("user_{}", row_id.to_string().split('-').next().unwrap());
     let password_hash = "$argon2id$v=19$m=19456,t=2,p=1$..."; // Dummy hash
 
     sqlx::query(
@@ -37,7 +37,7 @@ async fn create_test_user(db: &PgPool, email: &str) -> (Uuid, String) {
         RETURNING id
         "#,
     )
-    .bind(user_id)
+    .bind(row_id)
     .bind(&username)
     .bind(email)
     .bind(password_hash)
@@ -46,7 +46,7 @@ async fn create_test_user(db: &PgPool, email: &str) -> (Uuid, String) {
     .await
     .expect("Failed to create test user");
 
-    (user_id, username)
+    (row_id, username)
 }
 
 async fn setup_mail_provider(db: &PgPool) {
@@ -213,7 +213,7 @@ async fn test_password_reset_full_flow() {
     let reset_result = reset_password(&app.db_pool, test_token, new_password).await;
 
     assert!(reset_result.is_ok());
-    assert_eq!(reset_result.unwrap(), user_id);
+    assert_eq!(reset_result.unwrap().0, user_id);
 
     // Step 5: Verify token is now marked as used
     let used_at: Option<chrono::DateTime<chrono::Utc>> =

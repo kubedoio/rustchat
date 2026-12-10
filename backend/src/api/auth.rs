@@ -23,6 +23,9 @@ use crate::services::password_reset::{
     request_password_reset, reset_password, validate_token, PasswordResetError,
 };
 use crate::services::session_issuance::issue_session_token;
+use crate::services::session_revocation::{
+    publish_password_change_revocation, record_password_change_audit,
+};
 use crate::services::turnstile;
 
 /// Build auth routes
@@ -752,11 +755,26 @@ async fn reset_password_handler(
     Json(input): Json<ResetPasswordRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     match reset_password(&state.db, &input.token, &input.new_password).await {
-        Ok(user_id) => Ok(Json(serde_json::json!({
-            "success": true,
-            "message": "Password reset successful",
-            "user_id": user_id.to_string()
-        }))),
+        Ok((user_id, new_version)) => {
+            // The service committed the token consumption, password update,
+            // version bump, and session revocation together. Only the Redis
+            // fence is published here, after commit.
+            publish_password_change_revocation(
+                &state,
+                user_id,
+                None,
+                "password_reset",
+                new_version,
+            )
+            .await?;
+            record_password_change_audit(&state, user_id, user_id, "token").await;
+
+            Ok(Json(serde_json::json!({
+                "success": true,
+                "message": "Password reset successful",
+                "user_id": user_id.to_string()
+            })))
+        }
         Err(
             PasswordResetError::TokenNotFound
             | PasswordResetError::TokenExpired
@@ -768,8 +786,10 @@ async fn reset_password_handler(
             None,
         )),
         Err(e) => {
-            tracing::error!("Password reset error: {}", e);
-            Err(AppError::Internal("Failed to reset password".to_string()))
+            tracing::error!(error = %e, "password reset failed");
+            Err(AppError::ServiceUnavailable(
+                "Failed to reset password".to_string(),
+            ))
         }
     }
 }
