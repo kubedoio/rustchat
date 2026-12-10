@@ -7,6 +7,7 @@ use crate::api::v4::extractors::MmAuthUser;
 use crate::api::AppState;
 use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
+use crate::mattermost_compat::id::parse_mm_or_uuid;
 use axum::{
     extract::{Path, State},
     http::{HeaderValue, StatusCode},
@@ -259,20 +260,20 @@ pub(crate) fn unsupported(detailed_error: &str) -> Response {
 // ==========================================
 
 // AI
-async fn get_ai_agents(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_ai_agents(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("agents"))
 }
-async fn get_ai_services(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_ai_services(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("agents"))
 }
-async fn get_agents(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_agents(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("agents"))
 }
-async fn get_agents_status(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn get_agents_status(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("agents"))
 }
-async fn get_llm_services(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_llm_services(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("agents"))
 }
 
 /// Reject callers without `system:manage` before a compatibility stub returns
@@ -542,29 +543,20 @@ async fn sync_ldap_user_group_sync_memberships(
 }
 
 // Recaps
-async fn get_recaps(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+//
+// Recaps are absent from the Mattermost 9.5 reference; the E1-T2b
+// specification therefore gates them on a valid session only.
+async fn get_recaps(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("recaps"))
 }
-async fn get_recap(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn get_recap(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("recaps"))
 }
-async fn mark_recap_read(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+async fn mark_recap_read(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("recaps"))
 }
-async fn regenerate_recap(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+async fn regenerate_recap(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("recaps"))
 }
 
 // SAML
@@ -633,26 +625,26 @@ async fn reset_saml_auth_data(
 }
 
 // Shared Channels
+//
+// `/sharedchannels/{team_id}` mirrors the Mattermost 9.5 `PermissionViewTeam`
+// gate: the caller must be a member of the requested team. The other shared
+// channel routes are session-only: `remote_info` is additionally gated on
+// remote-cluster support in Mattermost, and `{channel_id}/remotes` is absent
+// from the 9.5 reference, so the E1-T2b specification uses a session gate.
 async fn get_shared_channels(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Path(_id): Path<String>,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+    state: State<AppState>,
+    auth: MmAuthUser,
+    Path(team_id): Path<String>,
+) -> ApiResult<Response> {
+    let team_id = parse_mm_or_uuid(&team_id).ok_or(AppError::InvalidTeamId)?;
+    crate::api::v4::teams::ensure_team_member(&state, team_id, auth.user_id).await?;
+    Ok(unsupported("shared_channels"))
 }
-async fn get_remote_cluster_info(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Path(_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn get_remote_cluster_info(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("shared_channels"))
 }
-async fn get_channel_remotes(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Path(_id): Path<String>,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_channel_remotes(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("shared_channels"))
 }
 async fn can_dm_user(
     _s: State<AppState>,
@@ -745,10 +737,11 @@ async fn get_user_channel_policies(
 ) -> ApiResult<Response> {
     Ok(unsupported("data_retention"))
 }
-async fn submit_nps(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Json(_f): Json<Value>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+
+// NPS
+//
+// NPS is not a Mattermost 9.5 core API route; the E1-T2b program therefore
+// gates this RustChat compatibility route on a valid session only.
+async fn submit_nps(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Response> {
+    Ok(unsupported("nps"))
 }
