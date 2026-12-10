@@ -320,6 +320,15 @@ const DETAIL_TERMS_OF_SERVICE: &str = "terms_of_service";
 const DETAIL_TYPING: &str = "typing";
 const DETAIL_NOTIFICATIONS: &str = "notifications";
 const DETAIL_USER_AUTH: &str = "user_auth";
+const DETAIL_BRAND_IMAGE: &str = "brand_image";
+const DETAIL_CLOUD_PRODUCTS: &str = "cloud_products";
+const DETAIL_CLOUD_CUSTOMER: &str = "cloud_customer";
+const DETAIL_CLOUD_SUBSCRIPTION: &str = "cloud_subscription";
+const DETAIL_CLOUD_INSTALLATION: &str = "cloud_installation";
+const DETAIL_CLOUD_PREVIEW: &str = "cloud_preview";
+const DETAIL_CLOUD_PAYMENT: &str = "cloud_payment";
+const DETAIL_CLOUD_LIMITS: &str = "cloud_limits";
+const DETAIL_CLOUD_WEBHOOK: &str = "cloud_webhook";
 const DETAIL_ANALYTICS: &str = "analytics";
 const DETAIL_CONFIG_RELOAD: &str = "config_reload";
 const DETAIL_CACHE_INVALIDATION: &str = "cache_invalidation";
@@ -1534,4 +1543,157 @@ async fn authenticated_system_stubs_return_501() {
         malformed.status().as_u16(),
         "a malformed team id is a client error"
     );
+}
+
+/// malformed JSON is still forbidden rather than a 400.
+#[tokio::test]
+async fn system_manage_cloud_and_brand_stubs_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (
+            reqwest::Method::POST,
+            "/api/v4/brand/image",
+            DETAIL_BRAND_IMAGE,
+        ),
+        (
+            reqwest::Method::DELETE,
+            "/api/v4/brand/image",
+            DETAIL_BRAND_IMAGE,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/cloud/customer",
+            DETAIL_CLOUD_CUSTOMER,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/cloud/subscription/invoices",
+            DETAIL_CLOUD_SUBSCRIPTION,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/cloud/installation",
+            DETAIL_CLOUD_INSTALLATION,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/cloud/payment",
+            DETAIL_CLOUD_PAYMENT,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/cloud/payment/confirm",
+            DETAIL_CLOUD_PAYMENT,
+        ),
+        (
+            reqwest::Method::PUT,
+            "/api/v4/cloud/customer/address",
+            DETAIL_CLOUD_CUSTOMER,
+        ),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    // A malformed body must not win over the authorization gate.
+    let malformed_member = app
+        .api_client
+        .post(format!("{}/api/v4/cloud/payment", app.address))
+        .header("Authorization", &member_auth)
+        .header("content-type", "application/json")
+        .body("{not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(malformed_member, "/api/v4/cloud/payment").await;
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+
+    let malformed_admin = app
+        .api_client
+        .post(format!("{}/api/v4/cloud/payment", app.address))
+        .header("Authorization", &admin_auth)
+        .header("content-type", "application/json")
+        .body("{not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(malformed_admin, DETAIL_CLOUD_PAYMENT).await;
+}
+
+/// These cloud stubs only require a session in Mattermost 9.5: the webhook
+/// uses a cloud API key that is unavailable in this build, and the others have
+/// no permission check (billing permission only selects sanitized data for
+/// products/subscription). Members get the standard 501; anonymous callers
+/// must still be unauthenticated, not 501.
+#[tokio::test]
+async fn session_only_cloud_stubs_return_501() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, _email, _password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+    let anonymous = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (
+            reqwest::Method::GET,
+            "/api/v4/cloud/limits",
+            DETAIL_CLOUD_LIMITS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/cloud/products",
+            DETAIL_CLOUD_PRODUCTS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/cloud/subscription",
+            DETAIL_CLOUD_SUBSCRIPTION,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/cloud/preview/modal_data",
+            DETAIL_CLOUD_PREVIEW,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/cloud/webhook",
+            DETAIL_CLOUD_WEBHOOK,
+        ),
+    ];
+
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &member_auth, method.clone(), path, detailed_error).await;
+    }
+
+    for (method, path, _detailed_error) in routes {
+        let request = anonymous.request(method.clone(), format!("{}{path}", app.address));
+        let request = if *method == reqwest::Method::POST {
+            request.json(&json!({}))
+        } else {
+            request
+        };
+        let response = request.send().await.unwrap();
+        assert_eq!(
+            401,
+            response.status().as_u16(),
+            "anonymous caller must be unauthenticated on {path}"
+        );
+    }
 }

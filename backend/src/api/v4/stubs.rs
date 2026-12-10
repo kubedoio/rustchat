@@ -5,7 +5,8 @@
 
 use crate::api::v4::extractors::MmAuthUser;
 use crate::api::AppState;
-use crate::error::ApiResult;
+use crate::auth::policy::permissions;
+use crate::error::{ApiResult, AppError};
 use axum::{
     extract::{Path, State},
     http::{HeaderValue, StatusCode},
@@ -274,75 +275,86 @@ async fn get_llm_services(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json
     Ok(Json(vec![]))
 }
 
+/// Reject callers without `system:manage` before a compatibility stub returns
+/// its standard 501. Unsupported system-admin routes must still forbid plain
+/// members rather than advertise the endpoint as merely unimplemented.
+fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Insufficient permissions to manage system settings".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 // Brand
+//
+// Mattermost 9.5 serves the brand image without a permission check
+// (`APIHandlerTrustRequester`) and answers 404 when no custom image is
+// configured, which is an honest answer rather than a success-shaped stub.
 async fn get_brand_image(_s: State<AppState>) -> ApiResult<axum::response::Response> {
     Ok((StatusCode::NOT_FOUND, "No brand image").into_response())
 }
-async fn upload_brand_image(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-) -> ApiResult<(StatusCode, Json<Value>)> {
-    Ok((StatusCode::CREATED, Json(json!({"status": "OK"}))))
+async fn upload_brand_image(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("brand_image"))
 }
-async fn delete_brand_image(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+async fn delete_brand_image(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("brand_image"))
 }
 
 // Cloud
-async fn get_cloud_limits(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+//
+// Mattermost 9.5 requires `SysconsoleWriteBilling` for cloud mutations
+// (`POST /cloud/payment*`, `PUT /cloud/customer/address`),
+// `SysconsoleReadBilling` for the customer and subscription-invoice reads,
+// and `SysconsoleReadIPFilters` for installation; all map to RustChat's
+// `SYSTEM_MANAGE`.
+// `GET /cloud/limits`, `/cloud/products`, `/cloud/subscription`, and
+// `/cloud/preview/modal_data` only require a session, and the webhook's
+// cloud API key is unavailable in this build, so it uses a session too.
+async fn get_cloud_limits(_a: MmAuthUser) -> ApiResult<axum::response::Response> {
+    Ok(unsupported("cloud_limits"))
 }
-async fn get_cloud_products(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_cloud_products(_a: MmAuthUser) -> ApiResult<axum::response::Response> {
+    Ok(unsupported("cloud_products"))
 }
-async fn create_cloud_payment_info(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Json(_b): Json<Value>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn create_cloud_payment_info(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("cloud_payment"))
 }
-async fn confirm_cloud_payment(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Json(_b): Json<Value>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+async fn confirm_cloud_payment(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("cloud_payment"))
 }
-async fn get_cloud_customer(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn get_cloud_customer(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("cloud_customer"))
 }
-async fn update_cloud_customer_address(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Json(_b): Json<Value>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn update_cloud_customer_address(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("cloud_customer"))
 }
-async fn get_cloud_subscription(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn get_cloud_subscription(_a: MmAuthUser) -> ApiResult<axum::response::Response> {
+    Ok(unsupported("cloud_subscription"))
 }
-async fn get_cloud_installation(_s: State<AppState>, _a: MmAuthUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn get_cloud_installation(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("cloud_installation"))
 }
-async fn get_cloud_subscription_invoices(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(vec![]))
+async fn get_cloud_subscription_invoices(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("cloud_subscription"))
 }
-async fn cloud_webhook(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-    Json(_b): Json<Value>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"status": "OK"})))
+/// Mattermost 9.5 requires a cloud API key here (`CloudAPIKeyRequired`).
+/// RustChat has no cloud API key mechanism, so a session is the closest
+/// available gate.
+async fn cloud_webhook(_a: MmAuthUser) -> ApiResult<axum::response::Response> {
+    Ok(unsupported("cloud_webhook"))
 }
-async fn get_cloud_preview_modal_data(
-    _s: State<AppState>,
-    _a: MmAuthUser,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({})))
+async fn get_cloud_preview_modal_data(_a: MmAuthUser) -> ApiResult<axum::response::Response> {
+    Ok(unsupported("cloud_preview"))
 }
 
 // Cluster
