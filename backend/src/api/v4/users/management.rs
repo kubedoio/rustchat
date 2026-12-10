@@ -8,9 +8,9 @@ use crate::auth::{hash_password, verify_password};
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::parse_mm_or_uuid;
 use crate::models::User;
-use crate::repositories::{SystemRepository, UserRepository};
+use crate::repositories::{SessionRepository, SystemRepository, UserRepository};
 use crate::services::session_revocation::{
-    record_password_change_audit, revoke_all_after_password_change,
+    password_change_db_error, publish_password_change_revocation, record_password_change_audit,
 };
 
 #[derive(Deserialize)]
@@ -152,18 +152,28 @@ pub async fn update_user_password(
     }
 
     let new_hash = hash_password(&input.new_password)?;
-    UserRepository::new(&state.db)
-        .update_password_hash(user_id, &new_hash)
-        .await?;
+
+    // Password, token-version fence, and session revocation commit together.
+    // A failure in any of them rolls the password back too.
+    let mut tx = state.db.begin().await.map_err(password_change_db_error)?;
+    UserRepository::update_password_hash_tx(&mut tx, user_id, &new_hash)
+        .await
+        .map_err(password_change_db_error)?;
+    let new_version =
+        SessionRepository::bump_version_and_revoke_all_tx(&mut tx, user_id, "password_change")
+            .await
+            .map_err(password_change_db_error)?;
+    tx.commit().await.map_err(password_change_db_error)?;
 
     // Every session, including the one that performed a self-service change,
-    // is revoked at the new token version. An admin reset only touches the
-    // target: `None` keeps the admin's own session out of the tombstone.
-    revoke_all_after_password_change(
+    // was revoked at the new token version. An admin reset passes `None` so
+    // the admin's own session is not tombstoned.
+    publish_password_change_revocation(
         &state,
         user_id,
         if is_self { auth.sid } else { None },
         "password_change",
+        new_version,
     )
     .await?;
 

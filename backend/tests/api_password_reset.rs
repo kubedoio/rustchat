@@ -213,7 +213,7 @@ async fn test_password_reset_full_flow() {
     let reset_result = reset_password(&app.db_pool, test_token, new_password).await;
 
     assert!(reset_result.is_ok());
-    assert_eq!(reset_result.unwrap(), user_id);
+    assert_eq!(reset_result.unwrap().0, user_id);
 
     // Step 5: Verify token is now marked as used
     let used_at: Option<chrono::DateTime<chrono::Utc>> =

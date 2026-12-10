@@ -79,32 +79,35 @@ pub async fn record_logout_audit(state: &AppState, user_id: Uuid, sid: Option<Uu
     }
 }
 
-/// Invalidate every session for `user_id` after a password change or reset.
+/// Map a password-change transaction failure to 503.
 ///
-/// The version bump and row revocation commit together (see
-/// [`SessionRepository::bump_version_and_revoke_all`]); the `auth:revoke` event
-/// is published afterwards with `current_version = Some(new_version)` so every
-/// node moves its `uver:{user_id}` fence. `acting_sid` is the session that
-/// performed the change when one exists, so its warm `sess:{sid}` entry is
+/// The handler's password write, version bump, and session revocation share
+/// one transaction, so any database failure rolls all of them back. Database
+/// unavailability is reported as 503 (retryable), not 500, and the error is
+/// logged without identifiers.
+pub fn password_change_db_error(error: sqlx::Error) -> AppError {
+    tracing::error!(%error, "password-change transaction failed");
+    AppError::ServiceUnavailable("password change unavailable".to_string())
+}
+
+/// Publish the `auth:revoke` fence after a password transaction committed.
+///
+/// The version bump and row revocation committed with the password write; this
+/// only propagates the new version so every node moves its `uver:{user_id}`
+/// fence and warm `sess:{sid}` entries stop validating. `acting_sid` is the
+/// session that performed the change when one exists, so its warm entry is
 /// tombstoned too. An admin reset passes `None` because the admin's session
-/// must survive; the version fence is what revokes the target's warm entries.
+/// must survive; the version fence revokes the target's warm entries.
 ///
-/// Dependency failure returns 503 rather than 500: the request, not the
-/// service, is available and the caller may retry.
-pub async fn revoke_all_after_password_change(
+/// A publish failure after commit returns 503: the password change is durable
+/// but other nodes may keep a warm cache for up to the 60s TTL.
+pub async fn publish_password_change_revocation(
     state: &AppState,
     user_id: Uuid,
     acting_sid: Option<Uuid>,
     reason: &str,
+    new_version: i64,
 ) -> Result<(), AppError> {
-    let new_version = SessionRepository::new(&state.db)
-        .bump_version_and_revoke_all(user_id, reason)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "failed to persist password-change session revocation");
-            AppError::ServiceUnavailable("session revocation unavailable".to_string())
-        })?;
-
     publish_revoke(
         &state.redis,
         acting_sid.unwrap_or_else(Uuid::new_v4),
@@ -116,9 +119,7 @@ pub async fn revoke_all_after_password_change(
     .map_err(|error| {
         tracing::error!(%error, "failed to publish password-change session revocation");
         AppError::ServiceUnavailable("session revocation unavailable".to_string())
-    })?;
-
-    Ok(())
+    })
 }
 
 /// Record an `auth.password_change` audit row.

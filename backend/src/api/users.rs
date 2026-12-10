@@ -15,9 +15,9 @@ use crate::error::{ApiResult, AppError};
 use crate::models::{
     normalize_avatar_url, validate_username_token, ChangePassword, UpdateUser, User, UserResponse,
 };
-use crate::repositories::UserRepository;
+use crate::repositories::{SessionRepository, UserRepository};
 use crate::services::session_revocation::{
-    record_password_change_audit, revoke_all_after_password_change,
+    password_change_db_error, publish_password_change_revocation, record_password_change_audit,
 };
 
 /// User status response
@@ -273,13 +273,23 @@ async fn change_password(
     // Hash and update
     let new_hash = hash_password(&input.new_password)?;
 
-    UserRepository::new(&state.db)
-        .update_password_hash(id, &new_hash)
-        .await?;
+    // Password, token-version fence, and session revocation commit together.
+    // Any failure rolls the password back instead of leaving it active while
+    // old sessions survive.
+    let mut tx = state.db.begin().await.map_err(password_change_db_error)?;
+    UserRepository::update_password_hash_tx(&mut tx, id, &new_hash)
+        .await
+        .map_err(password_change_db_error)?;
+    let new_version =
+        SessionRepository::bump_version_and_revoke_all_tx(&mut tx, id, "password_change")
+            .await
+            .map_err(password_change_db_error)?;
+    tx.commit().await.map_err(password_change_db_error)?;
 
     // Revoke every session for this user, including the one that performed the
     // change, and fence the token version so old tokens cannot validate.
-    revoke_all_after_password_change(&state, id, auth.sid, "password_change").await?;
+    publish_password_change_revocation(&state, id, auth.sid, "password_change", new_version)
+        .await?;
     record_password_change_audit(&state, auth.user_id, id, "self").await;
 
     Ok(Json(

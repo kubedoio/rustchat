@@ -497,3 +497,142 @@ async fn revocation_publish_failure_returns_503_not_200() {
         "DB revocation still stops the token when Redis is unavailable"
     );
 }
+
+fn failure_function(user_id: Uuid) -> String {
+    format!("fail_sessions_{}", user_id.simple())
+}
+
+async fn install_revocation_failure(app: &TestApp, user_id: Uuid) {
+    let name = failure_function(user_id);
+    sqlx::query(&format!(
+        "CREATE FUNCTION {name}() RETURNS trigger AS $$ \
+         BEGIN RAISE EXCEPTION 'injected revocation failure'; END; $$ LANGUAGE plpgsql"
+    ))
+    .execute(&app.db_pool)
+    .await
+    .expect("create failure function");
+    sqlx::query(&format!(
+        "CREATE TRIGGER {name} BEFORE UPDATE ON user_sessions \
+         FOR EACH ROW WHEN (OLD.user_id = '{user_id}') EXECUTE FUNCTION {name}()"
+    ))
+    .execute(&app.db_pool)
+    .await
+    .expect("create failure trigger");
+}
+
+async fn drop_revocation_failure(app: &TestApp, user_id: Uuid) {
+    let name = failure_function(user_id);
+    sqlx::query(&format!("DROP TRIGGER IF EXISTS {name} ON user_sessions"))
+        .execute(&app.db_pool)
+        .await
+        .expect("drop failure trigger");
+    sqlx::query(&format!("DROP FUNCTION IF EXISTS {name}()"))
+        .execute(&app.db_pool)
+        .await
+        .expect("drop failure function");
+}
+
+#[tokio::test]
+async fn revocation_db_failure_rolls_back_v4_change() {
+    let app = spawn_app().await;
+    let member = register_member(&app, "pwrollback").await;
+    let version_before = token_version(&app, member.id).await;
+    let access = v4_login(&app, &member).await;
+    assert_eq!(200, get_me(&app, &access).await);
+    let active_before = active_session_count(&app, member.id).await;
+
+    install_revocation_failure(&app, member.id).await;
+    let new_password = strong_password();
+    let response = v4_change_password(
+        &app,
+        &access,
+        member.id,
+        Some(&member.password),
+        &new_password,
+    )
+    .await;
+    drop_revocation_failure(&app, member.id).await;
+
+    assert_eq!(
+        503,
+        response.status().as_u16(),
+        "transaction failure is 503"
+    );
+    assert_eq!(version_before, token_version(&app, member.id).await);
+    assert_eq!(
+        active_before,
+        active_session_count(&app, member.id).await,
+        "no session row was revoked"
+    );
+    assert_eq!(
+        200,
+        get_me(&app, &access).await,
+        "old bearer survives the rollback"
+    );
+    assert_eq!(
+        200,
+        v4_login_response(&app, &member.email, &member.password)
+            .await
+            .status()
+            .as_u16(),
+        "old password was rolled back"
+    );
+    assert_eq!(
+        401,
+        v4_login_response(&app, &member.email, &new_password)
+            .await
+            .status()
+            .as_u16(),
+        "new password was not committed"
+    );
+}
+
+#[tokio::test]
+async fn revocation_db_failure_rolls_back_token_reset() {
+    let app = spawn_app().await;
+    let member = register_member(&app, "resetrollback").await;
+    let version_before = token_version(&app, member.id).await;
+    let access = v4_login(&app, &member).await;
+    assert_eq!(200, get_me(&app, &access).await);
+    let active_before = active_session_count(&app, member.id).await;
+
+    let reset_token = format!("reset-{}", Uuid::new_v4().simple());
+    insert_reset_token(&app, &member, &reset_token).await;
+    let new_password = strong_password();
+
+    install_revocation_failure(&app, member.id).await;
+    assert_eq!(
+        503,
+        reset_password_via_api(&app, &reset_token, &new_password).await
+    );
+    drop_revocation_failure(&app, member.id).await;
+
+    let used_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT used_at FROM password_reset_tokens WHERE user_id = $1")
+            .bind(member.id)
+            .fetch_one(&app.db_pool)
+            .await
+            .expect("read token state");
+    assert!(used_at.is_none(), "reset token rolled back to unused");
+    assert_eq!(version_before, token_version(&app, member.id).await);
+    assert_eq!(
+        active_before,
+        active_session_count(&app, member.id).await,
+        "no session row was revoked"
+    );
+    assert_eq!(200, get_me(&app, &access).await);
+    assert_eq!(
+        200,
+        v4_login_response(&app, &member.email, &member.password)
+            .await
+            .status()
+            .as_u16(),
+        "old password was rolled back"
+    );
+
+    // The same token can be retried once the dependency recovers.
+    assert_eq!(
+        200,
+        reset_password_via_api(&app, &reset_token, &new_password).await
+    );
+}
