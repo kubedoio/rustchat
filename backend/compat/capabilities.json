@@ -31,7 +31,7 @@
     "DELETE /channels/{channel_id}/members/{user_id}": {"status": "partial", "reason": "Removes a member from a channel after permission checks.", "enforced": false, "contract_test": "api_v4_channel_contracts::remove_channel_member_contract"},
     "DELETE /commands/{command_id}": {"status": "unsupported", "reason": "Slash command editing and autocomplete are not implemented.", "replaces": "already returns 501", "enforced": true},
     "DELETE /custom_profile_attributes/fields/{field_id}": {"status": "unsupported", "reason": "Custom profile attributes are not implemented.", "replaces": "already returns 501", "enforced": true},
-    "DELETE /emoji/{emoji_id}": {"status": "partial", "reason": "Soft-deletes custom emoji after ownership checks.", "enforced": false},
+    "DELETE /emoji/{emoji_id}": {"status": "partial", "reason": "Soft-deletes custom emoji after ownership checks.", "enforced": false, "contract_test": "api_v4_emoji_contracts::delete_emoji_contract"},
     "DELETE /exports/{export_name}": {"status": "unsupported", "reason": "Bulk import and export are not implemented.", "replaces": "already returns 501", "enforced": true},
     "DELETE /groups/{group_id}": {"status": "partial", "reason": "Soft-deletes groups and broadcasts the deletion event.", "enforced": false},
     "DELETE /groups/{group_id}/channels/{channel_id}/link": {"status": "partial", "reason": "Unlinks a group from a channel and removes granted memberships atomically.", "enforced": false},
