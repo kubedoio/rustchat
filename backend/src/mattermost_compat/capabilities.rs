@@ -41,6 +41,10 @@ pub struct RouteOverride {
     pub replaces: Option<String>,
     #[serde(default)]
     pub enforced: bool,
+    /// Only meaningful for `partial`: names the test covering the route's
+    /// status-only success envelope. Forbidden for `unsupported`.
+    #[serde(default)]
+    pub contract_test: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -247,6 +251,23 @@ mod tests {
             .get("POST /ldap/sync")
             .expect("enforced override must exist");
         assert!(enforced.enforced);
+        // A `partial` override may name the test covering its status-only
+        // success envelope; this fixture keeps the real manifest untouched.
+        let partial: RouteOverride = serde_json::from_str(
+            r#"{
+                "status": "partial",
+                "reason": "still returns the status-only success envelope",
+                "enforced": false,
+                "contract_test": "api_v4_channels::delete_channel_contract"
+            }"#,
+        )
+        .expect("partial route override with contract_test must deserialize");
+        assert_eq!(partial.status, Partial);
+        assert!(!partial.enforced);
+        assert_eq!(
+            partial.contract_test.as_deref(),
+            Some("api_v4_channels::delete_channel_contract")
+        );
     }
 
     #[test]

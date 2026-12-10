@@ -17,6 +17,7 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(checker)
 
 TEST_NAME = "test_oidc_login_redirects_to_provider"
+ROUTE_TEST_NAME = "test_partial_route_envelope"
 GOOD_RUST = f"""
 use super::*;
 
@@ -90,6 +91,7 @@ class ContractCheckTest(unittest.TestCase):
         manifest_bytes: bytes | None = None,
         files: dict[str, str | bytes] | None = None,
         create_dirs: tuple[str, ...] = ("src", "tests"),
+        overrides: dict | None = None,
     ) -> tuple[int, str, str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -104,7 +106,7 @@ class ContractCheckTest(unittest.TestCase):
                             "mm_compat_version": "9.5.0",
                             "updated_at": "2026-12-08",
                             "features": items,
-                            "route_overrides": {},
+                            "route_overrides": overrides or {},
                         }
                     ),
                     encoding="utf-8",
@@ -168,6 +170,110 @@ class ContractCheckTest(unittest.TestCase):
         code, stdout, stderr = self.run_check(items)
         self.assertEqual(code, 0, stderr)
         self.assertIn("contract tests OK", stdout)
+
+    # -- route-level contract_test entries -------------------------------
+    def route_override(self, value: object, status: str = "partial") -> dict:
+        return {
+            "GET /real": {
+                "status": status,
+                "enforced": False,
+                "reason": "returns the Mattermost status-only success envelope",
+                "contract_test": value,
+            }
+        }
+
+    def test_route_contract_test_naming_real_test_passes(self) -> None:
+        rust = GOOD_RUST + f"\n#[test]\nfn {ROUTE_TEST_NAME}() {{}}\n"
+        code, stdout, stderr = self.run_check(
+            features(), rust=rust, overrides=self.route_override(ROUTE_TEST_NAME)
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("contract tests OK", stdout)
+
+    def test_missing_route_contract_test_function_fails_with_route_label(self) -> None:
+        missing = "test_missing_route_envelope"
+        code, _, stderr = self.run_check(
+            features(), overrides=self.route_override(missing)
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"route override `GET /real` names contract_test `{missing}`", stderr
+        )
+
+    def test_ignored_route_contract_test_is_rejected(self) -> None:
+        rust = (
+            GOOD_RUST
+            + f"#[test]\n#[ignore]\nfn {ROUTE_TEST_NAME}() {{}}\n"
+        )
+        code, _, stderr = self.run_check(
+            features(), rust=rust, overrides=self.route_override(ROUTE_TEST_NAME)
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"route override `GET /real` names contract_test `{ROUTE_TEST_NAME}`",
+            stderr,
+        )
+        self.assertIn("marked #[ignore]", stderr)
+
+    def test_unsupported_route_contract_test_is_rejected(self) -> None:
+        # The validator forbids contract_test on unsupported overrides; the
+        # checker rejects it too so it stays safe when run standalone.
+        code, _, stderr = self.run_check(
+            features(),
+            overrides=self.route_override("test_never_exists", status="unsupported"),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "route override `GET /real` is unsupported and must not define "
+            "contract_test",
+            stderr,
+        )
+
+    def test_route_contract_test_rejects_non_string_values(self) -> None:
+        for value in (None, 3, True, ["test_real"]):
+            with self.subTest(value=value):
+                code, _, stderr = self.run_check(
+                    features(), overrides=self.route_override(value)
+                )
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "route override `GET /real` contract_test must be a "
+                    "non-empty string",
+                    stderr,
+                )
+
+    def test_route_contract_test_rejects_blank_values(self) -> None:
+        for value in ("", "   "):
+            with self.subTest(value=value):
+                code, _, stderr = self.run_check(
+                    features(), overrides=self.route_override(value)
+                )
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "route override `GET /real` contract_test must be a "
+                    "non-empty string",
+                    stderr,
+                )
+
+    def test_cargo_list_covers_route_entries(self) -> None:
+        listing = f"{TEST_NAME}: test\n{ROUTE_TEST_NAME}: test\n"
+        code, stdout, stderr = self.run_check(
+            features(),
+            cargo_list=listing,
+            overrides=self.route_override(ROUTE_TEST_NAME),
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("tests listed by cargo", stdout)
+        code, _, stderr = self.run_check(
+            features(),
+            cargo_list=f"{TEST_NAME}: test\n",
+            overrides=self.route_override(ROUTE_TEST_NAME),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"route override `GET /real` names contract_test `{ROUTE_TEST_NAME}`",
+            stderr,
+        )
 
     # -- B1: strict status parsing ---------------------------------------
     def test_negated_or_qualified_statuses_are_parse_errors(self) -> None:

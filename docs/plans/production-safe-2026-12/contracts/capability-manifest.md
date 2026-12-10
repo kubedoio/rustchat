@@ -22,14 +22,18 @@ Canonical file: `backend/compat/capabilities.json`, embedded with
   },
   "route_overrides": {
     "<METHOD> <path template>": {
-      "status": "unsupported",
+      "status": "partial",
       "enforced": false,
       "reason": "why",
-      "replaces": "success-shaped no-op removed in E1-T2"
+      "replaces": "status-only success envelope covered by a contract test",
+      "contract_test": "api_v4_x::test_name"
     }
   }
 }
 ```
+
+A route-level `contract_test` is optional and allowed only on `partial`; it is
+forbidden on `unsupported`.
 
 Enums:
 
@@ -39,8 +43,11 @@ Enums:
   converted to `501`: either an `unsupported` success-shaped stub, or a
   `partial` implementation that still returns the Mattermost status-only
   success envelope (see §2).
-- `contract_test`: required for `supported`, optional for `partial`, forbidden
-  for `unsupported`.
+- `contract_test`: required for a `supported` feature, optional for a `partial`
+  feature or `partial` route override, forbidden for `unsupported`. A
+  route-level value names the test that covers that route's status-only success
+  envelope. It must be a non-empty string with no surrounding whitespace;
+  `null` or any other non-string is rejected whenever the key is present.
 - `since`: required for `supported` and `partial`.
 - `reason`: required for `unsupported` and `partial`.
 
@@ -59,8 +66,13 @@ Enums:
 `false` means the route has not been converted to `501` yet: an `unsupported`
 success-shaped stub must still be converted, while a `partial` real
 implementation may instead be reclassified once its status-only success
-envelope is covered by a contract test. `validate_capabilities.py --strict`
-must pass before GA. The status enum is unchanged.
+envelope is covered by a contract test. A `partial` override that names a
+non-empty route-level `contract_test` counts as resolved for `--strict`;
+`--strict` does not inspect the test itself. `check_contract_tests.py` verifies
+the name in source mode and, with `--cargo-test-list`, that Cargo builds it; the
+integration job runs the suite. Its `enforced` remains `false` because it does
+not return `501`. `validate_capabilities.py --strict` must pass before GA.
+The status enum is unchanged.
 
 Every v4 route must resolve to exactly one status:
 
@@ -145,7 +157,9 @@ No handler may emit a different shape for "unsupported".
    plausible non-empty payload is treated as supported unless another marker
    fires. It also rejects a mixed handler that contains both a `501` marker and
    a success-shaped return when the override claims `enforced: true`.
-4. Every `supported` feature has a contract test that exists and passes.
+4. Every `supported` feature **and every `partial` override with a route-level
+   `contract_test`** has a contract test that exists and passes.
+   `check_contract_tests.py` checks both feature and route-level entries.
 5. The manifest is internally consistent with the client mapping for every
    feature. Runtime `GET /api/v4/config/client` output is covered by Rust tests
    under `backend/src/mattermost_compat`, not by this validator.

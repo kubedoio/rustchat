@@ -6,13 +6,17 @@ capability-manifest.md); ADR-010. Reads only, standard library only.
 
 Two contract-test modes:
 
-- default: fast source pre-check. Every feature with ``contract_test`` must
+- default: fast source pre-check. Every feature with ``contract_test`` and
+  every ``partial``/non-unsupported route override with ``contract_test`` must
   name an existing ``#[test]``/``#[tokio::test]`` function under
   ``backend/tests`` or ``backend/src`` (comments and literals are blanked by
-  ``rust_scan``). Functions carrying ``#[ignore]`` are rejected.
+  ``rust_scan``). Functions carrying ``#[ignore]`` are rejected. Route-level
+  entries on ``unsupported`` overrides are skipped: the validator already
+  forbids that field there.
 - ``--cargo-test-list PATH``: authoritative built-by-Cargo check against
   ``cargo test -- --list`` output, run in the ``Integration Tests`` workflow
-  (not a separate required check). A test that is cfg-disabled or lives in a
+  (not a separate required check). It covers feature and route-level entries
+  with the same final-segment lookup. A test that is cfg-disabled or lives in a
   target Cargo never builds is absent from that list and fails, which the
   source scan cannot detect.
 
@@ -159,7 +163,7 @@ def test_functions(
 def contract_test_entries(
     features: dict, errors: list[str]
 ) -> list[tuple[str, str, str]]:
-    """Validate entries and return `(feature, contract_test, final_segment)`."""
+    """Validate feature entries and return `(label, contract_test, segment)`."""
     entries: list[tuple[str, str, str]] = []
     for key in sorted(features):
         feature = features[key]
@@ -174,7 +178,45 @@ def contract_test_entries(
         if not isinstance(name, str) or not name.strip():
             errors.append(f"feature `{key}` contract_test must be a non-empty string")
             continue
-        entries.append((key, name, name.rsplit("::", 1)[-1].strip()))
+        entries.append(
+            (f"feature `{key}`", name, name.rsplit("::", 1)[-1].strip())
+        )
+    return entries
+
+
+def route_contract_test_entries(
+    overrides: dict, errors: list[str]
+) -> list[tuple[str, str, str]]:
+    """Validate route-level entries and return `(label, contract_test, segment)`.
+
+    ``unsupported`` overrides cannot carry ``contract_test`` (the validator
+    rejects it); this checker reports that independently so it stays safe when
+    run alone. ``partial`` overrides may name the test that covers their
+    status-only success envelope.
+    """
+    entries: list[tuple[str, str, str]] = []
+    for key in sorted(overrides):
+        override = overrides[key]
+        if not isinstance(override, dict):
+            continue
+        if override.get("status") == "unsupported":
+            if "contract_test" in override:
+                errors.append(
+                    f"route override `{key}` is unsupported and must not define "
+                    "contract_test"
+                )
+            continue
+        if "contract_test" not in override:
+            continue
+        name = override["contract_test"]
+        if not isinstance(name, str) or not name.strip():
+            errors.append(
+                f"route override `{key}` contract_test must be a non-empty string"
+            )
+            continue
+        entries.append(
+            (f"route override `{key}`", name, name.rsplit("::", 1)[-1].strip())
+        )
     return entries
 
 
@@ -183,17 +225,17 @@ def check_source_scan(
     functions: dict[str, list[tuple[Path, bool]]],
     errors: list[str],
 ) -> None:
-    for key, name, segment in entries:
+    for label, name, segment in entries:
         candidates = functions.get(segment, [])
         if not candidates:
             errors.append(
-                f"feature `{key}` names contract_test `{name}`, but no "
+                f"{label} names contract_test `{name}`, but no "
                 f"#[test]/#[tokio::test] function `fn {segment}(` exists under backend/tests or backend/src"
             )
         elif all(ignored for _, ignored in candidates):
             paths = ", ".join(sorted({rel(path) for path, _ in candidates}))
             errors.append(
-                f"feature `{key}` names contract_test `{name}`, but it is "
+                f"{label} names contract_test `{name}`, but it is "
                 f"marked #[ignore] ({paths}); ignored tests never run in CI"
             )
 
@@ -216,10 +258,10 @@ def cargo_test_names(text: str) -> set[str]:
 def check_cargo_list(
     entries: list[tuple[str, str, str]], names: set[str], errors: list[str]
 ) -> None:
-    for key, name, segment in entries:
+    for label, name, segment in entries:
         if segment not in names:
             errors.append(
-                f"feature `{key}` names contract_test `{name}`, but `cargo test "
+                f"{label} names contract_test `{name}`, but `cargo test "
                 f"-- --list` does not list `{segment}: test`; the test is not "
                 "built by Cargo (cfg-disabled or outside a compiled target)"
             )
@@ -433,8 +475,12 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(features, dict) or not features:
         print("error: manifest has no features object", file=sys.stderr)
         return 1
+    overrides = manifest.get("route_overrides", {})
+    if not isinstance(overrides, dict):
+        overrides = {}
 
     entries = contract_test_entries(features, errors)
+    entries += route_contract_test_entries(overrides, errors)
     if args.cargo_test_list is not None:
         names: set[str] = set()
         listing = read_text(args.cargo_test_list, errors)

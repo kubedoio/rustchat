@@ -23,6 +23,13 @@ and the route inventory agree and that the documented client mapping is
 internally consistent. Routes registered inside ``#[cfg(test)]`` modules are
 ignored because they are test fixtures, not production endpoints.
 
+``--strict`` resolves a route override when ``enforced`` is true, or when it is
+``partial`` and names a non-empty route-level ``contract_test`` (the test covers
+its status-only success envelope). It reports remaining ``unsupported``
+success-shaped stubs and untested ``partial`` overrides as two distinct errors.
+The summary line keeps counting pending overrides as ``enforced is false``,
+independently of strict resolution.
+
 Standard library only; exits non-zero on schema, route, stub or version drift.
 """
 from __future__ import annotations
@@ -645,7 +652,7 @@ def check_schema(manifest: object, errors: list[str]) -> None:
     overrides = manifest.get("route_overrides", {})
     if not isinstance(overrides, dict):
         bad("route_overrides must be an object"); return
-    override_fields = {"status", "reason", "replaces", "enforced"}
+    override_fields = {"status", "reason", "replaces", "enforced", "contract_test"}
     for key, override in overrides.items():
         if not isinstance(key, str) or not OVERRIDE_KEY.match(key):
             bad(f"route_overrides key {key!r} must be 'METHOD /path'")
@@ -655,14 +662,39 @@ def check_schema(manifest: object, errors: list[str]) -> None:
         for field in sorted(set(override) - override_fields):
             bad(f"route_overrides[{key!r}] has unknown field {field!r}")
         status = override.get("status")
-        if status not in STATUSES or status == "supported":
-            bad(f"route_overrides[{key!r}] has invalid status")
+        status_known = status in STATUSES
+        if not status_known or status == "supported":
+            bad(f"route_overrides[{key!r}] has invalid status {status!r}")
         if not text(override.get("reason")):
             bad(f"route_overrides[{key!r}] requires a reason")
         if "replaces" in override and not isinstance(override["replaces"], str):
             bad(f"route_overrides[{key!r}] replaces must be a string")
         if not isinstance(override.get("enforced"), bool):
             bad(f"route_overrides[{key!r}] requires boolean enforced")
+        # Presence, not truthiness: an explicit JSON `null` is a value and must
+        # be rejected like any other non-string. Only `partial` may name one.
+        if "contract_test" in override:
+            if status_known and status != "partial":
+                bad(
+                    f"route_overrides[{key!r}] ({status}) forbids "
+                    "contract_test"
+                )
+            contract_test = override["contract_test"]
+            if not isinstance(contract_test, str):
+                bad(
+                    f"route_overrides[{key!r}] contract_test must be a string "
+                    "when present"
+                )
+            elif not contract_test.strip():
+                bad(
+                    f"route_overrides[{key!r}] contract_test must be a "
+                    "non-empty string"
+                )
+            elif contract_test != contract_test.strip():
+                bad(
+                    f"route_overrides[{key!r}] contract_test must not have "
+                    "surrounding whitespace"
+                )
 def check_config(manifest: dict, errors: list[str]) -> None:
     features = manifest.get("features", {})
     for key in CONFIG_MAPPING:
@@ -677,7 +709,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="validate (default)")
     parser.add_argument("--strict", action="store_true",
-                        help="fail while any enforced=false override remains")
+                        help="fail while any override is unresolved: an "
+                             "unsupported success-shaped stub (enforced=false) "
+                             "or a partial override without a contract_test")
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--src", type=Path, default=SRC)
     args = parser.parse_args(argv)
@@ -742,10 +776,29 @@ def main(argv: list[str] | None = None) -> int:
                 )
         enforced_count = sum(1 for o in overrides.values() if isinstance(o, dict) and o.get("enforced") is True)
         pending_count = sum(1 for o in overrides.values() if isinstance(o, dict) and o.get("enforced") is False)
-        if args.strict and pending_count:
-            errors.append(
-                f"strict mode: {pending_count} route overrides are still enforced=false pending E1-T2"
-            )
+        unsupported_pending = partial_untested = 0
+        for override in overrides.values():
+            if not isinstance(override, dict) or override.get("enforced") is not False:
+                continue
+            status = override.get("status")
+            contract_test = override.get("contract_test")
+            tested = isinstance(contract_test, str) and bool(contract_test.strip())
+            if status == "partial":
+                if not tested:
+                    partial_untested += 1
+            elif status == "unsupported":
+                unsupported_pending += 1
+        if args.strict:
+            if unsupported_pending:
+                errors.append(
+                    f"strict mode: {unsupported_pending} unsupported route overrides "
+                    "are still success-shaped stubs"
+                )
+            if partial_untested:
+                errors.append(
+                    f"strict mode: {partial_untested} partial route overrides have "
+                    "no contract test"
+                )
     if errors:
         for message in sorted(set(errors)):
             print(f"error: {message}", file=sys.stderr)
