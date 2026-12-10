@@ -10,6 +10,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::MmAuthUser;
+use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
 use crate::auth::policy::permissions;
 use crate::constants::{DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
@@ -296,69 +297,68 @@ pub(super) async fn delete_channel_bookmark(
     Ok(Json(bookmark.into()))
 }
 
+/// Reject callers without `system:manage` before a compatibility stub returns
+/// its standard 501. Unsupported system-admin routes must still forbid plain
+/// members rather than advertise the endpoint as merely unimplemented.
+fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Insufficient permissions to manage system settings".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// POST /api/v4/channels/group/search
-pub(super) async fn search_group_channels(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Json(_query): Json<serde_json::Value>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+pub(super) async fn search_group_channels(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("channel_groups"))
 }
 
 /// PUT /api/v4/channels/{channel_id}/scheme
-pub(super) async fn update_channel_scheme(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_channel_id): Path<String>,
-    Json(_patch): Json<serde_json::Value>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+pub(super) async fn update_channel_scheme(auth: MmAuthUser) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("channel_scheme"))
 }
 
 /// GET /api/v4/channels/{channel_id}/members_minus_group_members
 pub(super) async fn get_channel_members_minus_group_members(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_channel_id): Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+    auth: MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("channel_groups"))
 }
 
 /// GET /api/v4/channels/{channel_id}/member_counts_by_group
 pub(super) async fn get_channel_member_counts_by_group(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_channel_id): Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+    auth: MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("channel_groups"))
 }
 
 /// GET /api/v4/channels/{channel_id}/moderations
 pub(super) async fn get_channel_moderations(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_channel_id): Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+    auth: MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("channel_moderations"))
 }
 
 /// PUT /api/v4/channels/{channel_id}/moderations/patch
 pub(super) async fn patch_channel_moderations(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_channel_id): Path<String>,
-    Json(_patch): Json<serde_json::Value>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+    auth: MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("channel_moderations"))
 }
 
 /// GET /api/v4/channels/{channel_id}/common_teams
 pub(super) async fn get_channel_common_teams(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_channel_id): Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+    auth: MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("channel_groups"))
 }
 
 /// GET /api/v4/channels/{channel_id}/groups
@@ -399,11 +399,10 @@ pub(super) async fn get_channel_groups(
 
 /// GET /api/v4/channels/{channel_id}/access_control/attributes
 pub(super) async fn get_channel_access_control_attributes(
-    State(_state): State<AppState>,
-    _auth: MmAuthUser,
-    Path(_channel_id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({})))
+    auth: MmAuthUser,
+) -> ApiResult<axum::response::Response> {
+    ensure_system_manage(&auth)?;
+    Ok(unsupported("access_control"))
 }
 
 #[derive(Debug, Deserialize, Default)]

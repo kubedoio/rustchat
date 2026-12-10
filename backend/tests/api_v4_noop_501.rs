@@ -3,6 +3,7 @@
 //! capability-manifest 501 instead of an empty `200`.
 
 use crate::common::spawn_app;
+use rustchat::mattermost_compat::id::parse_mm_or_uuid;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -319,6 +320,12 @@ const DETAIL_TERMS_OF_SERVICE: &str = "terms_of_service";
 const DETAIL_TYPING: &str = "typing";
 const DETAIL_NOTIFICATIONS: &str = "notifications";
 const DETAIL_USER_AUTH: &str = "user_auth";
+const DETAIL_CHANNEL_GROUPS: &str = "channel_groups";
+const DETAIL_CHANNEL_SCHEME: &str = "channel_scheme";
+const DETAIL_CHANNEL_MODERATIONS: &str = "channel_moderations";
+const DETAIL_ACCESS_CONTROL: &str = "access_control";
+const DETAIL_CHANNEL_TIMEZONES: &str = "channel_timezones";
+const DETAIL_TEAM_COMMANDS: &str = "team_commands";
 
 /// Fire a request for a stubbed route. Mutation routes send an empty JSON body
 /// so handlers that still extract one keep their signature. Path ids are fixed
@@ -1013,4 +1020,171 @@ async fn public_and_authenticated_user_stubs_return_501() {
     )
     .await;
     assert_unsupported(member_update, DETAIL_NOTIFICATIONS).await;
+}
+
+/// Channel compatibility stubs are `SYSTEM_MANAGE`-gated: a plain member gets
+/// 403 (with no unsupported marker), while a `system_admin` gets the standard
+/// 501. Path ids are fixed placeholders because these handlers gate on the
+/// permission before touching the path.
+#[tokio::test]
+async fn system_manage_channel_stubs_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (
+            reqwest::Method::POST,
+            "/api/v4/channels/group/search",
+            DETAIL_CHANNEL_GROUPS,
+        ),
+        (
+            reqwest::Method::PUT,
+            "/api/v4/channels/placeholder-channel/scheme",
+            DETAIL_CHANNEL_SCHEME,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/members_minus_group_members",
+            DETAIL_CHANNEL_GROUPS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/member_counts_by_group",
+            DETAIL_CHANNEL_GROUPS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/moderations",
+            DETAIL_CHANNEL_MODERATIONS,
+        ),
+        (
+            reqwest::Method::PUT,
+            "/api/v4/channels/placeholder-channel/moderations/patch",
+            DETAIL_CHANNEL_MODERATIONS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/common_teams",
+            DETAIL_CHANNEL_GROUPS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/channels/placeholder-channel/access_control/attributes",
+            DETAIL_ACCESS_CONTROL,
+        ),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+}
+
+/// Membership-gated channel/team stubs must not leak the standard 501 to a
+/// caller outside the channel or team, and must still return 501 to a member.
+#[tokio::test]
+async fn channel_and_team_membership_stubs_return_501_for_members() {
+    let app = spawn_app().await;
+    let (a_token, a_user_id, _a_email, _a_password) = setup_user(&app).await;
+    let (b_token, _b_user_id, _b_email, _b_password) = setup_user(&app).await;
+    let a_auth = format!("Bearer {a_token}");
+    let b_auth = format!("Bearer {b_token}");
+    let a_uuid = parse_mm_or_uuid(&a_user_id).expect("member id should decode");
+
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO teams (id, org_id, name, display_name) \
+         SELECT $1, org_id, $2, $3 FROM users WHERE id = $4",
+    )
+    .bind(team_id)
+    .bind(format!("noop-team-{}", team_id.simple()))
+    .bind("Noop Team")
+    .bind(a_uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to create team");
+    sqlx::query("INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(team_id)
+        .bind(a_uuid)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to add team member");
+
+    let channel_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO channels (id, team_id, name, display_name, type, creator_id) \
+         VALUES ($1, $2, $3, $4, 'public', $5)",
+    )
+    .bind(channel_id)
+    .bind(team_id)
+    .bind(format!("noop-channel-{}", channel_id.simple()))
+    .bind("Noop Channel")
+    .bind(a_uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to create channel");
+    sqlx::query(
+        "INSERT INTO channel_members (channel_id, user_id, role) VALUES ($1, $2, 'member')",
+    )
+    .bind(channel_id)
+    .bind(a_uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to add channel member");
+
+    // A belongs to the real channel and team.
+    assert_route_unsupported(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/channels/{channel_id}/timezones"),
+        DETAIL_CHANNEL_TIMEZONES,
+    )
+    .await;
+    assert_route_unsupported(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/teams/{team_id}/commands/autocomplete"),
+        DETAIL_TEAM_COMMANDS,
+    )
+    .await;
+
+    // B is not a channel or team member.
+    assert_route_forbidden(
+        &app,
+        &b_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/channels/{channel_id}/timezones"),
+    )
+    .await;
+    assert_route_forbidden(
+        &app,
+        &b_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/teams/{team_id}/commands/autocomplete"),
+    )
+    .await;
+
+    // A non-existent channel must not be treated as a member channel.
+    let unknown_channel = Uuid::new_v4();
+    assert_route_forbidden(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/channels/{unknown_channel}/timezones"),
+    )
+    .await;
 }
