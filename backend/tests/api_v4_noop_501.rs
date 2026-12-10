@@ -2115,3 +2115,216 @@ async fn system_manage_access_control_stubs_forbid_members_and_return_501_for_sy
         .unwrap();
     assert_unsupported(admin_invalid, DETAIL_ACCESS_CONTROL_POLICIES).await;
 }
+
+const DETAIL_CONTENT_FLAGGING: &str = "content_flagging";
+
+/// Content flagging is absent from the Mattermost 9.5 checkout, so Mattermost
+/// `master` `server/channels/api4/content_flagging.go` is the reference. Its
+/// reviewer-only routes are gated by `requireTeamContentReviewer`, a per-team
+/// role RustChat does not model, so they are tightened to `SYSTEM_MANAGE`; the
+/// config read maps directly to `PermissionManageSystem`. A member must get a
+/// real 403 (never the standard 501), and a `system_admin` gets the 501. The
+/// table uses `PUT` for keep/remove and `GET` for the reviewers search: those
+/// are the Mattermost master methods, so a passing table proves the router
+/// registers them.
+#[tokio::test]
+async fn system_manage_content_flagging_stubs_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+    const PUT: reqwest::Method = reqwest::Method::PUT;
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (
+            GET,
+            "/api/v4/content_flagging/config",
+            DETAIL_CONTENT_FLAGGING,
+        ),
+        (
+            GET,
+            "/api/v4/content_flagging/flag/config",
+            DETAIL_CONTENT_FLAGGING,
+        ),
+        (
+            GET,
+            "/api/v4/content_flagging/post/placeholder-post",
+            DETAIL_CONTENT_FLAGGING,
+        ),
+        (
+            GET,
+            "/api/v4/content_flagging/post/placeholder-post/field_values",
+            DETAIL_CONTENT_FLAGGING,
+        ),
+        (
+            PUT,
+            "/api/v4/content_flagging/post/placeholder-post/keep",
+            DETAIL_CONTENT_FLAGGING,
+        ),
+        (
+            PUT,
+            "/api/v4/content_flagging/post/placeholder-post/remove",
+            DETAIL_CONTENT_FLAGGING,
+        ),
+        (
+            GET,
+            "/api/v4/content_flagging/team/placeholder-team/reviewers/search",
+            DETAIL_CONTENT_FLAGGING,
+        ),
+        (
+            POST,
+            "/api/v4/content_flagging/post/placeholder-post/assign/placeholder-reviewer",
+            DETAIL_CONTENT_FLAGGING,
+        ),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    // A malformed body must not win over the authorization gate.
+    let malformed_member = app
+        .api_client
+        .put(format!(
+            "{}/api/v4/content_flagging/post/placeholder/keep",
+            app.address
+        ))
+        .header("Authorization", &member_auth)
+        .header("content-type", "application/json")
+        .body("{not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(
+        malformed_member,
+        "/api/v4/content_flagging/post/placeholder/keep",
+    )
+    .await;
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+
+    let malformed_admin = app
+        .api_client
+        .put(format!(
+            "{}/api/v4/content_flagging/post/placeholder/keep",
+            app.address
+        ))
+        .header("Authorization", &admin_auth)
+        .header("content-type", "application/json")
+        .body("{not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_unsupported(malformed_admin, DETAIL_CONTENT_FLAGGING).await;
+}
+
+/// `GET /content_flagging/team/{team_id}/status` mirrors Mattermost master's
+/// `PermissionViewTeam` check: a team member reaches the standard 501, a
+/// non-member gets a real 403, and a malformed team id is a client error.
+/// `GET /content_flagging/fields` and
+/// `POST /content_flagging/post/{post_id}/flag` are session-only in
+/// Mattermost master (no permission check beyond the session and channel/post
+/// authorization against a flagging store that does not exist here), so a
+/// member gets 501 and an anonymous caller is unauthenticated.
+#[tokio::test]
+async fn content_flagging_team_status_requires_membership_and_session_routes_need_auth() {
+    let app = spawn_app().await;
+    let (a_token, a_user_id, _a_email, _a_password) = setup_user(&app).await;
+    let (b_token, _b_user_id, _b_email, _b_password) = setup_user(&app).await;
+    let a_auth = format!("Bearer {a_token}");
+    let b_auth = format!("Bearer {b_token}");
+    let a_uuid = parse_mm_or_uuid(&a_user_id).expect("member id should decode");
+    let anonymous = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO teams (id, org_id, name, display_name) \
+         SELECT $1, org_id, $2, $3 FROM users WHERE id = $4",
+    )
+    .bind(team_id)
+    .bind(format!("noop-flag-{}", team_id.simple()))
+    .bind("Noop Flag Team")
+    .bind(a_uuid)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to create team");
+    sqlx::query("INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(team_id)
+        .bind(a_uuid)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to add team member");
+
+    assert_route_unsupported(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/content_flagging/team/{team_id}/status"),
+        DETAIL_CONTENT_FLAGGING,
+    )
+    .await;
+
+    assert_route_forbidden(
+        &app,
+        &b_auth,
+        reqwest::Method::GET,
+        &format!("/api/v4/content_flagging/team/{team_id}/status"),
+    )
+    .await;
+
+    let malformed = send_route_request(
+        &app,
+        &a_auth,
+        reqwest::Method::GET,
+        "/api/v4/content_flagging/team/not-a-team-id/status",
+    )
+    .await;
+    assert_eq!(
+        400,
+        malformed.status().as_u16(),
+        "a malformed team id must be a client error"
+    );
+
+    let session_routes: &[(reqwest::Method, &str)] = &[
+        (reqwest::Method::GET, "/api/v4/content_flagging/fields"),
+        (
+            reqwest::Method::POST,
+            "/api/v4/content_flagging/post/placeholder-post/flag",
+        ),
+    ];
+
+    for (method, path) in session_routes {
+        assert_route_unsupported(&app, &a_auth, method.clone(), path, DETAIL_CONTENT_FLAGGING)
+            .await;
+
+        let response = send_json_request(
+            &anonymous,
+            &app.address,
+            None,
+            method.clone(),
+            path,
+            &json!({}),
+        )
+        .await;
+        assert_eq!(
+            401,
+            response.status().as_u16(),
+            "{path} requires authentication"
+        );
+    }
+}
