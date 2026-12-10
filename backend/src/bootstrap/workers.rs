@@ -181,6 +181,15 @@ pub fn spawn_application_workers(
     );
     supervisor.track("email", email_handle);
 
+    // Auth revocation subscriber: evicts `sess:{sid}` / `uver:{user_id}` on
+    // every node when `auth:revoke` is published. Socket closing is E2-T6.
+    let revocation_handle = crate::auth::revocation::spawn_revocation_listener(
+        state.redis.clone(),
+        state.config.redis_url.clone(),
+        state.shutdown.clone(),
+    );
+    supervisor.track("auth-revocation", revocation_handle);
+
     // Integration outbox dispatcher (optional; only when a bridge is enabled
     // in configuration AND this instance is designated to drain the outbox —
     // default on, so a single-instance deployment drains it). Multi-instance

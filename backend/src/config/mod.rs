@@ -61,6 +61,15 @@ pub struct Config {
     #[serde(default = "default_jwt_expiry")]
     pub jwt_expiry_hours: u64,
 
+    /// Reject legacy JWTs that lack `sid`/`jti`/`ver`.
+    ///
+    /// Env: `AUTH_SESSION_ENFORCEMENT` (also accepted as
+    /// `RUSTCHAT_AUTH_SESSION_ENFORCEMENT`). Defaults to `false` so the
+    /// migration window does not sign users out on deploy. This escape hatch
+    /// is temporary and must be removed before GA (target 2027-03-31).
+    #[serde(default = "default_auth_session_enforcement")]
+    pub auth_session_enforcement: bool,
+
     /// Log level (trace, debug, info, warn, error)
     #[serde(default = "default_log_level")]
     pub log_level: String,
@@ -779,6 +788,10 @@ fn default_jwt_expiry() -> u64 {
     24
 }
 
+fn default_auth_session_enforcement() -> bool {
+    false
+}
+
 fn default_log_level() -> String {
     "info".to_string()
 }
@@ -1000,6 +1013,17 @@ impl Config {
         apply_retention_env_overrides_to(&mut self.retention)
     }
 
+    /// Read the bare `AUTH_SESSION_ENFORCEMENT` variable.
+    ///
+    /// The `config` crate handles `RUSTCHAT_AUTH_SESSION_ENFORCEMENT`; this
+    /// keeps the shorter name from the E2 contract working as well.
+    fn apply_auth_env_overrides(&mut self) -> anyhow::Result<()> {
+        if let Ok(raw) = std::env::var("AUTH_SESSION_ENFORCEMENT") {
+            self.auth_session_enforcement = parse_bool_env("AUTH_SESSION_ENFORCEMENT", &raw)?;
+        }
+        Ok(())
+    }
+
     /// Populate agent runtime credentials from the environment.
     ///
     /// Keeps the historically supported variable names:
@@ -1068,6 +1092,7 @@ impl Config {
         settings.apply_messaging_env_overrides()?;
         settings.apply_compatibility_env_overrides()?;
         settings.apply_retention_env_overrides()?;
+        settings.apply_auth_env_overrides()?;
         settings.apply_agent_env_overrides()?;
         settings.apply_integrations_env_overrides()?;
 

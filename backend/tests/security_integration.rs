@@ -335,6 +335,7 @@ fn test_secret_entropy_validation() {
         jwt_audience: None,
         encryption_key: encryption_key.to_string(),
         jwt_expiry_hours: 24,
+        auth_session_enforcement: false,
         log_level: "info".to_string(),
         s3_endpoint: None,
         s3_public_endpoint: None,

@@ -30,6 +30,14 @@ async fn main() -> anyhow::Result<()> {
 
     info!("Starting rustchat server v{}", env!("CARGO_PKG_VERSION"));
 
+    if config.auth_session_enforcement {
+        info!("AUTH_SESSION_ENFORCEMENT=on: legacy JWTs without sid/jti/ver are rejected");
+    } else {
+        info!(
+            "AUTH_SESSION_ENFORCEMENT=off: legacy JWTs without sid/jti/ver are allowed during the migration window (remove this escape hatch before GA, target 2027-03-31)"
+        );
+    }
+
     // Connect to database and run migrations
     let db_pool = db::connect_with_config(&config.database_url, &config.db_pool).await?;
     info!("Database connected and migrations applied");

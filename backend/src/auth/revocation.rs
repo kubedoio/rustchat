@@ -1,0 +1,293 @@
+//! Session-revocation propagation.
+//!
+//! Revocation must be visible on every node, not just the node that handled
+//! the revoke request. Revocation writes a monotonic tombstone into the local
+//! cache and publishes `auth:revoke`; the listener started from bootstrap
+//! applies the same tombstone on every other node. WebSocket socket closing is
+//! E2-T6 and is deliberately not handled here.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use deadpool_redis::redis::{cmd, AsyncCommands, Script};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, warn};
+use uuid::Uuid;
+
+use crate::error::AppError;
+
+/// Redis pub/sub channel carrying revocation events.
+pub const AUTH_REVOKE_CHANNEL: &str = "auth:revoke";
+
+/// Maximum cache TTL for session and token-version entries.
+pub const AUTH_CACHE_TTL_SECS: u64 = 60;
+
+/// Revoked-session marker stored under `sess:{sid}`.
+pub const REVOKED_MARKER: &str = "revoked";
+
+/// Tombstones outlive any in-flight request and every cache entry written
+/// before the revocation by a wide margin.
+pub const REVOCATION_TOMBSTONE_TTL_SECS: u64 = 86_400;
+
+/// Process-wide count of `auth:revoke` events that could not be applied after
+/// retries. Metrics/health exposure is out of scope; the counter is logged.
+pub static REVOCATION_EVICTION_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Payload published when a session or all of a user's sessions are revoked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRevoked {
+    pub sid: Uuid,
+    pub user_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Current `users.token_version` when the revocation also invalidates
+    /// every issued token. `None` for a logout that keeps the version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<i64>,
+}
+
+pub fn session_cache_key(sid: Uuid) -> String {
+    format!("sess:{sid}")
+}
+
+pub fn user_version_cache_key(user_id: Uuid) -> String {
+    format!("uver:{user_id}")
+}
+
+/// Monotonic compare-and-set for the token-version fence.
+///
+/// The fence must only ever move forwards, otherwise out-of-order pub/sub
+/// (v1 delivered before v0) could move it back to a value that a revoked
+/// token still matches. Writes when the key is absent or non-numeric, or when
+/// the incoming version is strictly greater than the stored one. Equality is
+/// a deliberate no-op so a replayed event can never extend the TTL forever.
+/// A plain `SET ... NX` is not sufficient: a stale positive cache population
+/// may have created an older value first, and a newer revocation must still
+/// replace it. Returns `1` when written, `0` when a newer/equal fence was
+/// kept (a no-op, not an error).
+const MONOTONIC_VERSION_FENCE: &str = r#"
+local cur = redis.call('GET', KEYS[1])
+if cur == false or tonumber(cur) == nil or tonumber(ARGV[1]) > tonumber(cur) then
+  redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+  return 1
+end
+return 0
+"#;
+
+/// Write the revocation tombstone (and version fence) on the local node.
+///
+/// Both writes are attempted; the first error is returned. `sess:{sid}` is
+/// overwritten with the `revoked` marker so an in-flight `SET ... NX` cannot
+/// resurrect a valid entry. `uver:{user_id}` is compare-and-set to the caller's
+/// version only when it moves the fence forwards; otherwise it is left
+/// untouched. Success does not imply the fence changed.
+pub async fn mark_revoked(
+    redis: &deadpool_redis::Pool,
+    sid: Uuid,
+    user_id: Uuid,
+    current_version: Option<i64>,
+) -> Result<(), AppError> {
+    let mut conn = redis
+        .get()
+        .await
+        .map_err(|e| AppError::ServiceUnavailable(format!("Redis unavailable: {e}")))?;
+
+    let session_result: Result<String, redis::RedisError> = cmd("SET")
+        .arg(session_cache_key(sid))
+        .arg(REVOKED_MARKER)
+        .arg("EX")
+        .arg(REVOCATION_TOMBSTONE_TTL_SECS)
+        .query_async(&mut conn)
+        .await;
+
+    let version_result = match current_version {
+        Some(version) => {
+            let result: Result<i64, redis::RedisError> = Script::new(MONOTONIC_VERSION_FENCE)
+                .key(user_version_cache_key(user_id))
+                .arg(version)
+                .arg(REVOCATION_TOMBSTONE_TTL_SECS)
+                .invoke_async(&mut conn)
+                .await;
+            Some(result)
+        }
+        None => None,
+    };
+
+    let session_error = session_result.err();
+    let version_error = version_result.and_then(Result::err);
+
+    if session_error.is_some() || version_error.is_some() {
+        let first = session_error
+            .or(version_error)
+            .expect("at least one revocation write failed");
+        return Err(AppError::Redis(first));
+    }
+
+    debug!(%sid, %user_id, ?current_version, "wrote session revocation tombstone");
+    Ok(())
+}
+
+/// Apply the local tombstone and publish `auth:revoke` to the cluster.
+///
+/// Both the local write and the publish are attempted even when the other
+/// fails; the first error is returned so callers cannot report success for a
+/// partial revocation.
+pub async fn publish_revoke(
+    redis: &deadpool_redis::Pool,
+    sid: Uuid,
+    user_id: Uuid,
+    reason: &str,
+    current_version: Option<i64>,
+) -> Result<(), AppError> {
+    let event = SessionRevoked {
+        sid,
+        user_id,
+        reason: Some(reason.to_string()),
+        current_version,
+    };
+    let payload = serde_json::to_vec(&event)
+        .map_err(|e| AppError::Internal(format!("Failed to serialize revocation event: {e}")))?;
+
+    let local_result = mark_revoked(redis, sid, user_id, current_version).await;
+    let publish_result = publish_event(redis, &payload).await;
+
+    local_result?;
+    publish_result?;
+    Ok(())
+}
+
+async fn publish_event(redis: &deadpool_redis::Pool, payload: &[u8]) -> Result<(), AppError> {
+    let mut conn = redis
+        .get()
+        .await
+        .map_err(|e| AppError::ServiceUnavailable(format!("Redis unavailable: {e}")))?;
+
+    let _: i64 = conn.publish(AUTH_REVOKE_CHANNEL, payload).await?;
+    Ok(())
+}
+
+/// Spawn the node-local `auth:revoke` subscriber.
+///
+/// The task reconnects with bounded exponential backoff (1s → 30s) and exits
+/// when `shutdown` is cancelled.
+pub fn spawn_revocation_listener(
+    redis: deadpool_redis::Pool,
+    redis_url: String,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut backoff = Duration::from_secs(1);
+
+        loop {
+            if shutdown.is_cancelled() {
+                break;
+            }
+
+            let started = std::time::Instant::now();
+            match run_subscriber(&redis, &redis_url, &shutdown).await {
+                Ok(()) => break,
+                Err(error) => {
+                    warn!(
+                        error = %error,
+                        backoff_secs = backoff.as_secs(),
+                        "auth:revoke subscriber disconnected; reconnecting"
+                    );
+                }
+            }
+
+            // A long-lived connection that drops should reconnect promptly.
+            if started.elapsed() > Duration::from_secs(30) {
+                backoff = Duration::from_secs(1);
+            }
+
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = tokio::time::sleep(backoff) => {}
+            }
+
+            backoff = (backoff * 2).min(Duration::from_secs(30));
+        }
+
+        info!("auth:revoke subscriber stopped");
+    })
+}
+
+async fn run_subscriber(
+    redis: &deadpool_redis::Pool,
+    redis_url: &str,
+    shutdown: &CancellationToken,
+) -> anyhow::Result<()> {
+    let client = redis::Client::open(redis_url)?;
+    let mut pubsub = client.get_async_pubsub().await?;
+    pubsub.subscribe(AUTH_REVOKE_CHANNEL).await?;
+
+    info!(
+        channel = AUTH_REVOKE_CHANNEL,
+        "subscribed to auth revocation events"
+    );
+
+    let mut messages = pubsub.on_message();
+
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => return Ok(()),
+            message = messages.next() => {
+                let Some(message) = message else {
+                    anyhow::bail!("auth:revoke pub/sub stream ended");
+                };
+
+                let payload: Vec<u8> = message
+                    .get_payload()
+                    .map_err(|e| anyhow::anyhow!("failed to read auth:revoke payload: {e}"))?;
+
+                match serde_json::from_slice::<SessionRevoked>(&payload) {
+                    Ok(event) => apply_event_with_retries(redis, event).await,
+                    Err(error) => {
+                        warn!(%error, "ignoring malformed auth:revoke payload");
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn apply_event_with_retries(redis: &deadpool_redis::Pool, event: SessionRevoked) {
+    const RETRY_DELAYS: [Duration; 3] = [
+        Duration::from_millis(100),
+        Duration::from_millis(500),
+        Duration::from_secs(2),
+    ];
+
+    let mut last_error = None;
+    for attempt in 0..=RETRY_DELAYS.len() {
+        match mark_revoked(redis, event.sid, event.user_id, event.current_version).await {
+            Ok(()) => {
+                debug!(
+                    sid = %event.sid,
+                    user_id = %event.user_id,
+                    reason = event.reason.as_deref().unwrap_or(""),
+                    "applied auth:revoke"
+                );
+                return;
+            }
+            Err(error) => {
+                last_error = Some(error);
+                if let Some(delay) = RETRY_DELAYS.get(attempt) {
+                    tokio::time::sleep(*delay).await;
+                }
+            }
+        }
+    }
+
+    let failures = REVOCATION_EVICTION_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+    error!(
+        sid = %event.sid,
+        user_id = %event.user_id,
+        failures,
+        error = %last_error.map(|e| e.to_string()).unwrap_or_default(),
+        "failed to apply auth:revoke after retries"
+    );
+}
