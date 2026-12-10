@@ -25,11 +25,16 @@ use crate::repositories::PostRepository;
 use crate::services::posts;
 
 mod reactions;
+mod reminders;
 mod search;
 mod unread;
 
 pub(crate) use reactions::reactions_for_posts;
-use reactions::{add_reaction, get_reactions, remove_reaction, remove_reaction_for_user};
+use reactions::{
+    add_reaction, get_reactions, remove_reaction, remove_reaction_empty_emoji,
+    remove_reaction_for_user,
+};
+use reminders::set_post_reminder;
 use search::{search_posts_all_teams, search_team_posts};
 use unread::{
     delete_acknowledgement_for_post, get_posts_around_unread, save_acknowledgement_for_post,
@@ -121,8 +126,16 @@ pub fn router(state: AppState) -> Router<AppState> {
             delete(remove_reaction),
         )
         .route(
+            "/users/me/posts/{post_id}/reactions/",
+            delete(remove_reaction_empty_emoji),
+        )
+        .route(
             "/users/{user_id}/posts/{post_id}/reactions/{emoji_name}",
             delete(remove_reaction_for_user),
+        )
+        .route(
+            "/users/{user_id}/posts/{post_id}/reactions/",
+            delete(remove_reaction_empty_emoji),
         )
         .route("/posts/{post_id}/reactions", get(get_reactions))
         .route("/posts/{post_id}/thread", get(get_post_thread))
@@ -1266,55 +1279,4 @@ async fn create_ephemeral_post(
     state.ws_hub.broadcast(broadcast).await;
 
     Ok(Json(ephemeral_post))
-}
-
-#[derive(serde::Deserialize)]
-pub struct PostReminderRequest {
-    pub target_at: i64,
-}
-
-async fn set_post_reminder(
-    State(state): State<AppState>,
-    auth: MmAuthUser,
-    Path((user_id_str, post_id_str)): Path<(String, String)>,
-    Json(input): Json<PostReminderRequest>,
-) -> ApiResult<impl axum::response::IntoResponse> {
-    let target_user_id =
-        parse_mm_or_uuid(&user_id_str).ok_or_else(|| AppError::ValidationInvalidUserId)?;
-
-    if target_user_id != auth.user_id && user_id_str != "me" {
-        return Err(AppError::Forbidden(
-            "Cannot set reminder for others".to_string(),
-        ));
-    }
-
-    let post_id =
-        parse_mm_or_uuid(&post_id_str).ok_or_else(|| AppError::ValidationInvalidPostId)?;
-
-    let target_at = chrono::DateTime::from_timestamp_millis(input.target_at)
-        .ok_or_else(|| AppError::ValidationInvalidTargetAt)?;
-
-    let repo = PostRepository::new(state.db.clone());
-
-    // Mattermost authorizes reminder creation against the post's channel. Resolve the
-    // post's real channel and require membership before writing the reminder. A missing
-    // or deleted post and a post in a channel the caller cannot see both map to
-    // PostNotFound so the response does not reveal channel/post existence.
-    let channel_id = repo
-        .get_post_channel_id_optional(post_id)
-        .await?
-        .ok_or(AppError::PostNotFound)?;
-    match repo
-        .require_channel_membership(channel_id, auth.user_id)
-        .await
-    {
-        Ok(_) => {}
-        Err(AppError::NotAMember) => return Err(AppError::PostNotFound),
-        Err(err) => return Err(err),
-    }
-
-    repo.set_post_reminder(auth.user_id, post_id, target_at)
-        .await?;
-
-    Ok(Json(serde_json::json!({"status": "OK"})))
 }
