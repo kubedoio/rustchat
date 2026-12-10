@@ -203,15 +203,24 @@ pub async fn pin_post(
     auth: MmAuthUser,
     Path(path): Path<PinPath>,
 ) -> ApiResult<impl IntoResponse> {
-    let channel_id = parse_mm_or_uuid(&path.channel_id)
-        .ok_or_else(|| crate::error::AppError::InvalidChannelId)?;
+    // Mattermost 9.5 `saveIsPinnedPost` authorizes with
+    // `SessionHasPermissionToChannelByPost(post_id, PermissionReadChannelContent)` and
+    // ignores the channel id in the request path. Match that: the path id is parsed only
+    // so malformed input still yields a 400, then authorization uses the post's real
+    // channel. This stops a member of channel A from pinning a post in channel B.
+    parse_mm_or_uuid(&path.channel_id).ok_or_else(|| crate::error::AppError::InvalidChannelId)?;
     let post_id =
         parse_mm_or_uuid(&path.post_id).ok_or_else(|| crate::error::AppError::InvalidPostId)?;
 
     let repo = PostRepository::new(state.db.clone());
 
-    // Verify membership
-    repo.require_channel_membership(channel_id, auth.user_id)
+    let post_channel_id = repo
+        .get_post_channel_id_optional(post_id)
+        .await?
+        .ok_or_else(|| crate::error::AppError::PostNotFound)?;
+
+    // Verify membership on the post's real channel, not the path channel.
+    repo.require_channel_membership(post_channel_id, auth.user_id)
         .await?;
 
     // Pin the post
@@ -226,15 +235,24 @@ pub async fn unpin_post(
     auth: MmAuthUser,
     Path(path): Path<PinPath>,
 ) -> ApiResult<impl IntoResponse> {
-    let channel_id = parse_mm_or_uuid(&path.channel_id)
-        .ok_or_else(|| crate::error::AppError::InvalidChannelId)?;
+    // Mattermost 9.5 `saveIsPinnedPost` authorizes with
+    // `SessionHasPermissionToChannelByPost(post_id, PermissionReadChannelContent)` and
+    // ignores the channel id in the request path. Match that: the path id is parsed only
+    // so malformed input still yields a 400, then authorization uses the post's real
+    // channel. This stops a member of channel A from unpinning a post in channel B.
+    parse_mm_or_uuid(&path.channel_id).ok_or_else(|| crate::error::AppError::InvalidChannelId)?;
     let post_id =
         parse_mm_or_uuid(&path.post_id).ok_or_else(|| crate::error::AppError::InvalidPostId)?;
 
     let repo = PostRepository::new(state.db.clone());
 
-    // Verify membership
-    repo.require_channel_membership(channel_id, auth.user_id)
+    let post_channel_id = repo
+        .get_post_channel_id_optional(post_id)
+        .await?
+        .ok_or_else(|| crate::error::AppError::PostNotFound)?;
+
+    // Verify membership on the post's real channel, not the path channel.
+    repo.require_channel_membership(post_channel_id, auth.user_id)
         .await?;
 
     // Unpin the post
