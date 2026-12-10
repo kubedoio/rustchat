@@ -356,6 +356,8 @@ const DETAIL_AGENTS: &str = "agents";
 const DETAIL_RECAPS: &str = "recaps";
 const DETAIL_SHARED_CHANNELS: &str = "shared_channels";
 const DETAIL_NPS: &str = "nps";
+const DETAIL_REPORTS: &str = "reports";
+const DETAIL_AUDIT_CERTIFICATE: &str = "audit_certificate";
 
 /// Fire a request for a stubbed route. Mutation routes send an empty JSON body
 /// so handlers that still extract one keep their signature. Path ids are fixed
@@ -1852,4 +1854,106 @@ async fn shared_channels_team_route_requires_team_membership() {
     );
     let body: Value = malformed.json().await.expect("400 response should be JSON");
     assert_eq!(body["error"]["code"], json!("BAD_REQUEST"));
+}
+
+/// The user report and audit certificate routes are `SYSTEM_MANAGE`-gated:
+/// a plain member must get 403 (never the standard 501), while a
+/// `system_admin` gets the standard 501 body. The malformed POST proves the
+/// authorization gate still runs before any body handling.
+#[tokio::test]
+async fn system_manage_reports_stubs_forbid_members_and_return_501_for_system_admin() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, email, password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+
+    let routes: &[(reqwest::Method, &str, &str)] = &[
+        (
+            reqwest::Method::GET,
+            "/api/v4/reports/users",
+            DETAIL_REPORTS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/reports/users/count",
+            DETAIL_REPORTS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/reports/users/export",
+            DETAIL_REPORTS,
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v4/reports/users/export",
+            DETAIL_REPORTS,
+        ),
+        (
+            reqwest::Method::GET,
+            "/api/v4/audit_logs/certificate",
+            DETAIL_AUDIT_CERTIFICATE,
+        ),
+    ];
+
+    for (method, path, _detailed_error) in routes {
+        assert_route_forbidden(&app, &member_auth, method.clone(), path).await;
+    }
+
+    // A malformed body must not win over the authorization gate.
+    let malformed_member = app
+        .api_client
+        .post(format!("{}/api/v4/reports/users/export", app.address))
+        .header("Authorization", &member_auth)
+        .header("content-type", "application/json")
+        .body("{not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(malformed_member, "/api/v4/reports/users/export").await;
+
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .expect("failed to promote user to system_admin");
+
+    let admin_token = login_token(&app, &email, &password).await;
+    let admin_auth = format!("Bearer {admin_token}");
+    for (method, path, detailed_error) in routes {
+        assert_route_unsupported(&app, &admin_auth, method.clone(), path, detailed_error).await;
+    }
+}
+
+/// `GET /sharedchannels/users/{user_id}/can_dm/{other_user_id}` is absent from
+/// Mattermost 9.5 and kept session-only by the program: any authenticated
+/// member reaches the standard 501, while anonymous callers are unauthenticated.
+#[tokio::test]
+async fn can_dm_route_requires_auth_and_returns_501() {
+    let app = spawn_app().await;
+    let (member_token, _user_id, _email, _password) = setup_user(&app).await;
+    let member_auth = format!("Bearer {member_token}");
+    let path = "/api/v4/sharedchannels/users/placeholder-user/can_dm/placeholder-other";
+
+    assert_route_unsupported(
+        &app,
+        &member_auth,
+        reqwest::Method::GET,
+        path,
+        DETAIL_SHARED_CHANNELS,
+    )
+    .await;
+
+    let anonymous = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = anonymous
+        .get(format!("{}{path}", app.address))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        401,
+        response.status().as_u16(),
+        "anonymous caller must be unauthenticated on {path}"
+    );
 }

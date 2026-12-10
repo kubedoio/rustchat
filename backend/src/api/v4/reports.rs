@@ -2,7 +2,8 @@ use crate::api::AppState;
 use crate::auth::policy::permissions;
 use crate::error::ApiResult;
 use axum::{
-    extract::{Query, State},
+    extract::State,
+    response::Response,
     routing::{get, post},
     Json, Router,
 };
@@ -24,19 +25,12 @@ pub fn router() -> Router<AppState> {
         .route("/audit_logs/certificate", get(get_audit_cert))
 }
 
-#[derive(Debug, Deserialize, Default)]
-struct UserReportsQuery {
-    hide_active: Option<bool>,
-    hide_inactive: Option<bool>,
-    page_size: Option<i64>,
-}
-
 #[derive(Debug, Deserialize)]
 struct PostsReportRequest {
     channel_id: Option<String>,
 }
 
-fn ensure_manage_system(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiResult<()> {
+fn ensure_system_manage(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiResult<()> {
     if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
         return Err(crate::error::AppError::Forbidden(
             "Insufficient permissions to access reports".to_string(),
@@ -46,63 +40,51 @@ fn ensure_manage_system(auth: &crate::api::v4::extractors::MmAuthUser) -> ApiRes
     Ok(())
 }
 
-fn validate_user_reports_query(query: &UserReportsQuery) -> ApiResult<()> {
-    if query.hide_active.unwrap_or(false) && query.hide_inactive.unwrap_or(false) {
-        return Err(crate::error::AppError::BadRequest(
-            "hide_active and hide_inactive cannot both be true".to_string(),
-        ));
-    }
+/// `GET /reports/users`
+///
+/// Mattermost 9.5 requires `SysconsoleReadUserManagementUsers` (`report.go`),
+/// which maps to RustChat's `SYSTEM_MANAGE`. User reporting itself is not
+/// implemented in this build, so authorized callers get the standard 501.
+async fn get_user_reports(auth: crate::api::v4::extractors::MmAuthUser) -> ApiResult<Response> {
+    ensure_system_manage(&auth)?;
 
-    if let Some(page_size) = query.page_size {
-        if page_size <= 0 || page_size > 100 {
-            return Err(crate::error::AppError::BadRequest(
-                "page_size must be between 1 and 100".to_string(),
-            ));
-        }
-    }
-
-    Ok(())
+    Ok(crate::api::v4::stubs::unsupported("reports"))
 }
 
-async fn get_user_reports(
-    State(_state): State<AppState>,
-    auth: crate::api::v4::extractors::MmAuthUser,
-    Query(query): Query<UserReportsQuery>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    ensure_manage_system(&auth)?;
-    validate_user_reports_query(&query)?;
-
-    Ok(Json(vec![]))
-}
-
+/// `GET /reports/users/count`
+///
+/// Mattermost 9.5's `getUserCountForReporting` requires
+/// `SysconsoleReadUserManagementUsers` with `SetPermissionError`, which maps to
+/// RustChat's `SYSTEM_MANAGE`. The count is not implemented in this build, so
+/// authorized callers get the standard 501 instead of a fabricated `0`.
 async fn get_user_reports_count(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-    Query(query): Query<UserReportsQuery>,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    validate_user_reports_query(&query)?;
+) -> ApiResult<Response> {
+    ensure_system_manage(&auth)?;
 
-    Ok(Json(json!(0)))
+    Ok(crate::api::v4::stubs::unsupported("reports"))
 }
 
-/// POST /api/v4/reports/users/export
-async fn export_user_reports(
-    State(_state): State<AppState>,
-    auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
+/// `POST /api/v4/reports/users/export`
+///
+/// Mattermost 9.5 has no user-report export route; current upstream gates it on
+/// `IsSystemAdmin`/`PermissionManageSystem`, which maps to `SYSTEM_MANAGE`. The
+/// export is not implemented here, so authorized callers get the standard 501.
+async fn export_user_reports(auth: crate::api::v4::extractors::MmAuthUser) -> ApiResult<Response> {
+    ensure_system_manage(&auth)?;
 
-    Ok(Json(json!({ "status": "OK" })))
+    Ok(crate::api::v4::stubs::unsupported("reports"))
 }
 
-/// Temporary compatibility shim for legacy RustChat GET behavior.
+/// `GET /api/v4/reports/users/export`
+///
+/// Temporary compatibility shim for legacy RustChat GET behavior. Gated on the
+/// same `SYSTEM_MANAGE` permission as the POST form before returning 501.
 async fn export_user_reports_legacy(
-    State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({ "status": "OK" })))
+) -> ApiResult<Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("reports"))
 }
 
 /// POST /api/v4/reports/posts
@@ -111,7 +93,7 @@ async fn get_post_reports(
     auth: crate::api::v4::extractors::MmAuthUser,
     Json(payload): Json<PostsReportRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
+    ensure_system_manage(&auth)?;
 
     let channel_id = payload.channel_id.unwrap_or_default();
     if channel_id.trim().is_empty() {
@@ -131,17 +113,20 @@ async fn get_post_reports_legacy(
     State(_state): State<AppState>,
     auth: crate::api::v4::extractors::MmAuthUser,
 ) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
+    ensure_system_manage(&auth)?;
     Ok(Json(json!({
         "posts": {},
         "next_cursor": serde_json::Value::Null
     })))
 }
 
-async fn get_audit_cert(
-    State(_state): State<AppState>,
-    auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    ensure_manage_system(&auth)?;
-    Ok(Json(json!({})))
+/// `GET /api/v4/audit_logs/certificate`
+///
+/// Absent from the Mattermost 9.5 core route set; the audit-log signing
+/// certificate is an admin compliance operation, gated on `SYSTEM_MANAGE`
+/// here. Certificate retrieval is not implemented, so authorized callers get
+/// the standard 501.
+async fn get_audit_cert(auth: crate::api::v4::extractors::MmAuthUser) -> ApiResult<Response> {
+    ensure_system_manage(&auth)?;
+    Ok(crate::api::v4::stubs::unsupported("audit_certificate"))
 }
