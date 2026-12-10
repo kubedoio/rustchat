@@ -97,18 +97,21 @@ pub async fn exchange_token(
         }
     };
 
-    // Generate JWT token
-    let token = crate::auth::create_token_with_policy(
+    // Generate a durable, session-bound JWT token.
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let token = crate::services::session_issuance::issue_session_token(
+        &state,
         payload.user_id,
         &payload.email,
         &payload.role,
         payload.org_id,
-        &state.jwt_secret,
-        state.jwt_issuer.as_deref(),
-        state.jwt_audience.as_deref(),
-        state.jwt_expiry_hours,
+        user_agent,
+        None,
     )
-    .map_err(|e| AppError::Internal(format!("Failed to create token: {}", e)))?;
+    .await?
+    .token;
 
     tracing::info!(
         user_id = %payload.user_id,

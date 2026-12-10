@@ -1,0 +1,91 @@
+//! Durable session issuance.
+//!
+//! Every login path funnels through [`issue_session_token`] so a token can
+//! never be minted without a matching `sid`/`jti`/`ver` claim and an active
+//! `user_sessions` row. The row is inserted *after* the token is minted: a
+//! failed insert fails the login instead of leaving an orphan session, and a
+//! failed mint cannot leave an orphan row.
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::api::AppState;
+use crate::auth::jwt::{create_session_token_with_policy, Claims};
+use crate::error::AppError;
+use crate::models::session::NewUserSession;
+use crate::repositories::SessionRepository;
+
+/// A freshly issued session token and the row identity it is bound to.
+pub struct IssuedSession {
+    pub token: String,
+    pub claims: Claims,
+    pub sid: Uuid,
+    pub ver: i64,
+}
+
+/// Issue a JWT bound to a new active `user_sessions` row.
+///
+/// Order matters:
+/// 1. read `users.token_version` for an active, non-deleted user (a
+///    deactivated user never gets a token);
+/// 2. mint the token with the session claims;
+/// 3. derive `expires_at` from the signed `exp`;
+/// 4. insert the session row keyed by the same `sid`.
+///
+/// The token itself is never persisted.
+#[allow(clippy::too_many_arguments)]
+pub async fn issue_session_token(
+    state: &AppState,
+    user_id: Uuid,
+    email: &str,
+    role: &str,
+    org_id: Option<Uuid>,
+    user_agent: Option<&str>,
+    ip_address: Option<&str>,
+) -> Result<IssuedSession, AppError> {
+    let ver: Option<i64> = sqlx::query_scalar(
+        "SELECT token_version FROM users WHERE id = $1 AND is_active = true AND deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let ver =
+        ver.ok_or_else(|| AppError::Unauthorized("User is not allowed to sign in".to_string()))?;
+
+    let sid = Uuid::new_v4();
+    let (token, claims) = create_session_token_with_policy(
+        user_id,
+        email,
+        role,
+        org_id,
+        &state.jwt_secret,
+        state.jwt_issuer.as_deref(),
+        state.jwt_audience.as_deref(),
+        state.jwt_expiry_hours,
+        sid,
+        ver,
+    )?;
+
+    let expires_at = DateTime::<Utc>::from_timestamp(claims.exp, 0)
+        .ok_or_else(|| AppError::Internal("Failed to derive session expiry".to_string()))?;
+
+    SessionRepository::new(&state.db)
+        .create_session(&NewUserSession {
+            id: sid,
+            user_id,
+            token_version: ver,
+            expires_at,
+            user_agent: user_agent.map(str::to_owned),
+            ip_address: ip_address.map(str::to_owned),
+            props: serde_json::json!({}),
+        })
+        .await?;
+
+    Ok(IssuedSession {
+        token,
+        claims,
+        sid,
+        ver,
+    })
+}

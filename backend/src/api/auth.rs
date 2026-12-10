@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 
 use super::AppState;
 use crate::auth::{build_auth_cookie, clear_auth_cookie};
-use crate::auth::{create_token_with_policy, hash_password, verify_password, AuthUser};
+use crate::auth::{hash_password, verify_password, AuthUser};
 use crate::error::{ApiResult, AppError};
 use crate::middleware::rate_limit::{self, RateLimitConfig};
 use crate::models::{
@@ -22,6 +22,7 @@ use crate::services::membership_policies::apply_auto_membership_for_new_user;
 use crate::services::password_reset::{
     request_password_reset, reset_password, validate_token, PasswordResetError,
 };
+use crate::services::session_issuance::issue_session_token;
 use crate::services::turnstile;
 
 /// Build auth routes
@@ -253,17 +254,18 @@ async fn register(
                 }
             }
 
-            // Generate token for immediate login
-            let token = create_token_with_policy(
+            // Generate a durable, session-bound token for immediate login.
+            let token = issue_session_token(
+                &state,
                 user.id,
                 &user.email,
                 &user.role,
                 user.org_id,
-                &state.jwt_secret,
-                state.jwt_issuer.as_deref(),
-                state.jwt_audience.as_deref(),
-                state.jwt_expiry_hours,
-            )?;
+                None,
+                None,
+            )
+            .await?
+            .token;
             let headers = build_auth_cookie_header(&state, &token)?;
 
             Ok((
@@ -310,17 +312,18 @@ async fn register(
         tracing::warn!("site_url not configured, skipping email sending");
 
         if has_password {
-            // Generate token for immediate login
-            let token = create_token_with_policy(
+            // Generate a durable, session-bound token for immediate login.
+            let token = issue_session_token(
+                &state,
                 user.id,
                 &user.email,
                 &user.role,
                 user.org_id,
-                &state.jwt_secret,
-                state.jwt_issuer.as_deref(),
-                state.jwt_audience.as_deref(),
-                state.jwt_expiry_hours,
-            )?;
+                None,
+                None,
+            )
+            .await?
+            .token;
             let headers = build_auth_cookie_header(&state, &token)?;
 
             Ok((
@@ -448,17 +451,18 @@ async fn login_inner(
         .update_last_login(user.id)
         .await?;
 
-    // Generate token
-    let token = create_token_with_policy(
+    // Generate a durable, session-bound token.
+    let token = issue_session_token(
+        &state,
         user.id,
         &user.email,
         &user.role,
         user.org_id,
-        &state.jwt_secret,
-        state.jwt_issuer.as_deref(),
-        state.jwt_audience.as_deref(),
-        state.jwt_expiry_hours,
-    )?;
+        None,
+        None,
+    )
+    .await?
+    .token;
 
     let headers = build_auth_cookie_header(&state, &token)?;
 

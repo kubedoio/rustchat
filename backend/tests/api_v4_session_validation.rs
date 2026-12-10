@@ -4,7 +4,9 @@
 //! with real PostgreSQL and Redis.
 
 use chrono::{Duration, Utc};
-use rustchat::auth::jwt::{create_session_token_with_policy, validate_token_with_policy};
+use rustchat::auth::jwt::{
+    create_session_token_with_policy, create_token_with_policy, validate_token_with_policy,
+};
 use rustchat::auth::middleware::{authenticate_claims, populate_auth_cache};
 use rustchat::auth::revocation::publish_revoke;
 use rustchat::models::session::NewUserSession;
@@ -26,7 +28,11 @@ struct Fixture {
     token_version: i64,
 }
 
-async fn register_and_login(app: &TestApp) -> (Fixture, String) {
+/// Register a user and return its persisted identity.
+///
+/// Login is intentionally not called here: tests that need a legacy token
+/// mint one explicitly with [`mint_legacy_token`].
+async fn register_fixture(app: &TestApp) -> Fixture {
     let org_id = Uuid::new_v4();
     sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
         .bind(org_id)
@@ -52,23 +58,6 @@ async fn register_and_login(app: &TestApp) -> (Fixture, String) {
         .await
         .expect("register user");
 
-    let login = app
-        .api_client
-        .post(format!("{}/api/v4/users/login", app.address))
-        .json(&json!({"login_id": email, "password": password}))
-        .send()
-        .await
-        .expect("login");
-
-    assert_eq!(200, login.status().as_u16());
-    let legacy_token = login
-        .headers()
-        .get("Token")
-        .expect("login returns a Token header")
-        .to_str()
-        .unwrap()
-        .to_string();
-
     let (user_id, role, token_version): (Uuid, String, i64) =
         sqlx::query_as("SELECT id, role, token_version FROM users WHERE email = $1")
             .bind(&email)
@@ -76,15 +65,27 @@ async fn register_and_login(app: &TestApp) -> (Fixture, String) {
             .await
             .expect("read registered user");
 
-    (
-        Fixture {
-            user_id,
-            email,
-            role,
-            token_version,
-        },
-        legacy_token,
+    Fixture {
+        user_id,
+        email,
+        role,
+        token_version,
+    }
+}
+
+/// Mint a pre-T3 token (no `sid`/`jti`/`ver`) explicitly.
+fn mint_legacy_token(user: &Fixture) -> String {
+    create_token_with_policy(
+        user.user_id,
+        &user.email,
+        &user.role,
+        None,
+        JWT_SECRET,
+        None,
+        None,
+        1,
     )
+    .expect("mint legacy token")
 }
 
 async fn insert_session(
@@ -173,7 +174,7 @@ async fn redis_ttl(app: &TestApp, key: &str) -> i64 {
 #[tokio::test]
 async fn session_token_with_sid_jti_ver_is_accepted() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -192,7 +193,7 @@ async fn session_token_with_sid_jti_ver_is_accepted() {
 #[tokio::test]
 async fn revoked_session_is_rejected_without_and_with_cache_eviction() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -222,7 +223,7 @@ async fn revoked_session_is_rejected_without_and_with_cache_eviction() {
 #[tokio::test]
 async fn warm_cache_does_not_outlive_session_expiry() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -255,7 +256,7 @@ async fn warm_cache_does_not_outlive_session_expiry() {
 #[tokio::test]
 async fn token_version_mismatch_is_rejected() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -280,7 +281,7 @@ async fn token_version_mismatch_is_rejected() {
 #[tokio::test]
 async fn expired_session_is_rejected() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -299,7 +300,8 @@ async fn expired_session_is_rejected() {
 #[tokio::test]
 async fn legacy_token_follows_enforcement_flag() {
     let app = spawn_app().await;
-    let (_user, legacy_token) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
+    let legacy_token = mint_legacy_token(&user);
 
     // Default configuration: enforcement off, legacy tokens still work.
     assert_eq!(200, get_me(&app, &legacy_token).await.status().as_u16());
@@ -307,7 +309,8 @@ async fn legacy_token_follows_enforcement_flag() {
     let mut config = test_config();
     config.auth_session_enforcement = true;
     let strict_app = spawn_app_with_config(config).await;
-    let (_strict_user, strict_legacy_token) = register_and_login(&strict_app).await;
+    let strict_user = register_fixture(&strict_app).await;
+    let strict_legacy_token = mint_legacy_token(&strict_user);
 
     assert_eq!(
         401,
@@ -321,7 +324,7 @@ async fn legacy_token_follows_enforcement_flag() {
 #[tokio::test]
 async fn auth_revoke_event_writes_cached_session_tombstone() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -378,7 +381,7 @@ async fn auth_revoke_event_writes_cached_session_tombstone() {
 #[tokio::test]
 async fn publish_revoke_writes_tombstones_and_blocks_next_request() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -433,7 +436,7 @@ async fn publish_revoke_writes_tombstones_and_blocks_next_request() {
 #[tokio::test]
 async fn revocation_tombstone_blocks_in_flight_cache_population() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     // The session row is still active: this test models the window where a
@@ -485,7 +488,7 @@ async fn revocation_tombstone_blocks_in_flight_cache_population() {
 #[tokio::test]
 async fn stale_revocation_does_not_move_version_fence_backwards() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -600,8 +603,8 @@ async fn stale_revocation_does_not_move_version_fence_backwards() {
 #[tokio::test]
 async fn cross_user_sid_is_rejected_cold_and_warm() {
     let app = spawn_app().await;
-    let (user_a, _token_a) = register_and_login(&app).await;
-    let (user_b, _token_b) = register_and_login(&app).await;
+    let user_a = register_fixture(&app).await;
+    let user_b = register_fixture(&app).await;
     let sid_b = Uuid::new_v4();
 
     insert_session(
@@ -633,7 +636,7 @@ async fn cross_user_sid_is_rejected_cold_and_warm() {
 #[tokio::test]
 async fn redis_down_falls_back_to_postgres() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -668,7 +671,7 @@ async fn redis_down_falls_back_to_postgres() {
 #[tokio::test]
 async fn postgres_outage_returns_503_for_session_token() {
     let app = spawn_app().await;
-    let (user, _legacy) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
     let sid = Uuid::new_v4();
 
     insert_session(
@@ -689,7 +692,8 @@ async fn postgres_outage_returns_503_for_session_token() {
 #[tokio::test]
 async fn postgres_outage_returns_503_for_legacy_token() {
     let app = spawn_app().await;
-    let (_user, legacy_token) = register_and_login(&app).await;
+    let user = register_fixture(&app).await;
+    let legacy_token = mint_legacy_token(&user);
 
     app.db_pool.close().await;
 

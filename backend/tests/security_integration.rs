@@ -18,6 +18,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use uuid::Uuid;
 
 use common::{spawn_app, spawn_app_with_config, test_config};
+use rustchat::auth::jwt::validate_token_with_policy;
 use rustchat::services::oauth_token_exchange::{create_exchange_code, ExchangeCodePayload};
 
 fn unique_test_ip() -> String {
@@ -162,12 +163,47 @@ async fn test_oauth_exchange_code() {
     let exchange_url = format!("{}/api/v1/oauth2/exchange", app.address);
     let exchange_ip = unique_test_ip();
 
+    // The exchange now issues a durable session, so the code must point at a
+    // real active user row.
+    let org_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+        .bind(org_id)
+        .bind("OAuth Exchange Org")
+        .execute(&app.db_pool)
+        .await
+        .expect("Failed to create organization");
+
+    let username = format!("oauth_exchange_{}", Uuid::new_v4().simple());
+    let email = format!("{username}@example.com");
+    let password = format!("Pass-{}!", Uuid::new_v4().simple());
+    let register = app
+        .api_client
+        .post(format!("{}/api/v1/auth/register", app.address))
+        .header("X-Forwarded-For", &exchange_ip)
+        .json(&json!({
+            "username": username,
+            "email": email,
+            "password": password,
+            "display_name": "OAuth Exchange User",
+            "org_id": org_id,
+        }))
+        .send()
+        .await
+        .expect("Failed to register exchange user");
+    assert_eq!(register.status(), StatusCode::OK);
+
+    let exchange_user_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_one(&app.db_pool)
+        .await
+        .expect("Failed to load exchange user");
+
     let code = create_exchange_code(
         &app.redis_pool,
-        Uuid::new_v4(),
-        "oauth-security@example.com".to_string(),
+        exchange_user_id,
+        email,
         "member".to_string(),
-        Some(Uuid::new_v4()),
+        Some(org_id),
     )
     .await
     .expect("Failed to create exchange code");
@@ -185,6 +221,25 @@ async fn test_oauth_exchange_code() {
     let first_body: serde_json::Value = first.json().await.expect("Invalid exchange response");
     assert!(first_body["token"].as_str().is_some());
     assert_eq!(first_body["token_type"], "Bearer");
+
+    let member_token = first_body["token"]
+        .as_str()
+        .expect("exchange returns a token");
+    let claims = validate_token_with_policy(member_token, "test-secret", None, None)
+        .expect("exchange token decodes")
+        .claims;
+    let sid = claims.sid.expect("exchange token carries sid");
+    assert!(claims.jti.is_some(), "exchange token carries jti");
+    let ver = claims.ver.expect("exchange token carries ver");
+    let row: (Uuid, i64) = sqlx::query_as(
+        "SELECT user_id, token_version FROM user_sessions WHERE id = $1 AND revoked_at IS NULL",
+    )
+    .bind(sid)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("exchange session row is active");
+    assert_eq!(row.0, exchange_user_id);
+    assert_eq!(row.1, ver);
 
     // Same code is one-time use and must fail.
     let replay = app

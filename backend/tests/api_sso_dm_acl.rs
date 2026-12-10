@@ -8,6 +8,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use common::{spawn_app, spawn_app_with_config, test_config, TestApp};
+use rustchat::auth::jwt::validate_token_with_policy;
 use rustchat::services::oauth_token_exchange::{
     create_exchange_code_with_sso, ExchangeCodePayload, SsoExchangeChallenge,
 };
@@ -213,12 +214,19 @@ async fn v4_sso_code_exchange_supports_success_replay_invalid_and_expired() {
     let code_verifier = unique_slug("verifier");
     let challenge = s256_challenge(&code_verifier);
 
+    // The exchange now issues a durable session, so the code must point at a
+    // real active user row.
+    let org_id = create_org(&app, &unique_slug("Exchange Org")).await;
+    let exchange_email = format!("{}@example.com", unique_slug("v4exchange"));
+    register_user(&app, org_id, &exchange_email, &get_test_password()).await;
+    let exchange_user_id = user_id_by_email(&app, &exchange_email).await;
+
     let code = create_exchange_code_with_sso(
         &app.redis_pool,
-        Uuid::new_v4(),
-        "v4-exchange@example.com".to_string(),
+        exchange_user_id,
+        exchange_email,
         "member".to_string(),
-        Some(Uuid::new_v4()),
+        Some(org_id),
         Some(SsoExchangeChallenge {
             expected_state: state.clone(),
             code_challenge: challenge.clone(),
@@ -246,6 +254,25 @@ async fn v4_sso_code_exchange_supports_success_replay_invalid_and_expired() {
     let first_body: serde_json::Value = first.json().await.expect("Invalid response body");
     assert!(first_body["token"].as_str().is_some());
     assert_eq!(first_body["csrf"], json!(""));
+
+    let member_token = first_body["token"]
+        .as_str()
+        .expect("exchange returns a token");
+    let claims = validate_token_with_policy(member_token, "test-secret", None, None)
+        .expect("exchange token decodes")
+        .claims;
+    let sid = claims.sid.expect("exchange token carries sid");
+    assert!(claims.jti.is_some(), "exchange token carries jti");
+    let ver = claims.ver.expect("exchange token carries ver");
+    let row: (Uuid, i64) = sqlx::query_as(
+        "SELECT user_id, token_version FROM user_sessions WHERE id = $1 AND revoked_at IS NULL",
+    )
+    .bind(sid)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("exchange session row is active");
+    assert_eq!(row.0, exchange_user_id);
+    assert_eq!(row.1, ver);
 
     let replay = app
         .api_client
