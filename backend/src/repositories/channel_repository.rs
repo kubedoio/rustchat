@@ -137,6 +137,16 @@ impl<'a> ChannelRepository<'a> {
             .await
     }
 
+    /// Check whether a channel row exists, regardless of deleted_at status.
+    pub async fn exists(&self, channel_id: Uuid) -> ApiResult<bool> {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channels WHERE id = $1)")
+                .bind(channel_id)
+                .fetch_one(self.pool)
+                .await?;
+        Ok(exists)
+    }
+
     /// Get channel creator ID
     pub async fn get_creator_id(&self, channel_id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
         sqlx::query_scalar("SELECT creator_id FROM channels WHERE id = $1")
