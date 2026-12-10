@@ -39,7 +39,12 @@ pub async fn get_channel_stats(
 }
 
 pub async fn get_channel_timezones(
-    Path(_channel_id): Path<String>,
-) -> ApiResult<Json<Vec<serde_json::Value>>> {
-    Ok(Json(vec![]))
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+    Path(channel_id): Path<String>,
+) -> ApiResult<axum::response::Response> {
+    let channel_id =
+        parse_mm_or_uuid(&channel_id).ok_or_else(|| crate::error::AppError::InvalidChannelId)?;
+    super::ensure_channel_member(&state, channel_id, auth.user_id).await?;
+    Ok(crate::api::v4::stubs::unsupported("channel_timezones"))
 }
