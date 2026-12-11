@@ -3,50 +3,36 @@
 -- The seed migration ships an offline_messages v1 template built for digest
 -- payloads (message_count/channel_link). Per-post delivery uses a different
 -- payload (user_name, sender_name, channel_name, message, post_link, site_name)
--- and the renderer runs Handlebars in strict mode, so this migration publishes
--- an offline_messages v2 that uses exactly that payload and adds the missing
--- mention_notifications family/template.
+-- and the renderer runs Handlebars in strict mode. Instead of mutating or
+-- archiving the legacy digest family, this migration publishes dedicated
+-- system families for the post-shaped offline and mention templates and points
+-- the workflows at them.
 --
--- Upgrade safety:
---   * families are resolved by key, so a database that already has an
---     equivalent family row under a different id is still wired correctly;
---   * any archived row left by an earlier upgrade is removed before the
---     digest-shaped seed version is archived, because the schema permits at
---     most one archived row per family/locale.
+-- Upgrade safety: system families are resolved by key with tenant_id IS NULL,
+-- inserts are guarded and ids generated; the legacy family is left untouched.
 
 -- ------------------------------------------------------------
--- Family: offline_messages_default (ordinary channel messages)
+-- Family: offline_messages_post_default (ordinary channel messages)
 -- ------------------------------------------------------------
 
--- The schema allows at most one archived row per family/locale, so clear any
--- archive left by an earlier upgrade before retiring the digest-shaped seed
--- version. Without this, an upgraded database that already has an archived
--- version would fail the unique constraint below.
-DELETE FROM email_template_versions v
-USING email_template_families f
-WHERE v.family_id = f.id
-  AND f.key = 'offline_messages_default'
-  AND v.locale = 'en'
-  AND v.status = 'archived';
-
--- Retire the digest-shaped seed version before publishing the post-shaped v2.
--- Guarded by `version < 2` so the migration stays idempotent.
-UPDATE email_template_versions v
-SET status = 'archived'
-FROM email_template_families f
-WHERE v.family_id = f.id
-  AND f.key = 'offline_messages_default'
-  AND v.locale = 'en'
-  AND v.status = 'published'
-  AND v.version < 2;
+INSERT INTO email_template_families (
+    tenant_id, key, name, description, workflow_key, is_system
+)
+SELECT NULL, 'offline_messages_post_default', 'Default Post Offline Notifications',
+       'Per-post offline message notification template', 'offline_messages', true
+WHERE NOT EXISTS (
+    SELECT 1 FROM email_template_families
+    WHERE key = 'offline_messages_post_default' AND tenant_id IS NULL
+);
 
 INSERT INTO email_template_versions (
-    id, family_id, version, status, locale, subject, body_text, body_html,
+    family_id, version, status, locale, subject, body_text, body_html,
     variables_schema_json, is_compiled_from_mjml, created_by, published_at
 ) VALUES (
-    '00000000-0000-0000-0000-000000000208'::uuid,
-    (SELECT id FROM email_template_families WHERE key = 'offline_messages_default'),
-    2,
+    (SELECT id FROM email_template_families
+     WHERE key = 'offline_messages_post_default' AND tenant_id IS NULL
+     ORDER BY id LIMIT 1),
+    1,
     'published',
     'en',
     'New message in #{{channel_name}} from {{sender_name}}',
@@ -80,37 +66,46 @@ You are receiving this because email notifications are enabled on {{site_name}}.
     NOW()
 ) ON CONFLICT (family_id, version, locale) DO NOTHING;
 
+-- Point the workflow at the post-shaped family only when it has no selection or
+-- still points at the legacy digest family; never override an operator choice.
+UPDATE notification_workflows w
+SET selected_template_family_id = (
+    SELECT id FROM email_template_families
+    WHERE key = 'offline_messages_post_default' AND tenant_id IS NULL
+    ORDER BY id LIMIT 1
+)
+WHERE w.workflow_key = 'offline_messages'
+  AND (
+      w.selected_template_family_id IS NULL
+      OR w.selected_template_family_id = (
+          SELECT id FROM email_template_families
+          WHERE key = 'offline_messages_default' AND tenant_id IS NULL
+          ORDER BY id LIMIT 1
+      )
+  );
+
 -- ------------------------------------------------------------
 -- Family: mention_notifications_default (mentions)
 -- ------------------------------------------------------------
 
 INSERT INTO email_template_families (
-    id, key, name, description, workflow_key, is_system
-) VALUES (
-    '00000000-0000-0000-0000-000000000107'::uuid,
-    'mention_notifications_default',
-    'Default Mention Notifications',
-    'Notification email sent when a user is mentioned in a post',
-    'mention_notifications',
-    true
-) ON CONFLICT DO NOTHING;
-
--- Resolve the family by key so a pre-existing row with a different id (from a
--- partial earlier upgrade) is still wired correctly.
-UPDATE notification_workflows
-SET selected_template_family_id = (
-    SELECT id FROM email_template_families
-    WHERE key = 'mention_notifications_default'
+    tenant_id, key, name, description, workflow_key, is_system
 )
-WHERE workflow_key = 'mention_notifications'
-  AND selected_template_family_id IS NULL;
+SELECT NULL, 'mention_notifications_default', 'Default Mention Notifications',
+       'Notification email sent when a user is mentioned in a post',
+       'mention_notifications', true
+WHERE NOT EXISTS (
+    SELECT 1 FROM email_template_families
+    WHERE key = 'mention_notifications_default' AND tenant_id IS NULL
+);
 
 INSERT INTO email_template_versions (
-    id, family_id, version, status, locale, subject, body_text, body_html,
+    family_id, version, status, locale, subject, body_text, body_html,
     variables_schema_json, is_compiled_from_mjml, created_by, published_at
 ) VALUES (
-    '00000000-0000-0000-0000-000000000210'::uuid,
-    (SELECT id FROM email_template_families WHERE key = 'mention_notifications_default'),
+    (SELECT id FROM email_template_families
+     WHERE key = 'mention_notifications_default' AND tenant_id IS NULL
+     ORDER BY id LIMIT 1),
     1,
     'published',
     'en',
@@ -144,3 +139,12 @@ You are receiving this because mention notifications are enabled on {{site_name}
     NULL,
     NOW()
 ) ON CONFLICT (family_id, version, locale) DO NOTHING;
+
+UPDATE notification_workflows w
+SET selected_template_family_id = (
+    SELECT id FROM email_template_families
+    WHERE key = 'mention_notifications_default' AND tenant_id IS NULL
+    ORDER BY id LIMIT 1
+)
+WHERE w.workflow_key = 'mention_notifications'
+  AND w.selected_template_family_id IS NULL;
