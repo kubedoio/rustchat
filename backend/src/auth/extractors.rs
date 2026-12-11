@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::api_key::{extract_prefix, validate_api_key};
 use super::jwt::validate_token_with_policy;
 use crate::api::AppState;
-use crate::auth::middleware::{authenticate_claims, FromRef};
+use crate::auth::middleware::{authenticate_claims, authenticate_pat, FromRef};
 use crate::error::AppError;
 use crate::models::entity::EntityType;
 use crate::services::rate_limit::RateLimitService;
@@ -170,15 +170,24 @@ pub struct PolymorphicAuth {
     pub org_id: Option<Uuid>,
     /// Indicates which authentication method was used
     pub is_api_key: bool,
+    /// Indicates a personal access token presented as a bearer credential
+    pub is_pat: bool,
 }
 
 impl PolymorphicAuth {
     pub fn auth_type(&self) -> &str {
-        if self.is_api_key {
+        if self.is_pat {
+            "pat"
+        } else if self.is_api_key {
             "api_key"
         } else {
             "jwt"
         }
+    }
+
+    /// Presentation method: `jwt` only ever reflects a session JWT.
+    pub fn is_session_jwt(&self) -> bool {
+        !self.is_api_key && !self.is_pat
     }
 }
 
@@ -248,7 +257,24 @@ where
                 role: token_data.claims.role,
                 org_id: token_data.claims.org_id,
                 is_api_key: false,
+                is_pat: false,
             });
+        }
+
+        // Personal access tokens are bearer-only and use the `rct_` prefix,
+        // so they cannot be confused with `rck_` API keys. A matching but
+        // disabled or expired token is rejected rather than falling through.
+        if is_bearer && token.starts_with("rct_") {
+            if let Some(user) = authenticate_pat(&app_state, &token).await? {
+                return Ok(PolymorphicAuth {
+                    user_id: user.user_id,
+                    email: user.email,
+                    role: user.role,
+                    org_id: user.org_id,
+                    is_api_key: false,
+                    is_pat: true,
+                });
+            }
         }
 
         // API keys are only sent as Bearer tokens
@@ -282,6 +308,7 @@ where
                             role,
                             org_id,
                             is_api_key: true,
+                            is_pat: false,
                         });
                     }
                 }
@@ -359,8 +386,10 @@ mod tests {
             role: "member".to_string(),
             org_id: None,
             is_api_key: false,
+            is_pat: false,
         };
         assert_eq!(jwt_auth.auth_type(), "jwt");
+        assert!(jwt_auth.is_session_jwt());
 
         let api_auth = PolymorphicAuth {
             user_id: Uuid::new_v4(),
@@ -368,7 +397,18 @@ mod tests {
             role: "member".to_string(),
             org_id: None,
             is_api_key: true,
+            is_pat: false,
         };
         assert_eq!(api_auth.auth_type(), "api_key");
+
+        let pat_auth = PolymorphicAuth {
+            user_id: Uuid::new_v4(),
+            email: "user@example.com".to_string(),
+            role: "member".to_string(),
+            org_id: None,
+            is_api_key: false,
+            is_pat: true,
+        };
+        assert_eq!(pat_auth.auth_type(), "pat");
     }
 }
