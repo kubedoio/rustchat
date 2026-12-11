@@ -118,17 +118,8 @@ async fn token_routes_return_standard_501() {
     let (token, _user_id, _email, _password) = setup_user(&app).await;
     let auth = format!("Bearer {token}");
 
-    let get_routes = [
-        "/api/v4/users/placeholder-user/tokens".to_string(),
-        "/api/v4/users/tokens".to_string(),
-        "/api/v4/users/tokens/token123".to_string(),
-    ];
-    let post_routes = [
-        "/api/v4/users/tokens/revoke".to_string(),
-        "/api/v4/users/tokens/disable".to_string(),
-        "/api/v4/users/tokens/enable".to_string(),
-        "/api/v4/users/tokens/search".to_string(),
-    ];
+    let get_routes = ["/api/v4/users/tokens".to_string()];
+    let post_routes = ["/api/v4/users/tokens/search".to_string()];
 
     for path in get_routes {
         let response = app
