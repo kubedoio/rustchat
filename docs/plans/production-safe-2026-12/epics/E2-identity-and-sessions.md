@@ -84,7 +84,7 @@
 - [ ] T3 login/logout/password wiring
 - [ ] T4 sessions API real
 - [ ] T5 personal tokens real
-- [ ] T6 WS revocation enforced
+- [x] T6 WS revocation enforced (#473, #477, #478)
 - [ ] T7 admin triggers + audit
 - [ ] T8 flag documented and enabled in staging
 - [ ] P2 gate demonstrated (HTTP ≤1s, WS ≤5s)

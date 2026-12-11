@@ -284,7 +284,11 @@ async fn apply_event_with_retries(
     let mut last_error = None;
     for attempt in 0..=RETRY_DELAYS.len() {
         match mark_revoked(redis, event.sid, event.user_id, event.current_version).await {
-            Ok(()) => break,
+            Ok(()) => {
+                // A later success must not be reported as an exhausted retry.
+                last_error = None;
+                break;
+            }
             Err(error) => {
                 last_error = Some(error);
                 if let Some(delay) = RETRY_DELAYS.get(attempt) {
@@ -316,6 +320,44 @@ async fn apply_event_with_retries(
             failures,
             error = %error,
             "failed to apply auth:revoke after retries"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn closes_sockets_even_when_tombstone_write_fails() {
+        let redis = deadpool_redis::Config::from_url("redis://127.0.0.1:1/")
+            .create_pool(Some(deadpool_redis::Runtime::Tokio1))
+            .expect("build failing redis pool");
+        let hub = WsHub::new();
+        let user_id = Uuid::new_v4();
+        let sid = Uuid::new_v4();
+        let (close_tx, close_rx) = tokio::sync::watch::channel(None);
+        let (_conn, _rx) = hub
+            .add_connection_with_close(user_id, "u".to_string(), Some(sid), close_tx)
+            .await;
+
+        apply_event_with_retries(
+            &redis,
+            SessionRevoked {
+                sid,
+                user_id,
+                reason: Some("logout".to_string()),
+                current_version: None,
+            },
+            &hub,
+        )
+        .await;
+
+        let code = close_rx.borrow().as_ref().map(|signal| signal.code);
+        assert_eq!(
+            Some(4001),
+            code,
+            "eviction failure must not block the close"
         );
     }
 }

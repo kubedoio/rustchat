@@ -4,12 +4,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, RwLock};
-use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::cluster_broadcast::ClusterBroadcast;
 use super::events::WsEnvelope;
-use super::websocket_actor::WsCommand;
+use super::websocket_actor::{CloseSignal, WsCommand};
 use crate::telemetry::metrics;
 
 #[cfg(debug_assertions)]
@@ -38,7 +37,8 @@ pub struct ConnectionInfo {
 /// Connection handles stored per socket.
 struct ConnectionHandles {
     broadcast_tx: broadcast::Sender<String>,
-    cmd_tx: mpsc::Sender<WsCommand>,
+    /// Close signalling is non-droppable and independent of the command queue.
+    close_tx: tokio::sync::watch::Sender<Option<CloseSignal>>,
     sid: Option<Uuid>,
 }
 
@@ -111,13 +111,27 @@ impl WsHub {
         user_id: Uuid,
         username: String,
         sid: Option<Uuid>,
-        cmd_tx: mpsc::Sender<WsCommand>,
+        _cmd_tx: mpsc::Sender<WsCommand>,
+    ) -> (Uuid, broadcast::Receiver<String>) {
+        // Test/legacy callers without a socket task get a detached close
+        // channel; real sockets pass their actor's sender instead.
+        let (close_tx, _) = tokio::sync::watch::channel(None);
+        self.add_connection_with_close(user_id, username, sid, close_tx)
+            .await
+    }
+
+    pub async fn add_connection_with_close(
+        &self,
+        user_id: Uuid,
+        username: String,
+        sid: Option<Uuid>,
+        close_tx: tokio::sync::watch::Sender<Option<CloseSignal>>,
     ) -> (Uuid, broadcast::Receiver<String>) {
         let (tx, rx) = broadcast::channel(100);
         let connection_id = Uuid::new_v4();
         let handles = ConnectionHandles {
             broadcast_tx: tx,
-            cmd_tx,
+            close_tx,
             sid,
         };
 
@@ -443,73 +457,55 @@ impl WsHub {
             for (user_id, handles) in connections.iter() {
                 for (connection_id, handle) in handles {
                     if matches(*user_id, handle) {
-                        targets.push((*user_id, *connection_id, handle.cmd_tx.clone()));
+                        targets.push((*user_id, *connection_id, handle.close_tx.clone()));
                     }
                 }
             }
         }
         let count = targets.len();
-        // Fan out so one congested queue cannot delay the rest past the SLA.
-        let results = futures_util::future::join_all(targets.into_iter().map(
-            |(user_id, connection_id, cmd_tx)| async move {
-                let sent = timeout(
-                    Duration::from_secs(2),
-                    cmd_tx.send(WsCommand::Close(code, reason.to_string())),
-                )
-                .await;
-                (
-                    user_id,
-                    connection_id,
-                    sent.is_ok_and(|result| result.is_ok()),
-                )
-            },
-        ))
-        .await;
-        for (user_id, connection_id, delivered) in results {
-            // Reap only undelivered commands; the socket flushes and unregisters itself.
-            if !delivered {
+        // Non-droppable: saturation cannot lose this close code.
+        for (user_id, connection_id, close_tx) in targets {
+            let signal = CloseSignal {
+                code,
+                reason: reason.to_string(),
+            };
+            if close_tx.send(Some(signal)).is_err() {
+                // No receiver means the socket task is already gone.
                 self.remove_connection(user_id, connection_id).await;
             }
         }
         count
     }
 
-    /// Send a close command to every active connection, waiting for each
-    /// command queue to accept it rather than silently dropping on a full queue.
-    ///
-    /// The read lock is dropped before spawning close tasks so that connection
-    /// additions and removals are not blocked during shutdown.
+    /// Signal every connection to close, then give actors a bounded window to
+    /// write the frame. The read lock is released before signalling.
     pub async fn close_all_with_code(&self, code: u16, reason: &str) {
-        let cmd_txs: Vec<mpsc::Sender<WsCommand>> = {
+        let close_txs: Vec<tokio::sync::watch::Sender<Option<CloseSignal>>> = {
             let connections = self.connections.read().await;
             connections
                 .values()
                 .flat_map(|user_connections| {
                     user_connections
                         .values()
-                        .map(|handles| handles.cmd_tx.clone())
+                        .map(|handles| handles.close_tx.clone())
                 })
                 .collect()
         };
 
-        let reason = reason.to_string();
-        let mut set = tokio::task::JoinSet::new();
-        for cmd_tx in cmd_txs {
-            let reason = reason.clone();
-            set.spawn(async move {
-                let _ = timeout(
-                    Duration::from_secs(5),
-                    cmd_tx.send(WsCommand::Close(code, reason)),
-                )
-                .await;
-            });
+        let signal = CloseSignal {
+            code,
+            reason: reason.to_string(),
+        };
+        // Non-droppable close signalling keeps shutdown reliable even when a
+        // socket's command queue is saturated.
+        for close_tx in close_txs {
+            let _ = close_tx.send(Some(signal.clone()));
         }
-        // Drive all close tasks concurrently with a global 10-second deadline.
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while set.join_next().await.is_some() {}
-        })
-        .await
-        .ok();
+        // Bounded drain: a slow client must not hold up shutdown.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while self.count_connections().await > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 }
 

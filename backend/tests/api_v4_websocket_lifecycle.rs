@@ -15,7 +15,10 @@ use rustchat::auth::jwt::create_token_with_policy;
 use rustchat::auth::revocation::{session_cache_key, user_version_cache_key, REVOKED_MARKER};
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 #[cfg(debug_assertions)]
-use rustchat::realtime::{GATE_REACHED, GATE_USER};
+use rustchat::realtime::{
+    EventType, WsBroadcast, WsEnvelope, ACTOR_GATE_REACHED, ACTOR_GATE_USER, GATE_REACHED,
+    GATE_USER,
+};
 
 mod common;
 
@@ -603,6 +606,133 @@ async fn backstop_tombstone_closes_during_database_outage() {
         Some(4001),
         wait_for_close_code(&mut ws, 5000).await,
         "a tombstone must close the socket even when PostgreSQL is unavailable"
+    );
+}
+
+#[cfg(debug_assertions)]
+static ACTOR_GATE_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(debug_assertions)]
+fn saturating_envelope(user_id: Uuid) -> WsEnvelope {
+    WsEnvelope::event(
+        EventType::ChannelViewed,
+        json!({"channel_id": Uuid::new_v4()}),
+        None,
+    )
+    .with_broadcast(WsBroadcast {
+        channel_id: None,
+        team_id: None,
+        user_id: Some(user_id),
+        exclude_user_id: None,
+    })
+}
+
+#[cfg(debug_assertions)]
+async fn pause_and_saturate_actor(app: &common::TestApp, user_id: Uuid) {
+    *ACTOR_GATE_USER.lock().expect("actor gate lock") = Some(user_id);
+    ACTOR_GATE_REACHED.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // Fill both the broadcast buffer and the 256-slot actor command queue;
+    // the paused actor cannot drain either.
+    for _ in 0..600 {
+        app.state
+            .ws_hub
+            .broadcast_local(saturating_envelope(user_id))
+            .await;
+    }
+
+    for _ in 0..100 {
+        if ACTOR_GATE_REACHED.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        ACTOR_GATE_REACHED.load(std::sync::atomic::Ordering::SeqCst),
+        "server never paused the saturated actor"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+#[cfg(debug_assertions)]
+async fn release_actor_gate() {
+    *ACTOR_GATE_USER.lock().expect("actor gate lock") = None;
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn saturated_queue_still_delivers_revocation_close() {
+    // The actor gate is process-global; keep the two gate tests serial.
+    let _gate = ACTOR_GATE_SERIAL.lock().await;
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Saturated Org").await;
+    let (token, user_id) =
+        register_and_login(&app, org_id, "ws_saturated", "ws_saturated@example.com").await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    pause_and_saturate_actor(&app, user_id).await;
+
+    let response = app
+        .api_client
+        .post(format!("{}/api/v4/users/logout", app.address))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("logout request");
+    assert_eq!(StatusCode::OK, response.status());
+
+    // The hub close signal is independent of the saturated command queue.
+    release_actor_gate().await;
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "a revoked socket must receive 4001 even when its command queue is full"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn deferred_actor_close_wins_over_generic_teardown() {
+    let _gate = ACTOR_GATE_SERIAL.lock().await;
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Deferred Close Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_deferred_close",
+        "ws_deferred_close@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    pause_and_saturate_actor(&app, user_id).await;
+
+    // Revoke without an event so the backstop calls actor.close() while the
+    // actor's command queue is saturated.
+    sqlx::query(
+        "UPDATE user_sessions SET revoked_at = NOW(), revoked_reason = 'logout' WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(&app.db_pool)
+    .await
+    .expect("revoke session row");
+    clear_positive_auth_cache(&app, user_id).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    release_actor_gate().await;
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "a deferred application close must win over the generic 1001 teardown"
     );
 }
 
