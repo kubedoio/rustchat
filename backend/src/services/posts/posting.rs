@@ -7,15 +7,17 @@ use uuid::Uuid;
 
 use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
+use crate::models::email::EmailPriority;
 use crate::models::{
     normalize_avatar_url, Activity, ActivityType, ChannelMember, CreatePost, Post, PostResponse,
 };
 use crate::realtime::{EventType, WsBroadcast, WsEnvelope};
 use crate::repositories::{
-    ChannelRepository, FileRepository, MemberPushPrefs, PlaybookRepository, PostRepository,
-    UserRepository,
+    ChannelRepository, EmailNotificationRepository, FileRepository, MemberPushPrefs,
+    OAuthRepository, PlaybookRepository, PostRepository, UserRepository,
 };
 use crate::services::activity;
+use crate::services::email_service::{EmailService, EmailServiceError, EnqueueOptions};
 use crate::services::posts::parse_mentions;
 use crate::services::posts::query::populate_files;
 
@@ -550,6 +552,193 @@ async fn send_push_notifications(
     }
 }
 
+/// Which post notification emails a member's preferences permit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PostEmailPreference {
+    Disabled,
+    MentionsOnly,
+    All,
+}
+
+/// Parse one persisted email-preference encoding; `None` means "not set".
+fn parse_email_preference(value: Option<&str>) -> Option<PostEmailPreference> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "false" | "0" | "none" | "off" | "disabled" | "no" => Some(PostEmailPreference::Disabled),
+        "mentions" | "mention" => Some(PostEmailPreference::MentionsOnly),
+        "true" | "1" | "all" | "on" | "enabled" | "yes" => Some(PostEmailPreference::All),
+        _ => None,
+    }
+}
+
+/// Combine `users.notify_props.email` (v4 profile) with
+/// `user_preferences.notify_email` (web settings). The most restrictive
+/// explicit value wins; when neither is set, post email stays enabled
+/// (Mattermost's default). Per-workflow opt-ins remain enforced by
+/// `EmailService::enqueue_email`.
+fn email_preference(
+    user_profile_email: Option<&str>,
+    user_pref_email: Option<&str>,
+) -> PostEmailPreference {
+    let parsed = [
+        parse_email_preference(user_profile_email),
+        parse_email_preference(user_pref_email),
+    ];
+    if parsed.contains(&Some(PostEmailPreference::Disabled)) {
+        PostEmailPreference::Disabled
+    } else if parsed.contains(&Some(PostEmailPreference::MentionsOnly)) {
+        PostEmailPreference::MentionsOnly
+    } else {
+        PostEmailPreference::All
+    }
+}
+
+/// Enqueue notification emails for a committed post (best-effort).
+///
+/// Members other than the sender that are mentioned (literal username or a
+/// broadcast `@all`/`@channel`/`@here`) use `mention_notifications`; everyone
+/// else uses `offline_messages`. A `mentions` preference skips ordinary mail
+/// and a legacy-muted channel skips both kinds. Email failures are logged and
+/// never fail the post write.
+async fn enqueue_post_notification_emails(
+    state: &AppState,
+    channel_id: Uuid,
+    sender_id: Uuid,
+    sender_name: &str,
+    post_id: Uuid,
+    post_message: &str,
+    mentions: &[String],
+) {
+    let (channel_name, channel_display_name) = match ChannelRepository::new(&state.db)
+        .get_channel_push_info(channel_id)
+        .await
+    {
+        Ok(Some((name, display_name, _))) => (name, display_name),
+        other => {
+            tracing::warn!(%channel_id, %post_id, ?other, "Skipping notification emails: channel lookup failed");
+            return;
+        }
+    };
+
+    let recipients = match EmailNotificationRepository::new(&state.db)
+        .get_email_recipients_for_members(channel_id, sender_id)
+        .await
+    {
+        Ok(recipients) if !recipients.is_empty() => recipients,
+        Ok(_) => return,
+        Err(error) => {
+            tracing::warn!(%channel_id, %post_id, %error, "Skipping notification emails: failed to load recipients");
+            return;
+        }
+    };
+
+    // Mirror the push mention expansion: broadcast mentions reach every
+    // recipient, literal usernames resolve to members of this channel only.
+    let mentioned_ids: HashSet<Uuid> = if mentions.is_empty() {
+        HashSet::new()
+    } else if contains_broadcast_mention(mentions) {
+        recipients.iter().map(|r| r.user_id).collect()
+    } else {
+        let usernames = mentions.iter().map(String::as_str).collect::<Vec<_>>();
+        match ChannelRepository::new(&state.db)
+            .get_member_ids_by_usernames(channel_id, &usernames)
+            .await
+        {
+            Ok(ids) => ids.into_iter().collect(),
+            Err(error) => {
+                tracing::warn!(%channel_id, %post_id, %error, "Skipping notification emails: failed to resolve mentioned members");
+                return;
+            }
+        }
+    };
+
+    let site = OAuthRepository::new(&state.db)
+        .get_site_config()
+        .await
+        .ok()
+        .flatten();
+    let site_name = site
+        .as_ref()
+        .map(|config| config.site_name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "RustChat".to_string());
+    let post_link = site
+        .as_ref()
+        .map(|config| config.site_url.trim().trim_end_matches('/').to_string())
+        .filter(|url| !url.is_empty())
+        .map(|base| format!("{base}/?channel={channel_id}&post={post_id}"))
+        .unwrap_or_default();
+    let channel_label = if channel_display_name.trim().is_empty() {
+        channel_name
+    } else {
+        channel_display_name
+    };
+    let message_excerpt = truncate_preview(post_message, 200);
+    let email_service = EmailService::new(state.db.clone());
+
+    for recipient in recipients {
+        let is_mention = mentioned_ids.contains(&recipient.user_id);
+        let preference = email_preference(
+            recipient.user_profile_email.as_deref(),
+            recipient.user_pref_email.as_deref(),
+        );
+        if is_legacy_muted(&recipient.channel_mark_unread)
+            || preference == PostEmailPreference::Disabled
+            || (preference == PostEmailPreference::MentionsOnly && !is_mention)
+        {
+            continue;
+        }
+
+        let workflow_key = if is_mention {
+            "mention_notifications"
+        } else {
+            "offline_messages"
+        };
+        let payload = serde_json::json!({
+            "user_name": recipient.user_name,
+            "sender_name": sender_name,
+            "channel_name": channel_label,
+            "message": message_excerpt,
+            "post_link": post_link,
+            "site_name": site_name,
+        });
+        let options = EnqueueOptions {
+            priority: EmailPriority::Normal,
+            throttle_key: Some(format!(
+                "email:{workflow_key}:{channel_id}:{}",
+                recipient.user_id
+            )),
+            created_by: Some(sender_id),
+            ..Default::default()
+        };
+
+        match email_service
+            .enqueue_email(
+                workflow_key,
+                &recipient.email,
+                Some(recipient.user_id),
+                payload,
+                options,
+            )
+            .await
+        {
+            Ok(outbox_id) => {
+                tracing::debug!(%post_id, %outbox_id, workflow = workflow_key, "Notification email enqueued");
+            }
+            Err(
+                EmailServiceError::WorkflowDisabled(_)
+                | EmailServiceError::UserOptedOut(_)
+                | EmailServiceError::RateLimited(_),
+            ) => {
+                tracing::debug!(%post_id, workflow = workflow_key, "Notification email skipped by workflow or preference");
+            }
+            Err(error) => {
+                tracing::warn!(%post_id, workflow = workflow_key, %error, "Failed to enqueue notification email");
+            }
+        }
+    }
+}
+
 /// Create a new post with all DB side effects committed atomically.
 pub async fn create_post(
     state: &AppState,
@@ -973,6 +1162,19 @@ pub async fn create_post(
         &response,
         &mentions,
         username_for_push,
+    )
+    .await;
+
+    // Notification emails (best-effort; the post is already committed).
+    let sender_name = response.username.clone().unwrap_or_default();
+    enqueue_post_notification_emails(
+        state,
+        channel_id,
+        user_id,
+        &sender_name,
+        response.id,
+        &response.message,
+        &mentions,
     )
     .await;
 
