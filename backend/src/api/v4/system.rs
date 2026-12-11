@@ -912,8 +912,8 @@ async fn clear_server_busy(
 async fn ack_notification(
     State(_state): State<AppState>,
     _auth: crate::api::v4::extractors::MmAuthUser,
-) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({"status": "OK"})))
+) -> ApiResult<axum::response::Response> {
+    Ok(crate::api::v4::stubs::unsupported("notifications_ack"))
 }
 
 async fn get_redirect_location(
