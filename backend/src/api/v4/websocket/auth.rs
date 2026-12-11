@@ -18,8 +18,12 @@ pub(crate) async fn authenticate_via_websocket(
         match timeout(timeout_duration, socket.recv()).await {
             Ok(Some(Ok(Message::Text(text)))) => {
                 if let Some(challenge) = parse_authentication_challenge(&text) {
-                    let valid_user = websocket_core::normalize_auth_token(&challenge.token)
-                        .and_then(|t| websocket_core::validate_auth_token(&t, state));
+                    let mut valid_user = None;
+                    if let Some(token) = websocket_core::normalize_auth_token(&challenge.token) {
+                        valid_user = websocket_core::validate_auth_token(&token, state)
+                            .await
+                            .ok();
+                    }
 
                     if let Some(auth) = valid_user {
                         let resp = json!({

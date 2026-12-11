@@ -10,11 +10,12 @@ use deadpool_redis::redis::AsyncCommands;
 use uuid::Uuid;
 
 use crate::api::AppState;
-use crate::auth::{validate_token_with_policy, Claims};
+use crate::auth::{authenticate_claims, validate_token_with_policy, Claims};
+use crate::error::AppError;
 use crate::realtime::{
     ClientEnvelope, EventType, TypingCommandData, TypingEvent, WsBroadcast, WsEnvelope,
 };
-use crate::repositories::ChannelRepository;
+use crate::repositories::{ChannelRepository, SessionRepository};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionLimitExceeded {
@@ -33,6 +34,61 @@ pub struct EnvelopeCommandOptions {
 pub struct WebSocketAuth {
     pub user_id: Uuid,
     pub expires_at: DateTime<Utc>,
+    pub sid: Option<Uuid>,
+}
+
+pub enum SessionCheck {
+    Valid,
+    Close(u16, &'static str),
+    Unavailable,
+}
+
+impl SessionCheck {
+    pub fn close(self, transient: bool) -> Option<(u16, &'static str)> {
+        match self {
+            Self::Close(code, reason) => Some((code, reason)),
+            Self::Unavailable if transient => Some((1013, "Session validation unavailable")),
+            _ => None,
+        }
+    }
+}
+
+/// Shared post-registration/backstop check; run after registration, before hello.
+pub async fn check_socket_session(
+    state: &AppState,
+    user_id: Uuid,
+    sid: Option<Uuid>,
+) -> SessionCheck {
+    crate::realtime::hub::post_register_gate(user_id).await;
+    match crate::auth::middleware::ensure_user_access_active(state, user_id).await {
+        Ok(()) => {}
+        Err(AppError::ServiceUnavailable(_)) => return SessionCheck::Unavailable,
+        Err(_) => return SessionCheck::Close(4002, "Account deactivated"),
+    }
+    let Some(sid) = sid else {
+        return SessionCheck::Valid;
+    };
+    match SessionRepository::new(&state.db)
+        .get_session_for_user(sid, user_id, false)
+        .await
+    {
+        Ok(Some(session)) if session.is_active() => {
+            if crate::auth::middleware::is_session_tombstoned(&state.redis, sid).await {
+                SessionCheck::Close(4001, "Session revoked")
+            } else {
+                SessionCheck::Valid
+            }
+        }
+        Ok(Some(session)) if version_change_reason(session.revoked_reason.as_deref()) => {
+            SessionCheck::Close(4003, "Token version changed")
+        }
+        Ok(_) => SessionCheck::Close(4001, "Session revoked"),
+        Err(_) => SessionCheck::Unavailable,
+    }
+}
+
+fn version_change_reason(reason: Option<&str>) -> bool {
+    reason.is_some_and(|r| r.contains("revoke_all") || r.contains("password_"))
 }
 
 impl EnvelopeCommandOptions {
@@ -372,23 +428,32 @@ fn claims_to_websocket_auth(claims: Claims) -> Option<WebSocketAuth> {
     Some(WebSocketAuth {
         user_id: claims.sub,
         expires_at,
+        sid: claims.sid,
     })
 }
 
-pub fn validate_auth_token(token: &str, state: &AppState) -> Option<WebSocketAuth> {
+pub async fn validate_auth_token(token: &str, state: &AppState) -> Result<WebSocketAuth, AppError> {
     let token_data = validate_token_with_policy(
         token,
         &state.jwt_secret,
         state.jwt_issuer.as_deref(),
         state.jwt_audience.as_deref(),
     )
-    .ok()?;
+    .map_err(|_| AppError::Unauthorized("invalid token".to_string()))?;
 
+    authenticate_claims(state, &token_data.claims).await?;
     claims_to_websocket_auth(token_data.claims)
+        .ok_or_else(|| AppError::Unauthorized("invalid token claims".to_string()))
 }
 
-pub fn validate_auth_context(token: Option<&str>, state: &AppState) -> Option<WebSocketAuth> {
-    token.and_then(|t| validate_auth_token(t, state))
+pub async fn validate_auth_context(
+    token: Option<&str>,
+    state: &AppState,
+) -> Result<Option<WebSocketAuth>, AppError> {
+    match token {
+        Some(token) => validate_auth_token(token, state).await.map(Some),
+        None => Ok(None),
+    }
 }
 
 pub async fn initialize_connection_state(

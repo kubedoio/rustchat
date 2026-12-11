@@ -4,9 +4,10 @@
 //! the revoke request. Revocation writes a monotonic tombstone into the local
 //! cache and publishes `auth:revoke`; the listener started from bootstrap
 //! applies the same tombstone on every other node. WebSocket socket closing is
-//! E2-T6 and is deliberately not handled here.
+//! now handled by the same listener, which closes matching local sockets.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use deadpool_redis::redis::{cmd, AsyncCommands, Script};
@@ -18,6 +19,7 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::realtime::WsHub;
 
 /// Redis pub/sub channel carrying revocation events.
 pub const AUTH_REVOKE_CHANNEL: &str = "auth:revoke";
@@ -177,6 +179,7 @@ pub fn spawn_revocation_listener(
     redis: deadpool_redis::Pool,
     redis_url: String,
     shutdown: CancellationToken,
+    ws_hub: Arc<WsHub>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut backoff = Duration::from_secs(1);
@@ -187,7 +190,7 @@ pub fn spawn_revocation_listener(
             }
 
             let started = std::time::Instant::now();
-            match run_subscriber(&redis, &redis_url, &shutdown).await {
+            match run_subscriber(&redis, &redis_url, &shutdown, &ws_hub).await {
                 Ok(()) => break,
                 Err(error) => {
                     warn!(
@@ -219,6 +222,7 @@ async fn run_subscriber(
     redis: &deadpool_redis::Pool,
     redis_url: &str,
     shutdown: &CancellationToken,
+    ws_hub: &Arc<WsHub>,
 ) -> anyhow::Result<()> {
     let client = redis::Client::open(redis_url)?;
     let mut pubsub = client.get_async_pubsub().await?;
@@ -244,7 +248,7 @@ async fn run_subscriber(
                     .map_err(|e| anyhow::anyhow!("failed to read auth:revoke payload: {e}"))?;
 
                 match serde_json::from_slice::<SessionRevoked>(&payload) {
-                    Ok(event) => apply_event_with_retries(redis, event).await,
+                    Ok(event) => apply_event_with_retries(redis, event, ws_hub).await,
                     Err(error) => {
                         warn!(%error, "ignoring malformed auth:revoke payload");
                     }
@@ -254,7 +258,23 @@ async fn run_subscriber(
     }
 }
 
-async fn apply_event_with_retries(redis: &deadpool_redis::Pool, event: SessionRevoked) {
+/// Map an `auth:revoke` event to its contract close code and scope.
+fn close_action(event: &SessionRevoked) -> (u16, bool) {
+    let reason = event.reason.as_deref().unwrap_or("");
+    if reason.to_ascii_lowercase().contains("deactivat") {
+        (4002, true)
+    } else if event.current_version.is_some() || reason.contains("revoke_all") {
+        (4003, true)
+    } else {
+        (4001, false)
+    }
+}
+
+async fn apply_event_with_retries(
+    redis: &deadpool_redis::Pool,
+    event: SessionRevoked,
+    ws_hub: &Arc<WsHub>,
+) {
     const RETRY_DELAYS: [Duration; 3] = [
         Duration::from_millis(100),
         Duration::from_millis(500),
@@ -265,12 +285,17 @@ async fn apply_event_with_retries(redis: &deadpool_redis::Pool, event: SessionRe
     for attempt in 0..=RETRY_DELAYS.len() {
         match mark_revoked(redis, event.sid, event.user_id, event.current_version).await {
             Ok(()) => {
-                debug!(
-                    sid = %event.sid,
-                    user_id = %event.user_id,
-                    reason = event.reason.as_deref().unwrap_or(""),
-                    "applied auth:revoke"
-                );
+                let (code, user_wide) = close_action(&event);
+                let closed = if user_wide {
+                    ws_hub
+                        .close_user_with_code(event.user_id, code, "session revoked")
+                        .await
+                } else {
+                    ws_hub
+                        .close_session_with_code(event.sid, code, "session revoked")
+                        .await
+                };
+                debug!(code, closed, "applied auth:revoke and closed local sockets");
                 return;
             }
             Err(error) => {

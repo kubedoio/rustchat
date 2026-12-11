@@ -4,10 +4,18 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde_json::json;
 use std::time::Duration;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, http::HeaderValue, Message as WsMessage},
+};
 use uuid::Uuid;
 
-use crate::common::spawn_app;
+use crate::common::{spawn_app, spawn_app_with_config, test_config};
+use rustchat::auth::jwt::create_token_with_policy;
+use rustchat::auth::revocation::{session_cache_key, user_version_cache_key};
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
+#[cfg(debug_assertions)]
+use rustchat::realtime::{GATE_REACHED, GATE_USER};
 
 mod common;
 
@@ -24,6 +32,318 @@ async fn websocket_connect_receives_hello() {
     assert!(!hello.is_null(), "hello event should contain data");
 
     let _ = ws.close(None).await;
+}
+
+#[tokio::test]
+async fn websocket_deactivation_closes_with_4002() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Deactivate Org").await;
+    let (_admin_token, admin_id) =
+        register_and_login(&app, org_id, "ws_deact_admin", "ws_deact_admin@example.com").await;
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE id = $1")
+        .bind(admin_id)
+        .execute(&app.db_pool)
+        .await
+        .expect("promote admin");
+    // Re-login so the signed token carries the new role.
+    let admin_token = login_v4(&app, "ws_deact_admin@example.com").await;
+
+    let (target_token, target_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_deact_target",
+        "ws_deact_target@example.com",
+    )
+    .await;
+    let (other_token, _other_id) =
+        register_and_login(&app, org_id, "ws_deact_other", "ws_deact_other@example.com").await;
+
+    let mut ws = app.connect_ws_v4(&target_token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+    let mut other_ws = app.connect_ws_v4(&other_token).await;
+    app.wait_for_event(&mut other_ws, "hello", 5000).await;
+
+    let response = app
+        .api_client
+        .put(format!("{}/api/v4/users/{}/active", app.address, target_id))
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .json(&json!({"active": false}))
+        .send()
+        .await
+        .expect("deactivate request");
+    assert_eq!(StatusCode::OK, response.status());
+
+    assert_eq!(
+        Some(4002),
+        wait_for_close_code(&mut ws, 5000).await,
+        "deactivation must close the target socket with 4002"
+    );
+    assert!(
+        wait_for_close_code(&mut other_ws, 1500).await.is_none(),
+        "an unrelated user's socket must stay open"
+    );
+
+    let _ = other_ws.close(None).await;
+}
+
+#[tokio::test]
+async fn websocket_logout_closes_with_4001_and_blocks_new_handshake() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Logout Org").await;
+    let (token, _user_id) =
+        register_and_login(&app, org_id, "ws_logout_user", "ws_logout_user@example.com").await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    let response = app
+        .api_client
+        .post(format!("{}/api/v4/users/logout", app.address))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("logout request");
+    assert_eq!(StatusCode::OK, response.status());
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "logout must close the socket with 4001"
+    );
+
+    // The revoked token cannot complete a new handshake: no hello.
+    let mut rejected = app.connect_ws_v4(&token).await;
+    let hello = wait_for_possible_event(&mut rejected, "hello", 1500).await;
+    assert!(
+        hello.is_none(),
+        "revoked session must be rejected before hello"
+    );
+    let _ = rejected.close(None).await;
+}
+
+#[tokio::test]
+async fn websocket_revoke_all_closes_with_4003() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Revoke All Org").await;
+    let (token, subject_id) =
+        register_and_login(&app, org_id, "ws_revoke_all", "ws_revoke_all@example.com").await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    let response = app
+        .api_client
+        .post(format!(
+            "{}/api/v4/users/{}/sessions/revoke/all",
+            app.address, subject_id
+        ))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("revoke-all request");
+    assert_eq!(StatusCode::OK, response.status());
+
+    assert_eq!(
+        Some(4003),
+        wait_for_close_code(&mut ws, 5000).await,
+        "revoke-all bumps the token version and must close with 4003"
+    );
+}
+
+#[tokio::test]
+async fn websocket_password_change_closes_with_4003() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Password Org").await;
+    let (token, subject_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_password_user",
+        "ws_password_user@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    let response = app
+        .api_client
+        .put(format!(
+            "{}/api/v4/users/{}/password",
+            app.address, subject_id
+        ))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({
+            "current_password": "Password123!",
+            "new_password": "NewPassword123!"
+        }))
+        .send()
+        .await
+        .expect("password change request");
+    assert_eq!(StatusCode::OK, response.status());
+
+    assert_eq!(
+        Some(4003),
+        wait_for_close_code(&mut ws, 5000).await,
+        "password change bumps the token version and must close with 4003"
+    );
+}
+
+#[tokio::test]
+async fn websocket_legacy_token_follows_enforcement_flag() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Legacy Off Org").await;
+    let (_token, user_id) =
+        register_and_login(&app, org_id, "ws_legacy_off", "ws_legacy_off@example.com").await;
+    let legacy = mint_legacy_token(&app, user_id).await;
+
+    let mut ws = app.connect_ws_v4(&legacy).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+    let _ = ws.close(None).await;
+
+    let mut config = test_config();
+    config.auth_session_enforcement = true;
+    let strict_app = spawn_app_with_config(config).await;
+
+    let strict_org = insert_org(&strict_app, "WS Legacy On Org").await;
+    let (_strict_token, strict_user_id) = register_and_login(
+        &strict_app,
+        strict_org,
+        "ws_legacy_on",
+        "ws_legacy_on@example.com",
+    )
+    .await;
+    let strict_legacy = mint_legacy_token(&strict_app, strict_user_id).await;
+
+    let mut rejected = strict_app.connect_ws_v4(&strict_legacy).await;
+    let hello = wait_for_possible_event(&mut rejected, "hello", 1500).await;
+    assert!(
+        hello.is_none(),
+        "legacy sid-less token must be rejected when enforcement is on"
+    );
+    let _ = rejected.close(None).await;
+}
+
+#[tokio::test]
+async fn websocket_v1_logout_close_is_deterministic() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS v1 Close Org").await;
+    register_and_login(&app, org_id, "ws_v1_close", "ws_v1_close@example.com").await;
+
+    // The v1 send task used to exit before flushing the close frame when the
+    // hub dropped the broadcast sender. Loop enough times to catch the race.
+    for iteration in 0..20 {
+        let token = login_v4(&app, "ws_v1_close@example.com").await;
+        let mut ws = connect_ws_v1(&app, &token).await;
+        app.wait_for_event(&mut ws, "hello", 5000).await;
+
+        let response = app
+            .api_client
+            .post(format!("{}/api/v4/users/logout", app.address))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("logout request");
+        assert_eq!(StatusCode::OK, response.status());
+
+        assert_eq!(
+            Some(4001),
+            wait_for_close_code(&mut ws, 5000).await,
+            "iteration {iteration}: v1 logout must always deliver close 4001"
+        );
+    }
+}
+
+#[tokio::test]
+async fn websocket_handshake_returns_503_when_session_validation_is_unavailable() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS 503 Org").await;
+    let (token, user_id) =
+        register_and_login(&app, org_id, "ws_503_user", "ws_503_user@example.com").await;
+
+    // Login populated the positive auth cache, so clear it to force the
+    // handshake through PostgreSQL. With the pool closed that is a dependency
+    // outage, which the contract requires to surface as 503 rather than an
+    // unauthenticated upgrade.
+    clear_positive_auth_cache(&app, user_id).await;
+    app.db_pool.close().await;
+
+    let ws_url = format!(
+        "{}/api/v4/websocket",
+        app.address.replacen("http://", "ws://", 1)
+    );
+    let mut request = ws_url
+        .into_client_request()
+        .expect("websocket request should be valid");
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        HeaderValue::from_str(&token).expect("valid websocket subprotocol token"),
+    );
+
+    let error = connect_async(request)
+        .await
+        .expect_err("handshake must fail when session validation is unavailable");
+    match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            assert_eq!(StatusCode::SERVICE_UNAVAILABLE, response.status());
+        }
+        other => panic!("expected HTTP 503, got {other:?}"),
+    }
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn websocket_revocation_after_registration_sends_no_hello() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Gap Org").await;
+    let (token, user_id) =
+        register_and_login(&app, org_id, "ws_gap_user", "ws_gap_user@example.com").await;
+
+    // Hold the socket after hub registration but before hello, then revoke the
+    // session. The post-registration check must close without hello.
+    *GATE_USER.lock().expect("gate lock") = Some(user_id);
+    GATE_REACHED.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    for _ in 0..100 {
+        if GATE_REACHED.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        GATE_REACHED.load(std::sync::atomic::Ordering::SeqCst),
+        "server never reached the post-registration gate"
+    );
+
+    let response = app
+        .api_client
+        .post(format!("{}/api/v4/users/logout", app.address))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("logout request");
+    assert_eq!(StatusCode::OK, response.status());
+
+    *GATE_USER.lock().expect("gate lock") = None;
+
+    let (hello_seen, close_code) = wait_for_hello_or_close(&mut ws, 3000).await;
+    assert!(
+        !hello_seen,
+        "revocation between validation and registration must suppress hello"
+    );
+    assert_eq!(
+        Some(4001),
+        close_code,
+        "the gated socket must close with 4001, not stay open"
+    );
 }
 
 #[tokio::test]
@@ -221,6 +541,139 @@ async fn websocket_disconnect_presence_offline() {
         wait_for_status(&app, &token, "offline", false, Duration::from_secs(8)).await;
     assert_eq!(offline_status["status"], "offline");
     assert_eq!(offline_status["manual"], false);
+}
+
+/// Drop the positive `sess:` / `uver:` entries written by a successful login
+/// so the next validation has to consult PostgreSQL.
+async fn clear_positive_auth_cache(app: &common::TestApp, user_id: Uuid) {
+    let sid: Uuid = sqlx::query_scalar(
+        "SELECT id FROM user_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("latest session id");
+
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    let deleted: i64 = deadpool_redis::redis::cmd("DEL")
+        .arg(session_cache_key(sid))
+        .arg(user_version_cache_key(user_id))
+        .query_async(&mut conn)
+        .await
+        .expect("delete cached auth state");
+    assert_eq!(2, deleted, "expected cached session and version entries");
+}
+
+async fn login_v4(app: &common::TestApp, email: &str) -> String {
+    let response = app
+        .api_client
+        .post(format!("{}/api/v4/users/login", app.address))
+        .json(&json!({
+            "login_id": email,
+            "password": "Password123!",
+        }))
+        .send()
+        .await
+        .expect("login request failed")
+        .error_for_status()
+        .expect("login should succeed");
+
+    response
+        .headers()
+        .get("Token")
+        .and_then(|value| value.to_str().ok())
+        .expect("token header missing")
+        .to_string()
+}
+
+async fn mint_legacy_token(app: &common::TestApp, user_id: Uuid) -> String {
+    let (email, role): (String, String) =
+        sqlx::query_as("SELECT email, role FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&app.db_pool)
+            .await
+            .expect("read user identity");
+
+    create_token_with_policy(user_id, &email, &role, None, "test-secret", None, None, 1)
+        .expect("mint legacy token")
+}
+
+/// Connect to the legacy `/api/ws` endpoint with a bearer token.
+async fn connect_ws_v1(app: &common::TestApp, token: &str) -> common::WsStream {
+    let ws_url = format!("{}/api/v1/ws", app.address.replacen("http://", "ws://", 1));
+    let mut request = ws_url
+        .into_client_request()
+        .expect("v1 websocket request should be valid");
+    request.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {token}")).expect("valid bearer header"),
+    );
+    let (ws_stream, _) = connect_async(request)
+        .await
+        .expect("v1 websocket connection should succeed");
+    ws_stream
+}
+
+/// Read until a hello text frame or close frame, whichever comes first.
+async fn wait_for_hello_or_close(
+    ws: &mut common::WsStream,
+    timeout_ms: u64,
+) -> (bool, Option<u16>) {
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return (false, None);
+        }
+        let timeout_left = deadline.saturating_duration_since(now);
+        let message = match tokio::time::timeout(timeout_left, ws.next()).await {
+            Ok(Some(Ok(message))) => message,
+            _ => return (false, None),
+        };
+        match message {
+            WsMessage::Text(text) => {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if parsed["event"] == "hello" {
+                        return (true, None);
+                    }
+                }
+            }
+            WsMessage::Close(frame) => {
+                return (
+                    false,
+                    Some(frame.map(|frame| u16::from(frame.code)).unwrap_or(1005)),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Read frames until the server sends a close frame or the timeout elapses.
+async fn wait_for_close_code(ws: &mut common::WsStream, timeout_ms: u64) -> Option<u16> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let timeout_left = deadline.saturating_duration_since(now);
+        let message = match tokio::time::timeout(timeout_left, ws.next()).await {
+            Ok(Some(Ok(message))) => message,
+            _ => return None,
+        };
+
+        match message {
+            tokio_tungstenite::tungstenite::Message::Close(frame) => {
+                return Some(frame.map(|frame| u16::from(frame.code)).unwrap_or(1005));
+            }
+            tokio_tungstenite::tungstenite::Message::Text(_)
+            | tokio_tungstenite::tungstenite::Message::Binary(_)
+            | tokio_tungstenite::tungstenite::Message::Ping(_)
+            | tokio_tungstenite::tungstenite::Message::Pong(_) => {}
+            tokio_tungstenite::tungstenite::Message::Frame(_) => {}
+        }
+    }
 }
 
 async fn insert_org(app: &common::TestApp, name: &str) -> Uuid {

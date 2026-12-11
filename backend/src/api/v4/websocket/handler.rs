@@ -5,7 +5,7 @@ use axum::{
         ws::{rejection::WebSocketUpgradeRejection, WebSocket, WebSocketUpgrade},
         Query, State,
     },
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use tracing::{trace, warn};
@@ -52,7 +52,14 @@ pub async fn handle_websocket(
         }
     });
 
-    let auth = websocket_core::validate_auth_context(token.as_deref(), &state);
+    let auth = match websocket_core::validate_auth_context(token.as_deref(), &state).await {
+        Ok(auth) => auth,
+        Err(error) if error.status_code() == StatusCode::SERVICE_UNAVAILABLE => {
+            warn!("WebSocket handshake rejected: session validation unavailable");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        Err(_) => None,
+    };
 
     trace!(
         has_token = token.is_some(),
@@ -101,6 +108,7 @@ async fn handle_socket(
                         state,
                         auth.user_id,
                         auth.expires_at,
+                        auth.sid,
                         connection_id,
                         sequence_number,
                         addr,
@@ -120,6 +128,7 @@ async fn handle_socket(
         state,
         auth.user_id,
         auth.expires_at,
+        auth.sid,
         connection_id,
         sequence_number,
         addr,

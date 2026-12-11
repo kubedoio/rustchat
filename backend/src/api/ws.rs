@@ -33,6 +33,13 @@ pub fn router(state: AppState) -> Router<AppState> {
 }
 
 /// WebSocket upgrade handler
+fn reject(status: u16) -> Response {
+    Response::builder()
+        .status(status)
+        .body("Unauthorized".into())
+        .unwrap()
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -47,25 +54,17 @@ async fn ws_handler(
         requested_protocol
     );
 
-    let auth = match websocket_core::validate_auth_context(token.as_deref(), &state) {
-        Some(auth) => auth,
-        None => {
-            tracing::warn!("WS Handshake failed: Invalid token");
-            return Response::builder()
-                .status(401)
-                .body("Unauthorized".into())
-                .unwrap();
-        }
+    let auth = match websocket_core::validate_auth_context(token.as_deref(), &state).await {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return reject(401),
+        Err(error) => return reject(error.status_code().as_u16()),
     };
 
     // Check user is active and not deleted
     if let Err(err) = crate::auth::middleware::ensure_user_access_active(&state, auth.user_id).await
     {
         tracing::warn!(user_id = %auth.user_id, error = %err, "WS Handshake failed: user inactive or deleted");
-        return Response::builder()
-            .status(401)
-            .body("Unauthorized".into())
-            .unwrap();
+        return reject(err.status_code().as_u16());
     }
 
     if websocket_core::enforce_connection_limit(&state, auth.user_id)
@@ -119,12 +118,25 @@ async fn handle_socket(
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(1);
     let (connection_id, mut rx) = state
         .ws_hub
-        .add_connection(user_id, username.clone(), cmd_tx)
+        .add_connection_with_sid(user_id, username.clone(), auth.sid, cmd_tx)
         .await;
     let connection_id_str = connection_id.to_string();
     websocket_core::register_presence_connection(&state, user_id, &connection_id_str).await;
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;
+
+    let check = websocket_core::check_socket_session(&state, user_id, auth.sid).await;
+    if let Some((code, reason)) = check.close(true) {
+        let _ = sender
+            .send(Message::Close(Some(CloseFrame {
+                code,
+                reason: reason.into(),
+            })))
+            .await;
+        state.ws_hub.remove_connection(user_id, connection_id).await;
+        websocket_core::handle_disconnect(&state, user_id, &connection_id_str).await;
+        return;
+    }
 
     let heartbeat_state = state.clone();
     let heartbeat_connection_id = connection_id_str.clone();
@@ -264,8 +276,7 @@ async fn handle_socket(
                 axum::extract::ws::close_code::POLICY,
                 "Authentication token expired".to_string(),
             )));
-            // Give send_task time to send the close frame
-            let _ = tokio::time::timeout(tokio::time::Duration::from_millis(100), &mut send_task).await;
+            let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
         },
         Some(cmd) = cmd_rx.recv() => {
             if let WsCommand::Close(code, reason) = cmd {
@@ -277,7 +288,7 @@ async fn handle_socket(
                     "Closing legacy websocket due to shutdown command"
                 );
                 let _ = should_close_tx.send(Some((code, reason)));
-                let _ = tokio::time::timeout(tokio::time::Duration::from_millis(100), &mut send_task).await;
+                let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
             }
         },
     }

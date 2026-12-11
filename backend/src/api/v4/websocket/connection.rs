@@ -26,11 +26,13 @@ use crate::telemetry::metrics;
 
 use super::resumption::{send_reconnect_snapshot_if_needed, should_send_reconnect_snapshot};
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_connection(
     socket: WebSocket,
     state: AppState,
     user_id: Uuid,
     token_expires_at: DateTime<Utc>,
+    sid: Option<Uuid>,
     connection_id: Option<String>,
     sequence_number: Option<i64>,
     addr: Option<SocketAddr>,
@@ -115,12 +117,20 @@ pub(crate) async fn run_connection(
     // socket that reused the same actor connection id.
     let (hub_conn_id, mut hub_rx) = state
         .ws_hub
-        .add_connection(user_id, username.clone(), actor.cmd_tx())
+        .add_connection_with_sid(user_id, username.clone(), sid, actor.cmd_tx())
         .await;
     let presence_connection_id = hub_conn_id.to_string();
     websocket_core::register_presence_connection(&state, user_id, &presence_connection_id).await;
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;
+
+    let check = websocket_core::check_socket_session(&state, user_id, sid).await;
+    if let Some((code, reason)) = check.close(true) {
+        actor.close(code, reason);
+        state.ws_hub.remove_connection(user_id, hub_conn_id).await;
+        websocket_core::handle_disconnect(&state, user_id, &presence_connection_id).await;
+        return;
+    }
 
     let heartbeat_state = state.clone();
     let heartbeat_connection_id = presence_connection_id.clone();
