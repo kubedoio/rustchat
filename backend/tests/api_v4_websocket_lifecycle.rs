@@ -121,7 +121,7 @@ async fn websocket_revoke_all_closes_with_4003() {
     let app = spawn_app().await;
 
     let org_id = insert_org(&app, "WS Revoke All Org").await;
-    let (token, user_id) =
+    let (token, subject_id) =
         register_and_login(&app, org_id, "ws_revoke_all", "ws_revoke_all@example.com").await;
 
     let mut ws = app.connect_ws_v4(&token).await;
@@ -131,7 +131,7 @@ async fn websocket_revoke_all_closes_with_4003() {
         .api_client
         .post(format!(
             "{}/api/v4/users/{}/sessions/revoke/all",
-            app.address, user_id
+            app.address, subject_id
         ))
         .header("Authorization", format!("Bearer {token}"))
         .send()
@@ -151,7 +151,7 @@ async fn websocket_password_change_closes_with_4003() {
     let app = spawn_app().await;
 
     let org_id = insert_org(&app, "WS Password Org").await;
-    let (token, user_id) = register_and_login(
+    let (token, subject_id) = register_and_login(
         &app,
         org_id,
         "ws_password_user",
@@ -164,7 +164,10 @@ async fn websocket_password_change_closes_with_4003() {
 
     let response = app
         .api_client
-        .put(format!("{}/api/v4/users/{}/password", app.address, user_id))
+        .put(format!(
+            "{}/api/v4/users/{}/password",
+            app.address, subject_id
+        ))
         .header("Authorization", format!("Bearer {token}"))
         .json(&json!({
             "current_password": "Password123!",
