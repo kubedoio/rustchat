@@ -136,6 +136,12 @@ fn assert_ok_status(body: Value) {
     assert_eq!(body, json!({"status": "OK"}));
 }
 
+async fn assert_bad_request(response: reqwest::Response) {
+    assert_eq!(400, response.status().as_u16());
+    let body: Value = response.json().await.expect("400 body is JSON");
+    assert_eq!(body["error"]["code"], json!("BAD_REQUEST"));
+}
+
 async fn assert_standard_501(response: reqwest::Response, detailed_error: &str) {
     assert_eq!(501, response.status().as_u16());
     assert_eq!(
@@ -297,7 +303,7 @@ async fn put_device_updates_the_token_and_last_seen_at() {
 }
 
 #[tokio::test]
-async fn malformed_or_empty_device_bodies_return_ok_without_creating_a_row() {
+async fn invalid_device_bodies_return_400_without_creating_a_row() {
     let app = spawn_app().await;
     let member = register_member(&app, "devtolerant").await;
     let access = v4_login(&app, &member).await;
@@ -312,8 +318,7 @@ async fn malformed_or_empty_device_bodies_return_ok_without_creating_a_row() {
         .send()
         .await
         .expect("malformed device request");
-    assert_eq!(200, malformed.status().as_u16());
-    assert_ok_status(malformed.json().await.expect("malformed body is JSON"));
+    assert_bad_request(malformed).await;
 
     let empty = app
         .api_client
@@ -324,10 +329,9 @@ async fn malformed_or_empty_device_bodies_return_ok_without_creating_a_row() {
         .send()
         .await
         .expect("empty device request");
-    assert_eq!(200, empty.status().as_u16());
-    assert_ok_status(empty.json().await.expect("empty body is JSON"));
+    assert_bad_request(empty).await;
 
-    let no_device_id = app
+    let missing = app
         .api_client
         .post(endpoint.as_str())
         .header("Authorization", format!("Bearer {access}"))
@@ -335,12 +339,50 @@ async fn malformed_or_empty_device_bodies_return_ok_without_creating_a_row() {
         .send()
         .await
         .expect("device request without device_id");
-    assert_eq!(200, no_device_id.status().as_u16());
+    assert_bad_request(missing).await;
+
+    let blank = app
+        .api_client
+        .post(endpoint.as_str())
+        .header("Authorization", format!("Bearer {access}"))
+        .json(&json!({"device_id": ""}))
+        .send()
+        .await
+        .expect("device request with an empty device_id");
+    assert_bad_request(blank).await;
+
+    let whitespace = app
+        .api_client
+        .post(endpoint.as_str())
+        .header("Authorization", format!("Bearer {access}"))
+        .json(&json!({"device_id": "  \t "}))
+        .send()
+        .await
+        .expect("device request with a whitespace-only device_id");
+    assert_bad_request(whitespace).await;
 
     assert_eq!(
         0,
         device_row_count(&app, member.id).await,
-        "tolerated bodies must not register a device"
+        "rejected bodies must not register a device"
+    );
+
+    let padded = attach(
+        &app,
+        &access,
+        json!({"device_id": "  android_rn-v2:TRIMMED  "}),
+    )
+    .await;
+    assert_eq!(200, padded.status().as_u16());
+    assert_ok_status(padded.json().await.expect("padded attach body is JSON"));
+    assert_eq!(
+        device_rows(&app, member.id).await,
+        vec![(
+            "android_rn-v2:TRIMMED".to_string(),
+            Some("TRIMMED".to_string()),
+            Some("android".to_string())
+        )],
+        "the accepted device_id is trimmed before storage"
     );
 }
 
