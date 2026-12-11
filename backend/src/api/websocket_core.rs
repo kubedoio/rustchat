@@ -35,6 +35,7 @@ pub struct WebSocketAuth {
     pub user_id: Uuid,
     pub expires_at: DateTime<Utc>,
     pub sid: Option<Uuid>,
+    pub token_version: Option<i64>,
 }
 
 pub enum SessionCheck {
@@ -54,41 +55,110 @@ impl SessionCheck {
 }
 
 /// Shared post-registration/backstop check; run after registration, before hello.
+///
+/// Mirrors the authoritative HTTP validation: user state, the Redis tombstone,
+/// and `get_active_session` (revoked/expired, both token versions, PostgreSQL
+/// time). Only an authoritative refusal produces a close code.
 pub async fn check_socket_session(
     state: &AppState,
     user_id: Uuid,
     sid: Option<Uuid>,
+    token_version: Option<i64>,
 ) -> SessionCheck {
     crate::realtime::hub::post_register_gate(user_id).await;
+    let sessions = SessionRepository::new(&state.db);
+
+    // The Redis tombstone is authoritative on its own and does not depend on
+    // PostgreSQL, so check it before any fallible DB work. A tombstone-only
+    // revocation must still close while the database is unavailable.
+    if let Some(sid) = sid {
+        if crate::auth::middleware::is_session_tombstoned(&state.redis, sid).await {
+            return match token_version {
+                // Classify revoke-all as 4003 when the row is readable, but a
+                // DB failure must never keep a tombstoned socket open.
+                Some(version) => classify_rejection(
+                    sessions.get_session_for_user(sid, user_id, false).await,
+                    version,
+                    true,
+                ),
+                None => SessionCheck::Close(4001, "Session revoked"),
+            };
+        }
+    }
+
     match crate::auth::middleware::ensure_user_access_active(state, user_id).await {
         Ok(()) => {}
         Err(AppError::ServiceUnavailable(_)) => return SessionCheck::Unavailable,
         Err(_) => return SessionCheck::Close(4002, "Account deactivated"),
     }
-    let Some(sid) = sid else {
+    let (Some(sid), Some(token_version)) = (sid, token_version) else {
         return SessionCheck::Valid;
     };
-    match SessionRepository::new(&state.db)
-        .get_session_for_user(sid, user_id, false)
-        .await
-    {
-        Ok(Some(session)) if session.is_active() => {
-            if crate::auth::middleware::is_session_tombstoned(&state.redis, sid).await {
-                SessionCheck::Close(4001, "Session revoked")
-            } else {
-                SessionCheck::Valid
-            }
+    match sessions.get_active_session(sid, token_version).await {
+        // Defense in depth: the signed sid must still belong to this user.
+        Ok(Some(session)) if session.user_id == user_id => SessionCheck::Valid,
+        Ok(Some(_)) => SessionCheck::Close(4001, "Session revoked"),
+        // The authoritative query rejected the row, so the rejection is
+        // definitive even if reading the revocation reason then fails.
+        Ok(None) => classify_rejection(
+            sessions.get_session_for_user(sid, user_id, false).await,
+            token_version,
+            false,
+        ),
+        Err(_) => SessionCheck::Unavailable,
+    }
+}
+
+fn classify_rejection(
+    session: Result<Option<crate::models::UserSession>, sqlx::Error>,
+    token_version: i64,
+    tombstoned: bool,
+) -> SessionCheck {
+    match session {
+        Ok(Some(session)) if !tombstoned && session.token_version != token_version => {
+            SessionCheck::Close(4003, "Token version changed")
         }
         Ok(Some(session)) if version_change_reason(session.revoked_reason.as_deref()) => {
             SessionCheck::Close(4003, "Token version changed")
         }
-        Ok(_) => SessionCheck::Close(4001, "Session revoked"),
-        Err(_) => SessionCheck::Unavailable,
+        // An active row that failed the authoritative query can only be a
+        // user-level token-version bump. Tombstoned active rows stay 4001.
+        Ok(Some(session)) if !tombstoned && session.is_active() => {
+            SessionCheck::Close(4003, "Token version changed")
+        }
+        // Expired, revoked, missing, or unreadable rows are plain revocations;
+        // never retry a rejection that is already known.
+        _ => SessionCheck::Close(4001, "Session revoked"),
     }
 }
 
 fn version_change_reason(reason: Option<&str>) -> bool {
     reason.is_some_and(|r| r.contains("revoke_all") || r.contains("password_"))
+}
+
+/// Default period for the missed-event backstop.
+const REVALIDATION_INTERVAL_SECS: u64 = 300;
+
+/// Period for the missed-event backstop.
+///
+/// The environment override exists only in debug/test builds so the
+/// integration suite can prove the degraded path quickly. Release builds
+/// ignore it and always use the fixed production cadence, preventing a
+/// misconfigured deployment from hammering PostgreSQL or disabling the
+/// backstop.
+#[cfg(debug_assertions)]
+pub fn revalidation_interval() -> std::time::Duration {
+    let secs = std::env::var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(REVALIDATION_INTERVAL_SECS)
+        .clamp(1, REVALIDATION_INTERVAL_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
+#[cfg(not(debug_assertions))]
+pub fn revalidation_interval() -> std::time::Duration {
+    std::time::Duration::from_secs(REVALIDATION_INTERVAL_SECS)
 }
 
 impl EnvelopeCommandOptions {
@@ -429,6 +499,7 @@ fn claims_to_websocket_auth(claims: Claims) -> Option<WebSocketAuth> {
         user_id: claims.sub,
         expires_at,
         sid: claims.sid,
+        token_version: claims.ver,
     })
 }
 
