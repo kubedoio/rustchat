@@ -228,24 +228,55 @@ mod tests {
     fn route_overrides_parse() {
         let manifest = parse_manifest(EMBEDDED_MANIFEST).expect("embedded manifest must parse");
         assert!(!manifest.route_overrides.is_empty());
-        // A still-pending route keeps the pre-enforcement metadata shape.
-        let entry = manifest
+        // E1-T2 is complete: no `unsupported` override is still pending. A
+        // genuinely pending route is now a `partial` implementation that has
+        // not yet named a contract test, so it keeps the pre-enforcement shape.
+        let pending = manifest
             .route_overrides
-            .get("POST /notifications/ack")
-            .expect("pending override must exist");
-        assert_eq!(entry.status, Unsupported);
-        assert!(!entry.reason.trim().is_empty());
-        assert!(entry
+            .get("POST /users/sessions/device")
+            .expect("pending partial override must exist");
+        assert_eq!(pending.status, Partial);
+        assert!(!pending.reason.trim().is_empty());
+        assert!(pending.replaces.is_none());
+        assert!(!pending.enforced);
+        // The only E1-T2 replacement text left belongs to a converted
+        // (enforced) shared-channel stub.
+        let e1_t2 = manifest
+            .route_overrides
+            .get("GET /sharedchannels/users/{user_id}/can_dm/{other_user_id}")
+            .expect("E1-T2 override must exist");
+        assert!(e1_t2
             .replaces
             .as_deref()
             .is_some_and(|v| v.contains("E1-T2")));
-        assert!(!entry.enforced);
-        // Session routes converted in E1-T2a are enforced.
-        let converted = manifest
+        assert!(e1_t2.enforced);
+        // `POST /notifications/ack` was the last pending E1-T2 route; it now
+        // returns the standard 501 envelope.
+        let ack = manifest
+            .route_overrides
+            .get("POST /notifications/ack")
+            .expect("ack override must exist");
+        assert_eq!(ack.status, Unsupported);
+        assert!(ack.reason.contains("standard 501"));
+        assert_eq!(ack.replaces.as_deref(), Some("already returns 501"));
+        assert!(ack.enforced);
+        // No `unsupported` override may remain un-enforced.
+        assert!(manifest
+            .route_overrides
+            .values()
+            .all(|override_| override_.status != Unsupported || override_.enforced));
+        // Session routes implement the endpoint but keep the status-only
+        // Mattermost envelope, so they are partial and name their contract test.
+        let session = manifest
             .route_overrides
             .get("GET /users/me/sessions")
             .expect("session override must exist");
-        assert!(converted.enforced);
+        assert_eq!(session.status, Partial);
+        assert!(!session.enforced);
+        assert!(session
+            .contract_test
+            .as_deref()
+            .is_some_and(|v| v.starts_with("api_v4_session_management::")));
         let enforced = manifest
             .route_overrides
             .get("POST /ldap/sync")

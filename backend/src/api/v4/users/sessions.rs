@@ -1,17 +1,25 @@
 use axum::{
     body::Bytes,
-    extract::{Json, State},
+    extract::{Json, Path, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::IntoResponse,
 };
 use serde::Deserialize;
+use uuid::Uuid;
 
 use super::MmAuthUser;
-use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
 use crate::auth::clear_auth_cookie;
+use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
-use crate::services::session_revocation::{record_logout_audit, revoke_current_session};
+use crate::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
+use crate::models::session::UserSession;
+use crate::repositories::{SessionRepository, UserRepository};
+use crate::services::audit::{audit, AuditAction};
+use crate::services::session_revocation::{
+    record_logout_audit, revoke_all_sessions_and_publish, revoke_current_session,
+    revoke_session_and_publish, RevokeAllError,
+};
 
 #[derive(Deserialize)]
 pub struct AttachDeviceRequest {
@@ -173,8 +181,100 @@ pub async fn detach_device(
     Ok(Json(serde_json::json!({"status": "OK"})))
 }
 
-pub async fn get_sessions() -> ApiResult<Response> {
-    Ok(unsupported("user_sessions"))
+#[derive(Deserialize)]
+pub struct RevokeSessionRequest {
+    pub session_id: String,
+}
+
+fn session_json(session: UserSession) -> serde_json::Value {
+    serde_json::json!({
+        "id": encode_mm_id(session.id),
+        "user_id": encode_mm_id(session.user_id),
+        "create_at": session.created_at.timestamp_millis(),
+        "expires_at": session.expires_at.timestamp_millis(),
+        "last_activity_at": session.last_activity_at.timestamp_millis(),
+        "props": session.props,
+    })
+}
+
+/// Map a session-management storage failure to a retryable 503.
+///
+/// Listing and revocation both read or write `user_sessions`; when PostgreSQL
+/// is unavailable the caller must see that the dependency failed rather than a
+/// generic 500 or, worse, a successful empty list.
+fn session_storage_unavailable(error: sqlx::Error) -> AppError {
+    tracing::error!(%error, "session management storage unavailable");
+    AppError::ServiceUnavailable("session management unavailable".to_string())
+}
+
+fn resolve_session_target(user_id: &str, auth: &MmAuthUser) -> ApiResult<Uuid> {
+    let target = if user_id == "me" {
+        auth.user_id
+    } else {
+        parse_mm_or_uuid(user_id)
+            .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?
+    };
+
+    if target != auth.user_id
+        && !auth.has_permission(&permissions::SYSTEM_MANAGE)
+        && !auth.has_permission(&permissions::TEAM_MANAGE)
+    {
+        return Err(AppError::Forbidden(
+            "Cannot access another user's sessions".to_string(),
+        ));
+    }
+
+    Ok(target)
+}
+
+async fn ensure_user_exists(state: &AppState, user_id: Uuid) -> ApiResult<()> {
+    UserRepository::new(&state.db)
+        .get_by_id(user_id)
+        .await
+        .map_err(session_storage_unavailable)?
+        .ok_or(AppError::UserNotFound)?;
+    Ok(())
+}
+
+async fn list_sessions_for(
+    state: &AppState,
+    user_id: Uuid,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    let sessions = SessionRepository::new(&state.db)
+        .list_active_for_user(user_id)
+        .await
+        .map_err(session_storage_unavailable)?;
+    Ok(Json(sessions.into_iter().map(session_json).collect()))
+}
+
+async fn record_session_audit(
+    state: &AppState,
+    actor: Uuid,
+    action: AuditAction,
+    target_type: &str,
+    target_id: Uuid,
+    metadata: serde_json::Value,
+) {
+    if let Err(error) = audit(
+        &state.db,
+        Some(actor),
+        action,
+        target_type,
+        Some(target_id),
+        metadata,
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to record session audit entry");
+    }
+}
+
+pub async fn get_sessions(
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    ensure_user_exists(&state, auth.user_id).await?;
+    list_sessions_for(&state, auth.user_id).await
 }
 
 pub async fn logout(
@@ -207,28 +307,102 @@ pub async fn logout(
 }
 
 pub async fn get_user_sessions(
-    _auth: MmAuthUser,
-    axum::extract::Path(_user_id): axum::extract::Path<String>,
-) -> ApiResult<Response> {
-    Ok(unsupported("user_sessions"))
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+    Path(user_id): Path<String>,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    let target = resolve_session_target(&user_id, &auth)?;
+    ensure_user_exists(&state, target).await?;
+    list_sessions_for(&state, target).await
 }
 
 pub async fn revoke_user_session(
-    _auth: MmAuthUser,
-    axum::extract::Path(_user_id): axum::extract::Path<String>,
-    _headers: HeaderMap,
-    _body: Bytes,
-) -> ApiResult<Response> {
-    Ok(unsupported("user_sessions"))
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    let target = resolve_session_target(&user_id, &auth)?;
+    let input: RevokeSessionRequest = super::parse_body(&headers, &body, "Invalid session body")?;
+    let sid = parse_mm_or_uuid(&input.session_id)
+        .ok_or_else(|| AppError::NotFound("Session not found".to_string()))?;
+
+    // Unknown, revoked, expired and foreign ids are 404, never a 200 no-op.
+    if SessionRepository::new(&state.db)
+        .get_session_for_user(sid, target, true)
+        .await
+        .map_err(session_storage_unavailable)?
+        .is_none()
+    {
+        return Err(AppError::NotFound("Session not found".to_string()));
+    }
+
+    revoke_session_and_publish(&state, sid, target, "revoke_session").await?;
+    record_session_audit(
+        &state,
+        auth.user_id,
+        AuditAction::SessionRevoke,
+        "user_session",
+        sid,
+        serde_json::json!({ "target_user_id": target }),
+    )
+    .await;
+    Ok(super::status_ok())
 }
 
 pub async fn revoke_user_sessions(
-    _auth: MmAuthUser,
-    axum::extract::Path(_user_id): axum::extract::Path<String>,
-) -> ApiResult<Response> {
-    Ok(unsupported("user_sessions"))
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+    Path(user_id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let target = resolve_session_target(&user_id, &auth)?;
+    revoke_all_for_target(&state, &auth, target).await
 }
 
-pub async fn revoke_all_sessions() -> ApiResult<Response> {
-    Ok(unsupported("user_sessions"))
+pub async fn revoke_all_sessions(
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+) -> ApiResult<Json<serde_json::Value>> {
+    revoke_all_for_target(&state, &auth, auth.user_id).await
+}
+
+async fn revoke_all_for_target(
+    state: &AppState,
+    auth: &MmAuthUser,
+    target: Uuid,
+) -> ApiResult<Json<serde_json::Value>> {
+    ensure_user_exists(state, target).await?;
+
+    match revoke_all_sessions_and_publish(state, target, "revoke_all").await {
+        Ok(count) => {
+            record_session_audit(
+                state,
+                auth.user_id,
+                AuditAction::SessionRevokeAll,
+                "user",
+                target,
+                serde_json::json!({ "revoked_sessions": count }),
+            )
+            .await;
+            Ok(super::status_ok())
+        }
+        Err(RevokeAllError::Committed { revoked, error }) => {
+            // The transaction committed, so the sessions are durably revoked
+            // even though the cross-node fence failed and the caller gets a
+            // 503. Audit the committed revocation before returning the error;
+            // the audit write itself stays best-effort.
+            record_session_audit(
+                state,
+                auth.user_id,
+                AuditAction::SessionRevokeAll,
+                "user",
+                target,
+                serde_json::json!({ "revoked_sessions": revoked }),
+            )
+            .await;
+            Err(error)
+        }
+        Err(RevokeAllError::NotCommitted(error)) => Err(error),
+    }
 }
