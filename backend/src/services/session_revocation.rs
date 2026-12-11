@@ -79,6 +79,73 @@ pub async fn record_logout_audit(state: &AppState, user_id: Uuid, sid: Option<Uu
     }
 }
 
+fn revocation_unavailable(error: impl std::fmt::Display, context: &str) -> AppError {
+    tracing::error!(%error, context, "session revocation failed");
+    AppError::ServiceUnavailable("session revocation unavailable".to_string())
+}
+
+pub async fn revoke_session_and_publish(
+    state: &AppState,
+    sid: Uuid,
+    user_id: Uuid,
+    reason: &str,
+) -> Result<(), AppError> {
+    publish_revoke(&state.redis, sid, user_id, reason, None)
+        .await
+        .map_err(|e| revocation_unavailable(e, "publish revoke"))?;
+    let rows = SessionRepository::new(&state.db)
+        .revoke_session(sid, user_id, reason)
+        .await
+        .map_err(|e| revocation_unavailable(e, "persist revoke"))?;
+    if rows == 0 {
+        return Err(AppError::NotFound("Session not found".to_string()));
+    }
+    Ok(())
+}
+
+pub async fn revoke_all_sessions_and_publish(
+    state: &AppState,
+    user_id: Uuid,
+    reason: &str,
+) -> Result<u64, AppError> {
+    let active_sids = SessionRepository::new(&state.db)
+        .list_active_for_user(user_id)
+        .await
+        .map_err(|e| revocation_unavailable(e, "list active sessions for revoke-all"))?
+        .into_iter()
+        .map(|session| session.id)
+        .collect::<Vec<_>>();
+
+    // Tombstone every known sid before the row update. If the database write
+    // then fails, a warm positive cache on any node still stops accepting
+    // those tokens; the caller gets a 503 and can retry.
+    for sid in &active_sids {
+        publish_revoke(&state.redis, *sid, user_id, reason, None)
+            .await
+            .map_err(|e| revocation_unavailable(e, "revoke-all tombstone"))?;
+    }
+
+    let (new_version, revoked_sids) = SessionRepository::new(&state.db)
+        .revoke_all_and_bump(user_id, reason)
+        .await
+        .map_err(|e| revocation_unavailable(e, "revoke-all transaction"))?;
+
+    // Move the version fence on every node independently of the per-sid
+    // tombstones. This also covers a session created between the pre-fetch and
+    // the transaction and the no-active-rows case.
+    publish_revoke(
+        &state.redis,
+        Uuid::new_v4(),
+        user_id,
+        reason,
+        Some(new_version),
+    )
+    .await
+    .map_err(|e| revocation_unavailable(e, "revoke-all version fence"))?;
+
+    Ok(revoked_sids.len() as u64)
+}
+
 /// Map a password-change transaction failure to 503.
 ///
 /// The handler's password write, version bump, and session revocation share

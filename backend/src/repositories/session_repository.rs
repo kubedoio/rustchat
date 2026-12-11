@@ -86,6 +86,70 @@ impl<'a> SessionRepository<'a> {
         .await
     }
 
+    pub async fn list_active_for_user(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<UserSession>, sqlx::Error> {
+        sqlx::query_as::<_, UserSession>(
+            r#"SELECT * FROM user_sessions
+               WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()"#,
+        )
+        .bind(user_id)
+        .fetch_all(self.pool)
+        .await
+    }
+
+    pub async fn get_session_for_user(
+        &self,
+        sid: Uuid,
+        user_id: Uuid,
+        active_only: bool,
+    ) -> Result<Option<UserSession>, sqlx::Error> {
+        sqlx::query_as::<_, UserSession>(
+            r#"SELECT * FROM user_sessions
+               WHERE id = $1 AND user_id = $2
+                 AND ($3 = FALSE OR (revoked_at IS NULL AND expires_at > NOW()))"#,
+        )
+        .bind(sid)
+        .bind(user_id)
+        .bind(active_only)
+        .fetch_optional(self.pool)
+        .await
+    }
+
+    pub async fn revoke_all_and_bump(
+        &self,
+        user_id: Uuid,
+        reason: &str,
+    ) -> Result<(i64, Vec<Uuid>), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let sids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT id FROM user_sessions
+               WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+               FOR UPDATE"#,
+        )
+        .bind(user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let token_version: i64 = sqlx::query_scalar(
+            r#"UPDATE users SET token_version = token_version + 1
+               WHERE id = $1 RETURNING token_version"#,
+        )
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"UPDATE user_sessions SET revoked_at = NOW(), revoked_reason = $2
+               WHERE user_id = $1 AND revoked_at IS NULL"#,
+        )
+        .bind(user_id)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok((token_version, sids))
+    }
+
     /// Revoke one session owned by `user_id`. Returns rows affected.
     pub async fn revoke_session(
         &self,
