@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Query, State},
+    extract::{rejection::JsonRejection, Query, State},
     routing::{get, post},
     Json, Router,
 };
@@ -480,8 +480,12 @@ async fn regen_outgoing_hook_token(
 async fn execute_incoming_hook(
     State(state): State<AppState>,
     Path(token): Path<String>,
-    Json(payload): Json<crate::models::WebhookPayload>,
+    // Reject malformed or incomplete payloads with 400 instead of the
+    // extractor's default 422; Mattermost clients treat a missing `text`
+    // field as a bad request.
+    payload: Result<Json<crate::models::WebhookPayload>, JsonRejection>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let Json(payload) = payload.map_err(|rejection| AppError::BadRequest(rejection.body_text()))?;
     crate::services::webhooks::execute_incoming_webhook(&state, &token, payload).await?;
     Ok(Json(serde_json::json!({"status": "OK"})))
 }
