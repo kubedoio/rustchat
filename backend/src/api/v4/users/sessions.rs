@@ -97,70 +97,62 @@ pub async fn attach_device(
     // shipped to systems with weaker access control than production secrets.
     info!(user_id = %auth.user_id, body_len = body.len(), "attach_device received");
 
-    // Try to parse body, but accept empty/malformed requests gracefully
-    let input: AttachDeviceRequest = match super::parse_body::<AttachDeviceRequest>(
-        &headers,
-        &body,
-        "Invalid device body",
-    ) {
-        Ok(v) => {
-            info!(user_id = %auth.user_id, has_device_id = v.device_id.is_some(), "attach_device parsed successfully");
-            v
+    let input: AttachDeviceRequest =
+        super::parse_body::<AttachDeviceRequest>(&headers, &body, "Invalid device body")?;
+
+    // Mattermost's attachDeviceId rejects a missing or empty device_id. Trim
+    // first so a whitespace-only value cannot create a blank registration.
+    let device_id = input
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|device_id| !device_id.is_empty())
+        .ok_or_else(|| AppError::BadRequest("Invalid device_id".to_string()))?;
+
+    // Parse device_id to extract FCM token (it's embedded in the device_id!)
+    let (device_id_stored, parsed_token, platform) = parse_mobile_device_id(device_id);
+    let resolved_token = resolve_device_token(&parsed_token, input.token.as_deref());
+
+    info!(
+        user_id = %auth.user_id,
+        device_id_len = device_id_stored.len(),
+        has_token = resolved_token.is_some(),
+        platform = %platform,
+        device_notification_disabled = ?input.device_notification_disabled,
+        mobile_version = ?input.mobile_version,
+        "Extracted token from device_id"
+    );
+
+    match sqlx::query(
+        r#"
+        INSERT INTO user_devices (user_id, device_id, token, platform)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (user_id, device_id)
+        DO UPDATE SET token = $3, platform = $4, last_seen_at = NOW()
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&device_id_stored)
+    .bind(resolved_token.as_deref())
+    .bind(&platform)
+    .execute(&state.db)
+    .await
+    {
+        Ok(result) => {
+            info!(
+                user_id = %auth.user_id,
+                rows_affected = result.rows_affected(),
+                "attach_device stored device registration"
+            );
         }
         Err(e) => {
-            warn!(user_id = %auth.user_id, error = %e, "attach_device parse error");
-            // Return OK for malformed requests - mobile sends various formats
-            return Ok(Json(serde_json::json!({"status": "OK"})));
-        }
-    };
-
-    // Only insert if we have device_id
-    if let Some(device_id) = input.device_id {
-        // Parse device_id to extract FCM token (it's embedded in the device_id!)
-        let (device_id_stored, parsed_token, platform) = parse_mobile_device_id(&device_id);
-        let resolved_token = resolve_device_token(&parsed_token, input.token.as_deref());
-
-        info!(
-            user_id = %auth.user_id,
-            device_id_len = device_id_stored.len(),
-            has_token = resolved_token.is_some(),
-            platform = %platform,
-            device_notification_disabled = ?input.device_notification_disabled,
-            mobile_version = ?input.mobile_version,
-            "Extracted token from device_id"
-        );
-
-        match sqlx::query(
-            r#"
-            INSERT INTO user_devices (user_id, device_id, token, platform)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (user_id, device_id)
-            DO UPDATE SET token = $3, platform = $4, last_seen_at = NOW()
-            "#,
-        )
-        .bind(auth.user_id)
-        .bind(&device_id_stored)
-        .bind(resolved_token.as_deref())
-        .bind(&platform)
-        .execute(&state.db)
-        .await
-        {
-            Ok(result) => {
-                info!(
-                    user_id = %auth.user_id,
-                    rows_affected = result.rows_affected(),
-                    "attach_device stored device registration"
-                );
-            }
-            Err(e) => {
-                warn!(
-                    user_id = %auth.user_id,
-                    platform = %platform,
-                    has_token = resolved_token.is_some(),
-                    error = %e,
-                    "attach_device failed to store device registration"
-                );
-            }
+            warn!(
+                user_id = %auth.user_id,
+                platform = %platform,
+                has_token = resolved_token.is_some(),
+                error = %e,
+                "attach_device failed to store device registration"
+            );
         }
     }
 
