@@ -31,6 +31,33 @@ impl<'a> TokenRepository<'a> {
         .fetch_all(self.pool)
         .await
     }
+    pub async fn list_all(&self, limit: i64, offset: i64) -> Result<Vec<UserToken>, sqlx::Error> {
+        sqlx::query_as::<_, UserToken>(
+            "SELECT * FROM user_tokens ORDER BY created_at DESC, id LIMIT $1 OFFSET $2",
+        )
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(self.pool)
+        .await
+    }
+
+    pub async fn search_all(
+        &self,
+        term: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<UserToken>, sqlx::Error> {
+        sqlx::query_as::<_, UserToken>(
+            "SELECT * FROM user_tokens WHERE description ILIKE '%' || $1 || '%'
+             ORDER BY created_at DESC, id LIMIT $2 OFFSET $3",
+        )
+        .bind(term)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(self.pool)
+        .await
+    }
+
     pub async fn find_by_hash(&self, token_hash: &str) -> Result<Option<UserToken>, sqlx::Error> {
         sqlx::query_as::<_, UserToken>("SELECT * FROM user_tokens WHERE token_hash = $1")
             .bind(token_hash)
