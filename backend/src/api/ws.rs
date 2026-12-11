@@ -18,7 +18,6 @@ use tokio::time::Duration;
 use super::AppState;
 use crate::api::v4::websocket::map_envelope_to_mm;
 use crate::api::websocket_core::{self, EnvelopeCommandOptions};
-use crate::realtime::websocket_actor::WsCommand;
 use crate::realtime::WsEnvelope;
 use crate::telemetry::metrics;
 
@@ -114,11 +113,13 @@ async fn handle_socket(
 
     let (mut sender, mut receiver) = socket.split();
 
-    // Add connection to hub
-    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(1);
+    // Add connection to hub. The close watch is independent of command
+    // traffic so revocation cannot be lost under backpressure.
+    let (close_tx, mut close_rx) =
+        tokio::sync::watch::channel(None::<crate::realtime::CloseSignal>);
     let (connection_id, mut rx) = state
         .ws_hub
-        .add_connection_with_sid(user_id, username.clone(), auth.sid, cmd_tx)
+        .add_connection_with_close(user_id, username.clone(), auth.sid, close_tx)
         .await;
     let connection_id_str = connection_id.to_string();
     websocket_core::register_presence_connection(&state, user_id, &connection_id_str).await;
@@ -285,24 +286,24 @@ async fn handle_socket(
                 let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
                 break;
             },
-            Some(cmd) = cmd_rx.recv() => {
-                if let WsCommand::Close(code, reason) = cmd {
+            Ok(()) = close_rx.changed() => {
+                let signal = close_rx.borrow_and_update().clone();
+                if let Some(signal) = signal {
                     tracing::info!(
-                        user_id = %user_id,
                         connection_id = %connection_id_str,
-                        code = code,
-                        reason = %reason,
-                        "Closing legacy websocket due to shutdown command"
+                        code = signal.code,
+                        reason = %signal.reason,
+                        "Closing legacy websocket after session close"
                     );
-                    let _ = should_close_tx.send(Some((code, reason)));
-                    let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
+                    let _ = should_close_tx.send(Some((signal.code, signal.reason)));
+                    let _ = tokio::time::timeout(Duration::from_secs(2), &mut send_task).await;
                     break;
                 }
             },
             _ = revalidation.tick() => {
                 let check = websocket_core::check_socket_session(&state, user_id, auth.sid, auth.token_version).await;
                 if let Some((code, reason)) = check.close(false) {
-                    tracing::info!(user_id = %user_id, code, "Legacy websocket revalidation failed");
+                    tracing::info!(code, "Legacy websocket revalidation failed");
                     let _ = should_close_tx.send(Some((code, reason.to_string())));
                     let _ = tokio::time::timeout(Duration::from_secs(2), &mut send_task).await;
                     break;
