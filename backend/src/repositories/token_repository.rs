@@ -58,6 +58,13 @@ impl<'a> TokenRepository<'a> {
         .await
     }
 
+    pub async fn find_by_hash(&self, token_hash: &str) -> Result<Option<UserToken>, sqlx::Error> {
+        sqlx::query_as::<_, UserToken>("SELECT * FROM user_tokens WHERE token_hash = $1")
+            .bind(token_hash)
+            .fetch_optional(self.pool)
+            .await
+    }
+
     pub async fn get_by_id(&self, token_id: Uuid) -> Result<Option<UserToken>, sqlx::Error> {
         sqlx::query_as::<_, UserToken>("SELECT * FROM user_tokens WHERE id = $1")
             .bind(token_id)

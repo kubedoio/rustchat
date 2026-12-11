@@ -67,14 +67,15 @@ All paths under `/api/v4`. Shapes follow Mattermost v4.
 | `POST` | `/users/{user_id}/sessions/revoke` | revoke one session by id in the body |
 | `POST` | `/users/{user_id}/sessions/revoke/all` | revoke every session |
 | `GET` | `/users/{user_id}/tokens` | list personal access tokens (no secrets) |
-| `POST` | `/users/{user_id}/tokens` | create token; secret returned exactly once (not yet mounted; E2-T4 implements it) |
+| `POST` | `/users/{user_id}/tokens` | create token; secret returned exactly once |
+| `GET` | `/users/tokens` | system-admin list of every user's tokens |
+| `POST` | `/users/tokens/search` | system-admin search by description |
 | `GET` | `/users/tokens/{token_id}` | metadata |
 | `POST` | `/users/tokens/revoke` | revoke token by id in the body |
 | `POST` | `/users/tokens/enable` | enable token by id in the body |
 | `POST` | `/users/tokens/disable` | disable token by id in the body |
 
-Paths verified against `backend/src/api/v4/users/mod.rs` (2026-12-09). The token
-create route is not yet mounted; E2-T4 implements it.
+Paths verified against `backend/src/api/v4/users/mod.rs` (2026-12-11).
 
 Rules:
 
@@ -114,6 +115,35 @@ No `token` field is ever returned by list/get.
 ```
 
 Create response additionally contains `"token": "<plaintext>"`, once.
+
+### Personal access token bearer authentication
+
+A personal access token is accepted only as a **Bearer** credential in the
+`Authorization` header. The `Authorization: Token` form, a bare `Authorization`
+value, the `Token` header, and the `MMAUTHTOKEN` cookie remain JWT-only
+transports; presenting a PAT through any of them returns `401`. A PAT is also
+considered only when the value is not a valid session JWT. Session JWTs always
+take the §2 path; a value that is both a well-formed JWT and a stored token is
+validated as a JWT first.
+
+PATs use the `rct_` prefix and are stored as SHA-256 hashes, so the plaintext
+exists only once in the create response. Validation is fail closed:
+
+1. look the row up by token hash;
+2. `is_active = true`;
+3. `expires_at` is null or in the future;
+4. the owning user `is_active` and `deleted_at IS NULL`.
+
+A disabled, revoked (hard-deleted), or expired token returns `401`. A
+deactivated or deleted owner returns `401`. Lookup or user-read failures return
+`503`, never an authenticated request. PAT validation does not consult
+`users.token_version` or the session cache: revoking a token deletes the row,
+and disabling it flips `is_active`, so the next request fails immediately.
+Token material is never logged.
+
+PAT authentication is wired through the shared extractors (`AuthUser`,
+`MmAuthUser`, and `PolymorphicAuth`), so `is_pat` on `PolymorphicAuth` marks the
+credential type without changing handler authorization rules.
 
 ## 5. WebSocket semantics
 
