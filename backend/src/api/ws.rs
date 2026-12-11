@@ -125,7 +125,8 @@ async fn handle_socket(
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;
 
-    let check = websocket_core::check_socket_session(&state, user_id, auth.sid).await;
+    let check =
+        websocket_core::check_socket_session(&state, user_id, auth.sid, auth.token_version).await;
     if let Some((code, reason)) = check.close(true) {
         let _ = sender
             .send(Message::Close(Some(CloseFrame {
@@ -260,37 +261,54 @@ async fn handle_socket(
         .unwrap_or(Duration::ZERO);
     let auth_expiry_sleep = tokio::time::sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
+    let mut revalidation = tokio::time::interval(websocket_core::revalidation_interval());
+    revalidation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    revalidation.tick().await;
 
-    // Wait for either task to complete, or for a shutdown command from the hub
-    tokio::select! {
-        _ = &mut send_task => {},
-        _ = &mut receive_task => {},
-        _ = &mut auth_expiry_sleep => {
-            tracing::info!(
-                user_id = %user_id,
-                token_expires_at = %auth.expires_at,
-                "Closing websocket because authentication token expired"
-            );
-            // Signal send_task to send close frame
-            let _ = should_close_tx.send(Some((
-                axum::extract::ws::close_code::POLICY,
-                "Authentication token expired".to_string(),
-            )));
-            let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
-        },
-        Some(cmd) = cmd_rx.recv() => {
-            if let WsCommand::Close(code, reason) = cmd {
+    // Wait for either task to complete, a shutdown command, or the periodic
+    // revalidation. A successful revalidation must keep the socket alive.
+    loop {
+        tokio::select! {
+            _ = &mut send_task => break,
+            _ = &mut receive_task => break,
+            _ = &mut auth_expiry_sleep => {
                 tracing::info!(
                     user_id = %user_id,
-                    connection_id = %connection_id_str,
-                    code = code,
-                    reason = %reason,
-                    "Closing legacy websocket due to shutdown command"
+                    token_expires_at = %auth.expires_at,
+                    "Closing websocket because authentication token expired"
                 );
-                let _ = should_close_tx.send(Some((code, reason)));
+                // Signal send_task to send close frame
+                let _ = should_close_tx.send(Some((
+                    axum::extract::ws::close_code::POLICY,
+                    "Authentication token expired".to_string(),
+                )));
                 let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
-            }
-        },
+                break;
+            },
+            Some(cmd) = cmd_rx.recv() => {
+                if let WsCommand::Close(code, reason) = cmd {
+                    tracing::info!(
+                        user_id = %user_id,
+                        connection_id = %connection_id_str,
+                        code = code,
+                        reason = %reason,
+                        "Closing legacy websocket due to shutdown command"
+                    );
+                    let _ = should_close_tx.send(Some((code, reason)));
+                    let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
+                    break;
+                }
+            },
+            _ = revalidation.tick() => {
+                let check = websocket_core::check_socket_session(&state, user_id, auth.sid, auth.token_version).await;
+                if let Some((code, reason)) = check.close(false) {
+                    tracing::info!(user_id = %user_id, code, "Legacy websocket revalidation failed");
+                    let _ = should_close_tx.send(Some((code, reason.to_string())));
+                    let _ = tokio::time::timeout(Duration::from_secs(2), &mut send_task).await;
+                    break;
+                }
+            },
+        }
     }
 
     if !send_task.is_finished() {

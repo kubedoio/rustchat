@@ -284,20 +284,7 @@ async fn apply_event_with_retries(
     let mut last_error = None;
     for attempt in 0..=RETRY_DELAYS.len() {
         match mark_revoked(redis, event.sid, event.user_id, event.current_version).await {
-            Ok(()) => {
-                let (code, user_wide) = close_action(&event);
-                let closed = if user_wide {
-                    ws_hub
-                        .close_user_with_code(event.user_id, code, "session revoked")
-                        .await
-                } else {
-                    ws_hub
-                        .close_session_with_code(event.sid, code, "session revoked")
-                        .await
-                };
-                debug!(code, closed, "applied auth:revoke and closed local sockets");
-                return;
-            }
+            Ok(()) => break,
             Err(error) => {
                 last_error = Some(error);
                 if let Some(delay) = RETRY_DELAYS.get(attempt) {
@@ -307,12 +294,28 @@ async fn apply_event_with_retries(
         }
     }
 
-    let failures = REVOCATION_EVICTION_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
-    error!(
-        sid = %event.sid,
-        user_id = %event.user_id,
-        failures,
-        error = %last_error.map(|e| e.to_string()).unwrap_or_default(),
-        "failed to apply auth:revoke after retries"
-    );
+    // Closing a socket never depends on cache eviction succeeding: the event
+    // itself is authoritative, and a failed eviction is still retried later.
+    let (code, user_wide) = close_action(&event);
+    let closed = if user_wide {
+        ws_hub
+            .close_user_with_code(event.user_id, code, "session revoked")
+            .await
+    } else {
+        ws_hub
+            .close_session_with_code(event.sid, code, "session revoked")
+            .await
+    };
+    debug!(code, closed, "closed local sockets after auth:revoke");
+
+    if let Some(error) = last_error {
+        let failures = REVOCATION_EVICTION_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+        error!(
+            sid = %event.sid,
+            user_id = %event.user_id,
+            failures,
+            error = %error,
+            "failed to apply auth:revoke after retries"
+        );
+    }
 }

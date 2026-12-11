@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::common::{spawn_app, spawn_app_with_config, test_config};
 use rustchat::auth::jwt::create_token_with_policy;
-use rustchat::auth::revocation::{session_cache_key, user_version_cache_key};
+use rustchat::auth::revocation::{session_cache_key, user_version_cache_key, REVOKED_MARKER};
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 #[cfg(debug_assertions)]
 use rustchat::realtime::{GATE_REACHED, GATE_USER};
@@ -343,6 +343,266 @@ async fn websocket_revocation_after_registration_sends_no_hello() {
         Some(4001),
         close_code,
         "the gated socket must close with 4001, not stay open"
+    );
+}
+
+#[tokio::test]
+async fn websocket_backstop_closes_a_missed_logout() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Backstop Org").await;
+    let (token, user_id) =
+        register_and_login(&app, org_id, "ws_backstop", "ws_backstop@example.com").await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    // Revoke the row without publishing auth:revoke: the periodic backstop is
+    // the only thing that can notice this socket.
+    sqlx::query(
+        "UPDATE user_sessions SET revoked_at = NOW(), revoked_reason = 'logout' WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(&app.db_pool)
+    .await
+    .expect("revoke session row");
+    clear_positive_auth_cache(&app, user_id).await;
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "the backstop must close a socket whose revocation event was missed"
+    );
+}
+
+#[tokio::test]
+async fn websocket_backstop_classifies_revoke_all_as_4003() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Backstop 4003 Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_backstop_4003",
+        "ws_backstop_4003@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    sqlx::query(
+        "UPDATE user_sessions SET revoked_at = NOW(), revoked_reason = 'revoke_all' WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(&app.db_pool)
+    .await
+    .expect("revoke session row");
+    clear_positive_auth_cache(&app, user_id).await;
+
+    assert_eq!(
+        Some(4003),
+        wait_for_close_code(&mut ws, 5000).await,
+        "a missed revoke-all must still use the token-version close code"
+    );
+}
+
+#[tokio::test]
+async fn websocket_backstop_retries_transient_validation_failures() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Backstop Retry Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_backstop_retry",
+        "ws_backstop_retry@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    // The next ticks hit a closed pool. That is an outage, not a revocation,
+    // so the socket must stay open instead of being mislabelled as revoked.
+    clear_positive_auth_cache(&app, user_id).await;
+    app.db_pool.close().await;
+
+    assert!(
+        wait_for_close_code(&mut ws, 2500).await.is_none(),
+        "a transient validation failure must not close the socket"
+    );
+    assert_eq!(
+        1,
+        app.state.ws_hub.user_connection_count(user_id).await,
+        "a transient outage must leave the socket registered for the next tick"
+    );
+}
+
+#[tokio::test]
+async fn legacy_v1_backstop_closes_a_missed_logout() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS v1 Backstop Org").await;
+    let (token, user_id) =
+        register_and_login(&app, org_id, "ws_v1_backstop", "ws_v1_backstop@example.com").await;
+
+    let mut ws = connect_ws_v1(&app, &token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    sqlx::query(
+        "UPDATE user_sessions SET revoked_at = NOW(), revoked_reason = 'logout' WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(&app.db_pool)
+    .await
+    .expect("revoke session row");
+    clear_positive_auth_cache(&app, user_id).await;
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "the legacy backstop must close a socket whose revocation event was missed"
+    );
+}
+
+#[tokio::test]
+async fn legacy_v1_backstop_keeps_a_valid_socket_registered() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS v1 Backstop Valid Org").await;
+    let (token, user_id) =
+        register_and_login(&app, org_id, "ws_v1_valid", "ws_v1_valid@example.com").await;
+
+    let mut ws = connect_ws_v1(&app, &token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+
+    assert_eq!(
+        1,
+        app.state.ws_hub.user_connection_count(user_id).await,
+        "a valid session must survive the periodic revalidation tick"
+    );
+}
+
+#[tokio::test]
+async fn websocket_backstop_closes_a_tombstone_only_revocation() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Backstop Tombstone Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_backstop_tombstone",
+        "ws_backstop_tombstone@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    // Publish only the tombstone; the session row stays active. This is the
+    // publish-succeeded/persist-failed case HTTP already rejects.
+    let sid: Uuid = sqlx::query_scalar(
+        "SELECT id FROM user_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("latest session id");
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    let _: () = deadpool_redis::redis::cmd("SET")
+        .arg(session_cache_key(sid))
+        .arg(REVOKED_MARKER)
+        .query_async(&mut conn)
+        .await
+        .expect("write tombstone");
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "the backstop must honour a tombstone that has no revoked row"
+    );
+}
+
+#[tokio::test]
+async fn websocket_backstop_closes_a_version_only_bump_with_4003() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Backstop Version Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_backstop_version",
+        "ws_backstop_version@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    // Bump the user version without revoking the row or publishing an event.
+    sqlx::query("UPDATE users SET token_version = token_version + 1 WHERE id = $1")
+        .bind(user_id)
+        .execute(&app.db_pool)
+        .await
+        .expect("bump token version");
+    clear_positive_auth_cache(&app, user_id).await;
+
+    assert_eq!(
+        Some(4003),
+        wait_for_close_code(&mut ws, 5000).await,
+        "a version-only bump must use the token-version close code"
+    );
+}
+
+#[tokio::test]
+async fn backstop_tombstone_closes_during_database_outage() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Tombstone Outage Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_tombstone_outage",
+        "ws_tombstone_outage@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    // Persist-only revocation visible through Redis while the session row
+    // stays active, then take PostgreSQL away entirely.
+    let sid: Uuid = sqlx::query_scalar(
+        "SELECT id FROM user_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("latest session id");
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    let _: () = deadpool_redis::redis::cmd("SET")
+        .arg(session_cache_key(sid))
+        .arg(REVOKED_MARKER)
+        .query_async(&mut conn)
+        .await
+        .expect("write tombstone");
+    app.db_pool.close().await;
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "a tombstone must close the socket even when PostgreSQL is unavailable"
     );
 }
 

@@ -117,6 +117,14 @@ impl<'a> SessionRepository<'a> {
         .await
     }
 
+    /// Current user-level token version, used to classify a rejected session.
+    pub async fn get_user_token_version(&self, user_id: Uuid) -> Result<Option<i64>, sqlx::Error> {
+        sqlx::query_scalar("SELECT token_version FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(self.pool)
+            .await
+    }
+
     pub async fn revoke_all_and_bump(
         &self,
         user_id: Uuid,
