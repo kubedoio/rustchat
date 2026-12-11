@@ -8,6 +8,7 @@ use axum::{
     http::{header::AUTHORIZATION, request::Parts},
 };
 use deadpool_redis::redis::{cmd, AsyncCommands};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::jwt::{validate_token_with_policy, Claims};
@@ -17,7 +18,7 @@ use super::revocation::{
 };
 use crate::api::AppState;
 use crate::error::AppError;
-use crate::repositories::SessionRepository;
+use crate::repositories::{SessionRepository, TokenRepository};
 
 /// Authenticated user extracted from JWT
 #[derive(Debug, Clone)]
@@ -85,16 +86,23 @@ where
             .strip_prefix("Bearer ")
             .ok_or_else(|| AppError::Unauthorized("Invalid authorization format".to_string()))?;
 
-        // Validate token
-        let token_data = validate_token_with_policy(
+        // A signed JWT always goes through session validation. Only a value
+        // that is not a valid JWT may fall back to personal access token auth.
+        match validate_token_with_policy(
             token,
             &app_state.jwt_secret,
             app_state.jwt_issuer.as_deref(),
             app_state.jwt_audience.as_deref(),
-        )?;
-        authenticate_claims(&app_state, &token_data.claims).await?;
-
-        Ok(AuthUser::from(token_data.claims))
+        ) {
+            Ok(token_data) => {
+                authenticate_claims(&app_state, &token_data.claims).await?;
+                Ok(AuthUser::from(token_data.claims))
+            }
+            Err(jwt_error) => match authenticate_pat(&app_state, token).await? {
+                Some(user) => Ok(user),
+                None => Err(jwt_error),
+            },
+        }
     }
 }
 
@@ -302,6 +310,59 @@ pub async fn ensure_user_access_active(
         )),
         None => Err(AppError::Unauthorized("User not found".to_string())),
     }
+}
+
+/// Authenticate a personal access token presented as a credential.
+///
+/// Returns `Ok(None)` when no stored token matches, letting the caller keep the
+/// original JWT error. A matching row is accepted only while it is active and
+/// unexpired and its owning user is active and not deleted. Token material is
+/// never logged; database errors fail closed with 503.
+pub async fn authenticate_pat(
+    state: &AppState,
+    token_secret: &str,
+) -> Result<Option<AuthUser>, AppError> {
+    let token_hash = hex::encode(Sha256::digest(token_secret.as_bytes()));
+    let Some(token) = TokenRepository::new(&state.db)
+        .find_by_hash(&token_hash)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "personal access token lookup failed");
+            AppError::ServiceUnavailable("authentication unavailable".to_string())
+        })?
+    else {
+        return Ok(None);
+    };
+
+    if !token.is_valid() {
+        return Err(AppError::Unauthorized(
+            "personal access token is inactive or expired".to_string(),
+        ));
+    }
+
+    let owner: Option<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, email, role, org_id FROM users
+         WHERE id = $1 AND is_active = true AND deleted_at IS NULL",
+    )
+    .bind(token.user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "personal access token owner lookup failed");
+        AppError::ServiceUnavailable("authentication unavailable".to_string())
+    })?;
+
+    let Some((user_id, email, role, org_id)) = owner else {
+        return Err(AppError::Unauthorized("Account is inactive".to_string()));
+    };
+
+    Ok(Some(AuthUser {
+        user_id,
+        email,
+        role,
+        org_id,
+        sid: None,
+    }))
 }
 
 /// Helper trait to extract AppState from state

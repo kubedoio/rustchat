@@ -1,4 +1,6 @@
 //! Personal access token CRUD for the owning user; only hashes persist.
+//! PAT bearer authentication (E2-T5b) rejects disabled, revoked, and expired
+//! tokens in the shared extractors even though this module only owns CRUD.
 
 use axum::{
     extract::{rejection::JsonRejection, Path, State},
