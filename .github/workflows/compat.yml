@@ -19,6 +19,9 @@ jobs:
       - name: Validate capability manifest
         run: python3 tools/mm-compat/validate_capabilities.py --check
 
+      - name: Enforce strict capability gate
+        run: python3 tools/mm-compat/validate_capabilities.py --strict
+
       - name: Check contract tests and docs against the manifest
         run: python3 tools/mm-compat/check_contract_tests.py
 
