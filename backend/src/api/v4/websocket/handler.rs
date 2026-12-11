@@ -54,7 +54,7 @@ pub async fn handle_websocket(
 
     let auth = match websocket_core::validate_auth_context(token.as_deref(), &state).await {
         Ok(auth) => auth,
-        Err(error) if websocket_core::handshake_status(&error) == 503 => {
+        Err(error) if error.status_code() == StatusCode::SERVICE_UNAVAILABLE => {
             warn!("WebSocket handshake rejected: session validation unavailable");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }

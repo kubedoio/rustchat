@@ -91,10 +91,6 @@ fn version_change_reason(reason: Option<&str>) -> bool {
     reason.is_some_and(|r| r.contains("revoke_all") || r.contains("password_"))
 }
 
-pub fn handshake_status(error: &AppError) -> u16 {
-    error.status_code().as_u16()
-}
-
 impl EnvelopeCommandOptions {
     pub const V1: Self = Self {
         allow_send_message: true,
@@ -755,14 +751,6 @@ async fn subscribe_default_scopes(state: &AppState, user_id: Uuid, subscribe_cha
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
-
-    #[test]
-    fn handshake_status_distinguishes_outage() {
-        let unauthorized = AppError::Unauthorized(String::new());
-        let unavailable = AppError::ServiceUnavailable(String::new());
-        assert_eq!(handshake_status(&unauthorized), 401);
-        assert_eq!(handshake_status(&unavailable), 503);
-    }
 
     #[test]
     fn normalize_token_handles_prefixes() {

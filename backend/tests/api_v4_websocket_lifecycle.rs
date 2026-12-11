@@ -14,6 +14,7 @@ use crate::common::{spawn_app, spawn_app_with_config, test_config};
 use rustchat::auth::jwt::create_token_with_policy;
 use rustchat::auth::revocation::{session_cache_key, user_version_cache_key};
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
+#[cfg(debug_assertions)]
 use rustchat::realtime::{GATE_REACHED, GATE_USER};
 
 mod common;
@@ -296,6 +297,7 @@ async fn websocket_handshake_returns_503_when_session_validation_is_unavailable(
     }
 }
 
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn websocket_revocation_after_registration_sends_no_hello() {
     let app = spawn_app().await;

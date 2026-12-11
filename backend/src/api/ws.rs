@@ -57,14 +57,14 @@ async fn ws_handler(
     let auth = match websocket_core::validate_auth_context(token.as_deref(), &state).await {
         Ok(Some(auth)) => auth,
         Ok(None) => return reject(401),
-        Err(error) => return reject(websocket_core::handshake_status(&error)),
+        Err(error) => return reject(error.status_code().as_u16()),
     };
 
     // Check user is active and not deleted
     if let Err(err) = crate::auth::middleware::ensure_user_access_active(&state, auth.user_id).await
     {
         tracing::warn!(user_id = %auth.user_id, error = %err, "WS Handshake failed: user inactive or deleted");
-        return reject(websocket_core::handshake_status(&err));
+        return reject(err.status_code().as_u16());
     }
 
     if websocket_core::enforce_connection_limit(&state, auth.user_id)
