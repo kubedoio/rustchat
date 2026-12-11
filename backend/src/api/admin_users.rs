@@ -17,7 +17,9 @@ use crate::constants::{
 use crate::error::{ApiResult, AppError};
 use crate::models::validate_username_token;
 use crate::repositories::AdminRepository;
+use crate::services::audit::{audit, AuditAction};
 use crate::services::membership_policies::apply_auto_membership_for_new_user;
+use crate::services::session_revocation::deactivate_admin_user;
 
 /// Roles accepted by admin user endpoints (the canonical role set). Rejects
 /// arbitrary role strings that could otherwise be stored and later interpreted
@@ -206,9 +208,14 @@ pub async fn deactivate_user(
 ) -> ApiResult<Json<serde_json::Value>> {
     require_admin(&auth)?;
 
-    AdminRepository::new(&state.db).deactivate_user(id).await?;
+    // The deactivation, version bump, and session revocation are durable, and
+    // the audit is attempted before a publish failure can turn this into 503.
+    let new_version = deactivate_admin_user(&state, auth.user_id, id).await?;
 
-    Ok(Json(serde_json::json!({"status": "deactivated"})))
+    Ok(Json(serde_json::json!({
+        "status": "deactivated",
+        "token_version": new_version,
+    })))
 }
 
 pub async fn reactivate_user(
@@ -219,6 +226,19 @@ pub async fn reactivate_user(
     require_admin(&auth)?;
 
     AdminRepository::new(&state.db).reactivate_user(id).await?;
+
+    if let Err(error) = audit(
+        &state.db,
+        Some(auth.user_id),
+        AuditAction::UserUpdate,
+        "user",
+        Some(id),
+        serde_json::json!({"action": "reactivate"}),
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to record reactivation audit entry");
+    }
 
     Ok(Json(serde_json::json!({"status": "reactivated"})))
 }

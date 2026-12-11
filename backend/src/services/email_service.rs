@@ -164,8 +164,8 @@ impl EmailService {
         .await?;
 
         info!(
-            "Email enqueued: id={}, workflow={}, recipient={}",
-            outbox_id, workflow_key, recipient_email
+            "Email enqueued: id={}, workflow={}",
+            outbox_id, workflow_key
         );
 
         Ok(outbox_id)
@@ -202,10 +202,14 @@ impl EmailService {
         workflow_key: &str,
         tenant_id: Option<Uuid>,
     ) -> EmailServiceResult<NotificationWorkflow> {
+        // A tenant-specific workflow takes precedence, but the seeded global
+        // workflows (tenant_id NULL) must remain usable for members that
+        // belong to an organization. Without the NULL fallback, every
+        // tenant-associated recipient fails with "workflow not found".
         let workflow: Option<NotificationWorkflow> = sqlx::query_as(
             r#"
             SELECT * FROM notification_workflows
-            WHERE workflow_key = $1 AND (tenant_id = $2 OR (tenant_id IS NULL AND $2 IS NULL))
+            WHERE workflow_key = $1 AND (tenant_id = $2 OR tenant_id IS NULL)
             ORDER BY tenant_id NULLS LAST
             LIMIT 1
             "#,
