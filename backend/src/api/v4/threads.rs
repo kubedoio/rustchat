@@ -364,12 +364,15 @@ pub async fn mark_thread_read_internal(
     Path(path): Path<ThreadReadPath>,
 ) -> ApiResult<Json<mm::Thread>> {
     let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
-    let _team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
+    let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
     let thread_id = parse_mm_or_uuid(&path.thread_id).ok_or_else(|| AppError::InvalidThreadId)?;
 
     let read_at = DateTime::from_timestamp_millis(path.timestamp).unwrap_or_else(Utc::now);
 
     let repo = PostRepository::new(state.db.clone());
+    repo.get_thread_for_user_in_team(thread_id, user_id, team_id)
+        .await?
+        .ok_or(AppError::ThreadNotFound)?;
     repo.mark_thread_read(user_id, thread_id, read_at).await?;
 
     get_thread_internal(
@@ -471,11 +474,15 @@ pub async fn set_thread_unread(
     Path(path): Path<ThreadSetUnreadPath>,
 ) -> ApiResult<Json<mm::Thread>> {
     let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
-    let _team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
+    let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
     let thread_id = parse_mm_or_uuid(&path.thread_id).ok_or_else(|| AppError::InvalidThreadId)?;
     let post_id = parse_mm_or_uuid(&path.post_id).ok_or_else(|| AppError::InvalidPostId)?;
 
     let repo = PostRepository::new(state.db.clone());
+    repo.get_thread_for_user_in_team(thread_id, user_id, team_id)
+        .await?
+        .ok_or(AppError::ThreadNotFound)?;
+
     let post_created_at = repo
         .get_post_created_at_in_thread(post_id, thread_id)
         .await?;

@@ -55,7 +55,7 @@
     "DELETE /users/sessions/device": {"status": "partial", "reason": "Detaches a push-notification device.", "enforced": false},
     "DELETE /users/{user_id}/posts/{post_id}/reactions/{emoji_name}": {"status": "partial", "reason": "Removes another user's reaction. Validates user, post, and emoji before the permission checks; returns 404 for both emoji-less path forms and for an unknown post even for system admins; requires SYSTEM_MANAGE (Mattermost remove_others_reactions) for another user, without requiring a channel_members row for system admins. Deleting an already-absent reaction is idempotent, like Mattermost 9.5.", "enforced": false, "contract_test": "api_v4_reminder_reaction_contracts::remove_user_reaction_contract"},
     "DELETE /users/{user_id}/status/custom": {"status": "partial", "reason": "Clears a custom status for the caller or a system admin (SYSTEM_MANAGE / Mattermost edit_other_users); plain members are denied with 403.", "enforced": false, "contract_test": "api_v4_user_activity_contracts::delete_user_custom_status_contract"},
-    "DELETE /users/{user_id}/teams/{team_id}/channels/categories/{category_id}": {"status": "partial", "reason": "Deletes a sidebar category after ownership checks.", "enforced": false},
+    "DELETE /users/{user_id}/teams/{team_id}/channels/categories/{category_id}": {"status": "partial", "reason": "Deletes a sidebar category after ownership checks.", "enforced": false, "contract_test": "api_v4_threads_categories_typing_contracts::delete_channel_category_contract"},
     "GET /access_control_policies": {"status": "unsupported", "reason": "Access-control policies are not implemented.", "replaces": "already returns 501", "enforced": true},
     "GET /access_control_policies/cel/autocomplete/fields": {"status": "unsupported", "reason": "Access-control policies are not implemented.", "replaces": "already returns 501", "enforced": true},
     "GET /access_control_policies/cel/visual_ast": {"status": "unsupported", "reason": "Access-control policies are not implemented.", "replaces": "already returns 501", "enforced": true},
@@ -268,7 +268,7 @@
     "POST /users/tokens/enable": {"status": "unsupported", "reason": "Session and token management is not implemented; returns the standard 501 response.", "replaces": "already returns 501", "enforced": true},
     "POST /users/tokens/revoke": {"status": "unsupported", "reason": "Session and token management is not implemented; returns the standard 501 response.", "replaces": "already returns 501", "enforced": true},
     "POST /users/tokens/search": {"status": "unsupported", "reason": "Session and token management is not implemented; returns the standard 501 response.", "replaces": "already returns 501", "enforced": true},
-    "POST /users/{user_id}/channels/{channel_id}/typing": {"status": "partial", "reason": "Broadcasts a typing event to the channel.", "enforced": false},
+    "POST /users/{user_id}/channels/{channel_id}/typing": {"status": "partial", "reason": "Broadcasts a typing event to the channel.", "enforced": false, "contract_test": "api_v4_threads_categories_typing_contracts::user_typing_contract"},
     "POST /users/{user_id}/email/verify/member": {"status": "unsupported", "reason": "User account mutation is not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /users/{user_id}/image": {"status": "partial", "reason": "Stores a validated user avatar.", "enforced": false},
     "POST /users/{user_id}/mfa/generate": {"status": "unsupported", "reason": "Multi-factor authentication is not implemented.", "replaces": "already returns 501", "enforced": true},
@@ -304,7 +304,7 @@
     "PUT /users/{user_id}/auth": {"status": "unsupported", "reason": "User account mutation is not implemented.", "replaces": "already returns 501", "enforced": true},
     "PUT /users/{user_id}/mfa": {"status": "unsupported", "reason": "User account mutation is not implemented.", "replaces": "already returns 501", "enforced": true},
     "PUT /users/{user_id}/preferences": {"status": "partial", "reason": "Updates another user's preferences after authorization.", "enforced": false},
-    "PUT /users/{user_id}/teams/{team_id}/threads": {"status": "partial", "reason": "Marks all threads in a team as read.", "enforced": false},
-    "PUT /users/{user_id}/teams/{team_id}/threads/read": {"status": "partial", "reason": "Marks explicit threads as read.", "enforced": false}
+    "PUT /users/{user_id}/teams/{team_id}/threads": {"status": "partial", "reason": "Marks all threads in a team as read.", "enforced": false, "contract_test": "api_v4_threads_categories_typing_contracts::mark_all_threads_read_contract"},
+    "PUT /users/{user_id}/teams/{team_id}/threads/read": {"status": "partial", "reason": "Marks explicit threads as read.", "enforced": false, "contract_test": "api_v4_threads_categories_typing_contracts::mark_all_threads_read_explicit_contract"}
   }
 }

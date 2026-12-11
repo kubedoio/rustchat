@@ -185,6 +185,19 @@ async fn thread_state(
     .expect("failed to read thread membership")
 }
 
+async fn thread_membership_exists(app: &common::TestApp, user: Uuid, post: Uuid) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM thread_memberships WHERE user_id = $1 AND post_id = $2
+         )",
+    )
+    .bind(user)
+    .bind(post)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("failed to check thread membership")
+}
+
 async fn spawn_fixture() -> Fixture {
     let app = spawn_app().await;
 
@@ -390,19 +403,18 @@ async fn delete_channel_category_contract() {
     assert_eq!(200, create_res.status().as_u16());
     let created: serde_json::Value = create_res.json().await.expect("invalid category body");
     assert_eq!(created["display_name"], "Contract Custom Category");
-    let category_id = parse_mm_or_uuid(
-        created["id"]
-            .as_str()
-            .expect("category response should carry an id"),
-    )
-    .expect("category id should parse");
+    let category_path_id = created["id"]
+        .as_str()
+        .expect("category response should carry an id")
+        .to_string();
+    let category_id = parse_mm_or_uuid(&category_path_id).expect("category id should parse");
 
     let delete_res = f
         .app
         .api_client
         .delete(format!(
             "{}/api/v4/users/{}/teams/{}/channels/categories/{}",
-            f.app.address, f.owner.subject, f.team, category_id
+            f.app.address, f.owner.subject, f.team, category_path_id
         ))
         .header("Authorization", bearer(&f.owner))
         .send()
@@ -425,7 +437,7 @@ async fn delete_channel_category_contract() {
         .api_client
         .get(format!(
             "{}/api/v4/users/{}/teams/{}/channels/categories/{}",
-            f.app.address, f.owner.subject, f.team, category_id
+            f.app.address, f.owner.subject, f.team, category_path_id
         ))
         .header("Authorization", bearer(&f.owner))
         .send()
@@ -492,19 +504,19 @@ async fn delete_channel_category_contract() {
         .json()
         .await
         .expect("invalid peer category body");
-    let peer_category = parse_mm_or_uuid(
-        peer_created["id"]
-            .as_str()
-            .expect("peer category response should carry an id"),
-    )
-    .expect("peer category id should parse");
+    let peer_category_path_id = peer_created["id"]
+        .as_str()
+        .expect("peer category response should carry an id")
+        .to_string();
+    let peer_category =
+        parse_mm_or_uuid(&peer_category_path_id).expect("peer category id should parse");
 
     let forbidden = f
         .app
         .api_client
         .delete(format!(
             "{}/api/v4/users/{}/teams/{}/channels/categories/{}",
-            f.app.address, f.peer.subject, f.team, peer_category
+            f.app.address, f.peer.subject, f.team, peer_category_path_id
         ))
         .header("Authorization", bearer(&f.owner))
         .send()
@@ -584,4 +596,101 @@ async fn user_typing_contract() {
         .await
         .expect("non-member typing request failed");
     assert_eq!(403, non_member.status().as_u16());
+}
+
+#[tokio::test]
+async fn mark_thread_read_unknown_and_cross_user_contract() {
+    let f = spawn_fixture().await;
+
+    let root = insert_post(&f.app, f.channel, f.owner.subject, "Read root", None).await;
+    let unknown_thread = Uuid::new_v4();
+    let timestamp = Utc::now().timestamp_millis();
+
+    // Unknown threads are 404 and must not leave a thread membership behind.
+    let unknown = f
+        .app
+        .api_client
+        .put(format!(
+            "{}/api/v4/users/{}/teams/{}/threads/{}/read/{}",
+            f.app.address, f.owner.subject, f.team, unknown_thread, timestamp
+        ))
+        .header("Authorization", bearer(&f.owner))
+        .send()
+        .await
+        .expect("unknown thread read request failed");
+    assert_eq!(404, unknown.status().as_u16());
+    assert!(
+        !thread_membership_exists(&f.app, f.owner.subject, unknown_thread).await,
+        "unknown thread read must not create a thread membership"
+    );
+
+    // A different user cannot mark the owner's thread read.
+    let cross_user = f
+        .app
+        .api_client
+        .put(format!(
+            "{}/api/v4/users/{}/teams/{}/threads/{}/read/{}",
+            f.app.address, f.owner.subject, f.team, root, timestamp
+        ))
+        .header("Authorization", bearer(&f.peer))
+        .send()
+        .await
+        .expect("cross-user thread read request failed");
+    assert_eq!(403, cross_user.status().as_u16());
+    assert!(
+        !thread_membership_exists(&f.app, f.owner.subject, root).await,
+        "cross-user thread read must not create a thread membership"
+    );
+}
+
+#[tokio::test]
+async fn set_thread_unread_unknown_and_cross_user_contract() {
+    let f = spawn_fixture().await;
+
+    let root = insert_post(&f.app, f.channel, f.owner.subject, "Unread root", None).await;
+    let reply = insert_post(
+        &f.app,
+        f.channel,
+        f.peer.subject,
+        "Unread reply",
+        Some(root),
+    )
+    .await;
+    let unknown_thread = Uuid::new_v4();
+
+    // Unknown threads are 404 and must not leave a thread membership behind.
+    let unknown = f
+        .app
+        .api_client
+        .post(format!(
+            "{}/api/v4/users/{}/teams/{}/threads/{}/set_unread/{}",
+            f.app.address, f.owner.subject, f.team, unknown_thread, reply
+        ))
+        .header("Authorization", bearer(&f.owner))
+        .send()
+        .await
+        .expect("unknown thread unread request failed");
+    assert_eq!(404, unknown.status().as_u16());
+    assert!(
+        !thread_membership_exists(&f.app, f.owner.subject, unknown_thread).await,
+        "unknown thread unread must not create a thread membership"
+    );
+
+    // A different user cannot mark the owner's thread unread.
+    let cross_user = f
+        .app
+        .api_client
+        .post(format!(
+            "{}/api/v4/users/{}/teams/{}/threads/{}/set_unread/{}",
+            f.app.address, f.owner.subject, f.team, root, reply
+        ))
+        .header("Authorization", bearer(&f.peer))
+        .send()
+        .await
+        .expect("cross-user thread unread request failed");
+    assert_eq!(403, cross_user.status().as_u16());
+    assert!(
+        !thread_membership_exists(&f.app, f.owner.subject, root).await,
+        "cross-user thread unread must not create a thread membership"
+    );
 }
