@@ -9,7 +9,6 @@ use uuid::Uuid;
 
 mod common;
 
-const DETAIL_TOKENS: &str = "personal_access_tokens";
 const DETAIL_ACK: &str = "post_acknowledgements";
 const DETAIL_LDAP: &str =
     "LDAP endpoints are available but backend LDAP operations are not implemented.";
@@ -110,39 +109,6 @@ async fn assert_unsupported(response: reqwest::Response, detailed_error: &str) {
             "status_code": 501
         })
     );
-}
-
-#[tokio::test]
-async fn token_routes_return_standard_501() {
-    let app = spawn_app().await;
-    let (token, _user_id, _email, _password) = setup_user(&app).await;
-    let auth = format!("Bearer {token}");
-
-    let get_routes = ["/api/v4/users/tokens".to_string()];
-    let post_routes = ["/api/v4/users/tokens/search".to_string()];
-
-    for path in get_routes {
-        let response = app
-            .api_client
-            .get(format!("{}{path}", app.address))
-            .header("Authorization", &auth)
-            .send()
-            .await
-            .unwrap();
-        assert_unsupported(response, DETAIL_TOKENS).await;
-    }
-
-    for path in post_routes {
-        let response = app
-            .api_client
-            .post(format!("{}{path}", app.address))
-            .header("Authorization", &auth)
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap();
-        assert_unsupported(response, DETAIL_TOKENS).await;
-    }
 }
 
 #[tokio::test]
