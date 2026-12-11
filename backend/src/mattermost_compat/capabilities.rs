@@ -240,12 +240,18 @@ mod tests {
             .as_deref()
             .is_some_and(|v| v.contains("E1-T2")));
         assert!(!entry.enforced);
-        // Session routes converted in E1-T2a are enforced.
-        let converted = manifest
+        // Session routes implement the endpoint but keep the status-only
+        // Mattermost envelope, so they are partial and name their contract test.
+        let session = manifest
             .route_overrides
             .get("GET /users/me/sessions")
             .expect("session override must exist");
-        assert!(converted.enforced);
+        assert_eq!(session.status, Partial);
+        assert!(!session.enforced);
+        assert!(session
+            .contract_test
+            .as_deref()
+            .is_some_and(|v| v.starts_with("api_v4_session_management::")));
         let enforced = manifest
             .route_overrides
             .get("POST /ldap/sync")
