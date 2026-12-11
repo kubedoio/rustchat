@@ -264,12 +264,18 @@ impl WebSocketActor {
             })
     }
 
-    /// Close the connection
+    /// Close the connection without dropping the command under backpressure.
     pub fn close(&self, code: u16, reason: &str) {
         self.is_closing.store(true, Ordering::SeqCst);
-        let _ = self
-            .cmd_tx
-            .try_send(WsCommand::Close(code, reason.to_string()));
+        let command = WsCommand::Close(code, reason.to_string());
+        if let Err(TrySendError::Full(command)) = self.cmd_tx.try_send(command) {
+            // Queue the required close as soon as the writer drains instead of
+            // letting cleanup fall back to a generic transport close.
+            let cmd_tx = self.cmd_tx.clone();
+            tokio::spawn(async move {
+                let _ = cmd_tx.send(command).await;
+            });
+        }
     }
 
     /// Receive the next event from the actor

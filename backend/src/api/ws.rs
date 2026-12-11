@@ -125,7 +125,8 @@ async fn handle_socket(
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;
 
-    let check = websocket_core::check_socket_session(&state, user_id, auth.sid).await;
+    let check =
+        websocket_core::check_socket_session(&state, user_id, auth.sid, auth.token_version).await;
     if let Some((code, reason)) = check.close(true) {
         let _ = sender
             .send(Message::Close(Some(CloseFrame {
@@ -298,7 +299,7 @@ async fn handle_socket(
                 }
             },
             _ = revalidation.tick() => {
-                let check = websocket_core::check_socket_session(&state, user_id, auth.sid).await;
+                let check = websocket_core::check_socket_session(&state, user_id, auth.sid, auth.token_version).await;
                 if let Some((code, reason)) = check.close(false) {
                     tracing::info!(user_id = %user_id, code, "Legacy websocket revalidation failed");
                     let _ = should_close_tx.send(Some((code, reason.to_string())));

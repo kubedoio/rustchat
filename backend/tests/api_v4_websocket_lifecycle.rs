@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::common::{spawn_app, spawn_app_with_config, test_config};
 use rustchat::auth::jwt::create_token_with_policy;
-use rustchat::auth::revocation::{session_cache_key, user_version_cache_key};
+use rustchat::auth::revocation::{session_cache_key, user_version_cache_key, REVOKED_MARKER};
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 #[cfg(debug_assertions)]
 use rustchat::realtime::{GATE_REACHED, GATE_USER};
@@ -483,6 +483,79 @@ async fn legacy_v1_backstop_keeps_a_valid_socket_registered() {
         1,
         app.state.ws_hub.user_connection_count(user_id).await,
         "a valid session must survive the periodic revalidation tick"
+    );
+}
+
+#[tokio::test]
+async fn websocket_backstop_closes_a_tombstone_only_revocation() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Backstop Tombstone Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_backstop_tombstone",
+        "ws_backstop_tombstone@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    // Publish only the tombstone; the session row stays active. This is the
+    // publish-succeeded/persist-failed case HTTP already rejects.
+    let sid: Uuid = sqlx::query_scalar(
+        "SELECT id FROM user_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("latest session id");
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    let _: () = deadpool_redis::redis::cmd("SET")
+        .arg(session_cache_key(sid))
+        .arg(REVOKED_MARKER)
+        .query_async(&mut conn)
+        .await
+        .expect("write tombstone");
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "the backstop must honour a tombstone that has no revoked row"
+    );
+}
+
+#[tokio::test]
+async fn websocket_backstop_closes_a_version_only_bump_with_4003() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Backstop Version Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_backstop_version",
+        "ws_backstop_version@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    // Bump the user version without revoking the row or publishing an event.
+    sqlx::query("UPDATE users SET token_version = token_version + 1 WHERE id = $1")
+        .bind(user_id)
+        .execute(&app.db_pool)
+        .await
+        .expect("bump token version");
+    clear_positive_auth_cache(&app, user_id).await;
+
+    assert_eq!(
+        Some(4003),
+        wait_for_close_code(&mut ws, 5000).await,
+        "a version-only bump must use the token-version close code"
     );
 }
 

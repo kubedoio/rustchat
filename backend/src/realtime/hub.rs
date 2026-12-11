@@ -449,14 +449,25 @@ impl WsHub {
             }
         }
         let count = targets.len();
-        for (user_id, connection_id, cmd_tx) in targets {
+        // Fan out so one congested queue cannot delay the rest past the SLA.
+        let results = futures_util::future::join_all(targets.into_iter().map(
+            |(user_id, connection_id, cmd_tx)| async move {
+                let sent = timeout(
+                    Duration::from_secs(2),
+                    cmd_tx.send(WsCommand::Close(code, reason.to_string())),
+                )
+                .await;
+                (
+                    user_id,
+                    connection_id,
+                    sent.is_ok_and(|result| result.is_ok()),
+                )
+            },
+        ))
+        .await;
+        for (user_id, connection_id, delivered) in results {
             // Reap only undelivered commands; the socket flushes and unregisters itself.
-            let sent = timeout(
-                Duration::from_secs(2),
-                cmd_tx.send(WsCommand::Close(code, reason.to_string())),
-            )
-            .await;
-            if !sent.is_ok_and(|result| result.is_ok()) {
+            if !delivered {
                 self.remove_connection(user_id, connection_id).await;
             }
         }
