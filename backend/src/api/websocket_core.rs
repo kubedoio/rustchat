@@ -91,6 +91,21 @@ fn version_change_reason(reason: Option<&str>) -> bool {
     reason.is_some_and(|r| r.contains("revoke_all") || r.contains("password_"))
 }
 
+/// Period for the missed-event backstop. The environment override lets the
+/// integration suite prove the degraded path without waiting five minutes.
+pub fn revalidation_interval() -> std::time::Duration {
+    let secs = std::env::var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(300)
+        .max(1);
+    std::time::Duration::from_secs(secs)
+}
+
+pub fn handshake_status(error: &AppError) -> u16 {
+    error.status_code().as_u16()
+}
+
 impl EnvelopeCommandOptions {
     pub const V1: Self = Self {
         allow_send_message: true,
