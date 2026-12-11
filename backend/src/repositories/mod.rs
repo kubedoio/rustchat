@@ -9,6 +9,7 @@ pub mod agent_usage_repository;
 pub mod bookmark_repository;
 pub mod category_repository;
 pub mod channel_repository;
+pub mod email_notification_repository;
 pub mod emoji_repository;
 pub mod file_repository;
 pub mod group_repository;
@@ -33,6 +34,7 @@ pub use channel_repository::{
     BookmarkRow, ChannelGroupRow, ChannelRepository, ChannelWithTeamDataResponse,
     ChannelWithTeamDataRow, MemberPushPrefs,
 };
+pub use email_notification_repository::{EmailNotificationRepository, MemberEmailRecipient};
 pub use emoji_repository::{DbEmoji, EmojiRepository};
 pub use file_repository::FileRepository;
 pub use group_repository::GroupRepository;
