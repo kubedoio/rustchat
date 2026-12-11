@@ -229,8 +229,9 @@ mod tests {
         let manifest = parse_manifest(EMBEDDED_MANIFEST).expect("embedded manifest must parse");
         assert!(!manifest.route_overrides.is_empty());
         // E1-T2 is complete: no `unsupported` override is still pending. A
-        // genuinely pending route is now a `partial` implementation that has
-        // not yet named a contract test, so it keeps the pre-enforcement shape.
+        // pending route is now a `partial` implementation awaiting its E1-T2
+        // follow-up; it keeps the pre-enforcement metadata shape whether or
+        // not it already names a contract test.
         let pending = manifest
             .route_overrides
             .get("POST /users/sessions/device")
