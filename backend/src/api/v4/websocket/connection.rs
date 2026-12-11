@@ -30,6 +30,55 @@ use super::resumption::{send_reconnect_snapshot_if_needed, should_send_reconnect
 /// `TRY_AGAIN_LATER` rather than leaving a silently truncated stream.
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Build the additive `resync_required` body shared by every emission path.
+///
+/// `reason` and the event type are unchanged from the legacy contract; the
+/// connection id (and optional server watermark) are additive fields that let a
+/// client correlate the resync with the stream it must reset.
+fn resync_required_message(
+    connection_id: &str,
+    reason: &str,
+    last_seq: Option<i64>,
+) -> serde_json::Value {
+    let mut data = json!({
+        "reason": reason,
+        "connection_id": connection_id,
+    });
+    if let Some(last_seq) = last_seq {
+        data["last_seq"] = json!(last_seq);
+    }
+    json!({
+        "event": "resync_required",
+        "data": data,
+    })
+}
+
+/// Send `resync_required` and count it only when it actually reached the actor
+/// queue. A full queue is already the condition being reported; failing to
+/// enqueue here must not fabricate a metric.
+fn send_resync_required(
+    actor: &WebSocketActor,
+    connection_id: &str,
+    reason: &str,
+    last_seq: Option<i64>,
+) -> bool {
+    match actor.send_raw(resync_required_message(connection_id, reason, last_seq)) {
+        Ok(()) => {
+            metrics::record_realtime_replay_resync(reason);
+            true
+        }
+        Err(err) => {
+            warn!(
+                connection_id = %connection_id,
+                reason = %reason,
+                error = %err,
+                "Failed to send resync_required"
+            );
+            false
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_connection(
     socket: WebSocket,
@@ -161,25 +210,12 @@ pub(crate) async fn run_connection(
     // A failed resume must announce itself BEFORE hello so the client knows the
     // upcoming hello seq 0 / new connection_id means "resync", not a bug.
     if let Some(notice) = resync {
-        metrics::record_realtime_replay_resync(&notice.reason);
-        let mut data = json!({
-            "reason": notice.reason,
-            "connection_id": notice.connection_id,
-        });
-        if let Some(last_seq) = notice.last_seq {
-            data["last_seq"] = json!(last_seq);
-        }
-        let resync_msg = json!({
-            "event": "resync_required",
-            "data": data,
-        });
-        if let Err(err) = actor.send_raw(resync_msg) {
-            warn!(
-                connection_id = %actor_connection_id,
-                error = %err,
-                "Failed to send resync_required before hello"
-            );
-        }
+        send_resync_required(
+            &actor,
+            &notice.connection_id,
+            &notice.reason,
+            notice.last_seq,
+        );
     }
 
     // Send hello event. Mattermost reliable websocket clients reset their local sequence
@@ -296,17 +332,7 @@ pub(crate) async fn run_connection(
                         skipped = skipped,
                         "Hub receiver lagged; dropping stale websocket messages"
                     );
-                    let resync_msg = json!({
-                        "event": "resync_required",
-                        "data": { "reason": "hub_lagged" }
-                    });
-                    let _ = actor_clone.send_raw(resync_msg).inspect_err(|err| {
-                        warn!(
-                            connection_id = %replay_connection_id,
-                            error = %err,
-                            "Failed to send resync_required after hub lag"
-                        );
-                    });
+                    send_resync_required(&actor_clone, &replay_connection_id, "hub_lagged", None);
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -413,16 +439,23 @@ pub(crate) async fn run_connection(
                         trace!(connection_id = %actor_connection_id, "Pong received");
                     }
                     Some(WsEvent::ResyncRequired { reason }) => {
-                        let resync_msg = json!({
-                            "event": "resync_required",
-                            "data": { "reason": reason }
-                        });
-                        if let Err(e) = actor.send_raw(resync_msg) {
-                            warn!(
+                        // Wait for queue capacity instead of calling the
+                        // non-blocking helper: a failed `send_raw` emits
+                        // another `ResyncRequired`, which would loop while the
+                        // command queue stays saturated.
+                        let msg = resync_required_message(
+                            &actor_connection_id,
+                            &reason,
+                            None,
+                        );
+                        match actor.send_resync(msg).await {
+                            Ok(()) => metrics::record_realtime_replay_resync(&reason),
+                            Err(err) => warn!(
                                 connection_id = %actor_connection_id,
-                                error = %e,
-                                "Failed to send resync_required to client"
-                            );
+                                reason = %reason,
+                                error = %err,
+                                "Failed to deliver resync_required"
+                            ),
                         }
                     }
                     Some(WsEvent::Closed(reason)) => {
@@ -1445,7 +1478,7 @@ fn map_broadcast(b_opt: Option<&crate::realtime::WsBroadcast>) -> mm::Broadcast 
 
 #[cfg(test)]
 mod tests {
-    use super::map_envelope_to_mm;
+    use super::{map_envelope_to_mm, resync_required_message};
     use crate::mattermost_compat::id::encode_mm_id;
     use crate::mattermost_compat::models as mm;
     use crate::realtime::{WsBroadcast, WsEnvelope};
@@ -1947,5 +1980,18 @@ mod tests {
             post.edit_history[0].timestamp < post.edit_history[1].timestamp,
             "edit history must be ordered oldest first"
         );
+    }
+    #[test]
+    fn resync_payload_is_additive_and_unified() {
+        let minimal = resync_required_message("conn-1", "hub_lagged", None);
+        assert_eq!(minimal["event"], "resync_required");
+        assert_eq!(minimal["data"]["reason"], "hub_lagged");
+        assert_eq!(minimal["data"]["connection_id"], "conn-1");
+        assert!(minimal["data"].get("last_seq").is_none());
+
+        let watermark = resync_required_message("conn-2", "durable_gap_truncated", Some(42));
+        assert_eq!(watermark["data"]["reason"], "durable_gap_truncated");
+        assert_eq!(watermark["data"]["connection_id"], "conn-2");
+        assert_eq!(watermark["data"]["last_seq"], 42);
     }
 }
