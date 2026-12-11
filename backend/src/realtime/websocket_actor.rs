@@ -21,7 +21,9 @@ use tracing::{debug, error, trace, warn};
 use uuid::Uuid;
 
 use crate::mattermost_compat::models as mm;
-use crate::realtime::connection_store::{ConnectionState, ConnectionStore};
+use crate::realtime::connection_store::{
+    ConnectionState, ConnectionStore, ResumeOutcome, ResyncNotice,
+};
 use crate::telemetry::metrics;
 
 // Heartbeat constants
@@ -157,6 +159,19 @@ async fn actor_test_gate(user_id: Uuid) {
 #[cfg(not(debug_assertions))]
 async fn actor_test_gate(_user_id: Uuid) {}
 
+/// Outcome of constructing a [`WebSocketActor`].
+///
+/// `run_connection` needs more than the actor: it must emit a pre-hello
+/// `resync_required` and replay the missed messages with backpressure.
+pub struct ActorStartup {
+    pub actor: Arc<WebSocketActor>,
+    pub missed_messages: Vec<mm::WebSocketMessage>,
+    pub is_resumed: bool,
+    /// `Some` means the resume failed and `run_connection` must emit
+    /// `resync_required` before `hello`.
+    pub resync: Option<ResyncNotice>,
+}
+
 /// WebSocket Actor that manages a single connection
 pub struct WebSocketActor {
     /// Connection ID
@@ -194,6 +209,10 @@ impl WebSocketActor {
     /// * `connection_id` - Existing connection ID for resumption, or None for new
     /// * `sequence_number` - Last sequence number received by client
     /// * `remote_addr` - Client remote address for logging
+    ///
+    /// Returns [`ActorStartup`] rather than `Self` so the caller can emit a
+    /// pre-hello resync and replay missed messages with backpressure.
+    #[allow(clippy::new_ret_no_self)]
     pub async fn new(
         socket: WebSocket,
         store: Arc<ConnectionStore>,
@@ -201,10 +220,17 @@ impl WebSocketActor {
         connection_id: Option<String>,
         sequence_number: Option<i64>,
         remote_addr: Option<SocketAddr>,
-    ) -> (Arc<Self>, Vec<mm::WebSocketMessage>) {
-        // Resume or create connection state
-        let (state, is_resumed, missed_messages) =
-            store.resume_or_create(connection_id, user_id, sequence_number);
+    ) -> ActorStartup {
+        // Resume or create connection state (memory -> durable -> fresh).
+        let ResumeOutcome {
+            state,
+            is_resumed,
+            missed,
+            resync,
+            ..
+        } = store
+            .resume_or_create(connection_id, user_id, sequence_number)
+            .await;
 
         let conn_id = state.connection_id.clone();
 
@@ -219,7 +245,7 @@ impl WebSocketActor {
         let is_closing = Arc::new(AtomicBool::new(false));
 
         // Convert missed SequencedMessages to WebSocketMessages
-        let missed_ws_messages: Vec<mm::WebSocketMessage> = missed_messages
+        let missed_ws_messages: Vec<mm::WebSocketMessage> = missed
             .into_iter()
             .map(|msg| replay_message_to_ws_message(msg.seq, &msg.message))
             .collect();
@@ -258,10 +284,16 @@ impl WebSocketActor {
             user_id = %user_id,
             resumed = is_resumed,
             missed_count = missed_ws_messages.len(),
+            has_resync = resync.is_some(),
             "WebSocket actor created"
         );
 
-        (actor, missed_ws_messages)
+        ActorStartup {
+            actor,
+            missed_messages: missed_ws_messages,
+            is_resumed,
+            resync,
+        }
     }
 
     /// Send a message to the client
@@ -276,6 +308,22 @@ impl WebSocketActor {
                 TrySendError::Full(_) => "Connection command queue is full".to_string(),
                 TrySendError::Closed(_) => "Connection is closed".to_string(),
             })
+    }
+
+    /// Send a message to the client, waiting for command-queue capacity.
+    ///
+    /// Used for replay so a stream longer than the actor buffer is delivered
+    /// rather than silently truncated. Bounded by [`WRITE_WAIT`].
+    pub async fn send_wait(&self, msg: mm::WebSocketMessage) -> Result<(), String> {
+        if self.is_closing.load(Ordering::SeqCst) {
+            return Err("Connection is closing".to_string());
+        }
+
+        match timeout(WRITE_WAIT, self.cmd_tx.send(WsCommand::SendMessage(msg))).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err("Connection is closed".to_string()),
+            Err(_) => Err("Timed out waiting for command-queue capacity".to_string()),
+        }
     }
 
     /// Send raw JSON to the client

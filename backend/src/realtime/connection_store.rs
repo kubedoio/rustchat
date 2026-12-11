@@ -4,18 +4,27 @@
 //! - Connection state retention for 5 minutes after disconnect
 //! - Message buffering (last 128 messages per connection)
 //! - Sequence number tracking for reliable delivery
+//! - An optional PostgreSQL-backed durable shadow (ADR-009) used when the
+//!   in-memory ring buffer can no longer satisfy a resume request.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use serde_json::Value;
+use sqlx::PgPool;
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 use uuid::Uuid;
+
+use crate::config::RealtimeReplayConfig;
+
+use super::replay_store::RealtimeReplayStore;
+use super::replay_writer::RealtimeReplayWriter;
 
 /// Time to retain connection state after disconnect (5 minutes)
 const CONNECTION_TTL: Duration = Duration::from_secs(300);
@@ -23,6 +32,9 @@ const CONNECTION_TTL: Duration = Duration::from_secs(300);
 const MESSAGE_BUFFER_SIZE: usize = 128;
 /// Interval for cleaning up expired connections
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+/// Upper bound on any single durable replay lookup so a slow database can
+/// never stall the websocket handshake (ADR-009: reduce to memory/fresh).
+const DURABLE_OP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A sequenced message for reliable delivery
 #[derive(Debug, Clone)]
@@ -73,6 +85,31 @@ impl ConnectionState {
     /// Get current sequence number without incrementing
     pub fn current_sequence(&self) -> i64 {
         self.sequence.load(Ordering::SeqCst)
+    }
+
+    /// Highest sequence ever assigned by this connection (`next - 1`).
+    pub fn highest_assigned_seq(&self) -> i64 {
+        self.current_sequence() - 1
+    }
+
+    /// Oldest sequence still held in the ring buffer, if any.
+    pub fn oldest_buffered_seq(&self) -> Option<i64> {
+        let buffer = self.message_buffer.lock().expect("mutex poisoned");
+        buffer.front().map(|msg| msg.seq)
+    }
+
+    /// Whether the in-memory ring cannot bridge `requested_seq` to the head.
+    ///
+    /// There is no gap when the client is not ahead of what was assigned
+    /// (`requested_seq <= highest_assigned`) and the next event it needs was
+    /// not evicted from the ring (`requested_seq + 1 >= oldest`). An empty
+    /// buffer is treated as starting at `current_sequence()`, so a brand-new
+    /// connection with `requested_seq = 0` is contiguous.
+    pub fn replay_gap(&self, requested_seq: i64) -> bool {
+        let next = self.current_sequence();
+        let highest = next - 1;
+        let oldest = self.oldest_buffered_seq().unwrap_or(next);
+        requested_seq > highest || requested_seq.saturating_add(1) < oldest
     }
 
     /// Add a message to the buffer
@@ -150,6 +187,65 @@ impl ConnectionState {
     }
 }
 
+/// Inputs for the optional durable replay shadow.
+///
+/// `ConnectionStore::new` stays in-memory only; this context is only passed by
+/// bootstrap (or tests) when `config.enabled` is true.
+pub struct ReplayContext {
+    pub pool: PgPool,
+    pub config: RealtimeReplayConfig,
+    pub writer: Option<Arc<RealtimeReplayWriter>>,
+}
+
+/// Where a resume request was satisfied from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeSource {
+    /// In-memory ring buffer (the pre-E3 fast path).
+    Memory,
+    /// PostgreSQL durable replay rows.
+    Durable,
+    /// A brand-new stream.
+    Fresh,
+}
+
+/// A failed resume that the connection must announce before `hello`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResyncNotice {
+    /// Contract reason (`replay_window_exceeded`, `durable_gap_truncated`, ...).
+    pub reason: String,
+    /// Connection id carried by the new/fresh stream in the payload.
+    pub connection_id: String,
+    /// Highest seq the server can account for, when known.
+    pub last_seq: Option<i64>,
+}
+
+/// Result of [`ConnectionStore::resume_or_create`].
+#[derive(Debug)]
+pub struct ResumeOutcome {
+    pub state: Arc<ConnectionState>,
+    pub is_resumed: bool,
+    pub missed: Vec<SequencedMessage>,
+    pub source: ResumeSource,
+    /// `Some` means `run_connection` must emit `resync_required` before hello.
+    pub resync: Option<ResyncNotice>,
+}
+
+/// Runtime state for the durable replay shadow.
+struct ReplayRuntime {
+    store: RealtimeReplayStore,
+    writer: Option<Arc<RealtimeReplayWriter>>,
+    max_events_per_connection: i64,
+}
+
+impl fmt::Debug for ReplayRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReplayRuntime")
+            .field("max_events_per_connection", &self.max_events_per_connection)
+            .field("has_writer", &self.writer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Thread-safe connection store
 #[derive(Debug)]
 pub struct ConnectionStore {
@@ -157,18 +253,58 @@ pub struct ConnectionStore {
     connections: DashMap<String, Arc<ConnectionState>>,
     /// Index: user_id -> connection_ids for quick lookup
     user_connections: DashMap<Uuid, Vec<String>>,
+    /// Optional durable replay shadow (ADR-009).
+    replay: Option<ReplayRuntime>,
 }
 
 impl ConnectionStore {
     /// Create a new connection store and start its background cleanup task.
+    ///
+    /// This constructor is intentionally in-memory only; the durable replay
+    /// shadow is opt-in through [`ConnectionStore::with_replay`].
     pub fn new(shutdown: CancellationToken) -> Arc<Self> {
         let store = Arc::new(Self {
             connections: DashMap::new(),
             user_connections: DashMap::new(),
+            replay: None,
+        });
+        store.spawn_cleanup(shutdown);
+        store
+    }
+
+    /// Create a connection store with an optional durable replay shadow.
+    ///
+    /// When `replay` is `None`, `config.enabled` is false, or the pool is
+    /// already closed, this behaves exactly like [`ConnectionStore::new`].
+    pub fn with_replay(shutdown: CancellationToken, replay: Option<ReplayContext>) -> Arc<Self> {
+        let replay = replay.and_then(|ctx| {
+            if !ctx.config.enabled || ctx.pool.is_closed() {
+                return None;
+            }
+            let retention_hours = i64::try_from(ctx.config.retention_hours).unwrap_or(i64::MAX);
+            Some(ReplayRuntime {
+                store: RealtimeReplayStore::new(ctx.pool, chrono::Duration::hours(retention_hours)),
+                writer: ctx.writer,
+                max_events_per_connection: ctx.config.max_events_per_connection,
+            })
         });
 
-        // Spawn cleanup task
-        let store_clone = store.clone();
+        let store = Arc::new(Self {
+            connections: DashMap::new(),
+            user_connections: DashMap::new(),
+            replay,
+        });
+        store.spawn_cleanup(shutdown);
+        store
+    }
+
+    /// Spawn the in-memory expiry sweep.
+    ///
+    /// Deliberately does no durable work: the replicated retention job owns
+    /// durable expiry (slice 5), so flag-off and flag-on cleanup behave the
+    /// same in memory.
+    fn spawn_cleanup(self: &Arc<Self>, shutdown: CancellationToken) {
+        let store_clone = self.clone();
         tokio::spawn(async move {
             let mut cleanup_interval = interval(CLEANUP_INTERVAL);
             loop {
@@ -180,49 +316,143 @@ impl ConnectionStore {
                 store_clone.cleanup_expired().await;
             }
         });
-
-        store
     }
 
-    /// Create a new connection or resume an existing one
+    /// Whether the durable replay shadow is active for this store.
+    pub fn replay_enabled(&self) -> bool {
+        self.replay.is_some()
+    }
+
+    fn remove_from_user_index(&self, user_id: Uuid, connection_id: &str) {
+        if let Some(mut conns) = self.user_connections.get_mut(&user_id) {
+            conns.retain(|id| id != connection_id);
+        }
+        self.user_connections
+            .remove_if(&user_id, |_, conns| conns.is_empty());
+    }
+
+    fn add_to_user_index(&self, user_id: Uuid, connection_id: &str) {
+        self.user_connections
+            .entry(user_id)
+            .and_modify(|conns| conns.push(connection_id.to_string()))
+            .or_insert_with(|| vec![connection_id.to_string()]);
+    }
+
+    /// Register a brand-new in-memory connection (fresh stream, seq starts at 1).
+    fn create_fresh_connection(&self, user_id: Uuid) -> Arc<ConnectionState> {
+        let new_conn_id = Uuid::new_v4().to_string();
+        let state = ConnectionState::new(new_conn_id.clone(), user_id, 1);
+        self.connections.insert(new_conn_id.clone(), state.clone());
+        self.add_to_user_index(user_id, &new_conn_id);
+        state
+    }
+
+    /// Best-effort durable session refresh; never blocks the caller.
+    fn spawn_touch_session(&self, connection_id: &str) {
+        let Some(runtime) = self.replay.as_ref() else {
+            return;
+        };
+        let Ok(connection_id) = Uuid::parse_str(connection_id) else {
+            return;
+        };
+        spawn_touch_session(runtime.store.clone(), connection_id);
+    }
+
+    /// Best-effort session creation for a fresh stream. The first flush upserts
+    /// anyway, so failures are logged and ignored.
+    fn spawn_upsert_session(&self, connection_id: Uuid, user_id: Uuid) {
+        let Some(runtime) = self.replay.as_ref() else {
+            return;
+        };
+        let store = runtime.store.clone();
+        tokio::spawn(async move {
+            match tokio::time::timeout(
+                DURABLE_OP_TIMEOUT,
+                store.upsert_session(connection_id, user_id, None, 0),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!(
+                    connection_id = %connection_id,
+                    error = %error,
+                    "Failed to create durable replay session for fresh stream"
+                ),
+                Err(_) => warn!(
+                    connection_id = %connection_id,
+                    "Timed out creating durable replay session for fresh stream"
+                ),
+            }
+        });
+    }
+
+    /// Create a new connection or resume an existing one.
     ///
-    /// # Arguments
-    /// * `connection_id` - Optional existing connection ID for resumption
-    /// * `user_id` - The user ID
-    /// * `requested_seq` - Last sequence number received by client (for resumption)
+    /// Resolution order (ADR-009 design §3.4):
+    /// 1. in-memory hit without a gap (unchanged fast path);
+    /// 2. durable replay rows when the flag is on and a connection id was sent;
+    /// 3. a fresh stream, optionally preceded by an explicit `resync_required`.
     ///
-    /// # Returns
-    /// Tuple of (connection_state, is_resumed, missed_messages)
-    pub fn resume_or_create(
+    /// Every durable failure degrades to memory/fresh; the websocket handshake
+    /// is never failed by replay state.
+    pub async fn resume_or_create(
         &self,
         connection_id: Option<String>,
         user_id: Uuid,
         requested_seq: Option<i64>,
-    ) -> (Arc<ConnectionState>, bool, Vec<SequencedMessage>) {
+    ) -> ResumeOutcome {
+        let requested = requested_seq.unwrap_or(0).max(0);
         let resume_requested = connection_id.is_some();
         let mut rejected_resume = false;
+        // Reason to emit before hello if this becomes a fresh stream.
+        let mut pending_resync: Option<(String, Option<i64>)> = None;
+        // Highest seq the in-memory stream assigned before its ring gap forced
+        // a durable lookup. Durable replay must cover through this point or a
+        // reconnect would silently skip the evicted middle.
+        let mut memory_gap_head: Option<i64> = None;
 
-        // Try to resume existing connection
+        // 1. In-memory fast path.
         if let Some(ref conn_id) = connection_id {
             if let Some(existing) = self.connections.get(conn_id) {
-                // Verify user_id matches
                 if existing.user_id == user_id {
-                    // Mark as active again
-                    existing.mark_active();
+                    if !existing.replay_gap(requested) {
+                        existing.mark_active();
+                        let missed = existing.get_missed_messages(requested);
 
-                    // Get missed messages
-                    let since_seq = requested_seq.unwrap_or(-1);
-                    let missed = existing.get_missed_messages(since_seq);
+                        debug!(
+                            connection_id = %conn_id,
+                            user_id = %user_id,
+                            missed_count = missed.len(),
+                            requested_seq = requested,
+                            source = "memory",
+                            "Connection resumed from memory"
+                        );
 
+                        return ResumeOutcome {
+                            state: existing.clone(),
+                            is_resumed: true,
+                            missed,
+                            source: ResumeSource::Memory,
+                            resync: None,
+                        };
+                    }
+
+                    // The ring can no longer bridge the gap. Ask durable state
+                    // before falling back to an explicit resync; never return a
+                    // truncated memory replay.
+                    memory_gap_head = Some(existing.highest_assigned_seq());
+                    pending_resync = Some((
+                        "replay_window_exceeded".to_string(),
+                        Some(existing.highest_assigned_seq()),
+                    ));
                     debug!(
                         connection_id = %conn_id,
                         user_id = %user_id,
-                        missed_count = missed.len(),
-                        since_seq = since_seq,
-                        "Connection resumed"
+                        requested_seq = requested,
+                        highest_assigned = existing.highest_assigned_seq(),
+                        oldest_buffered = ?existing.oldest_buffered_seq(),
+                        "Memory replay cannot bridge the requested sequence; trying durable replay"
                     );
-
-                    return (existing.clone(), true, missed);
                 } else {
                     warn!(
                         connection_id = %conn_id,
@@ -235,44 +465,261 @@ impl ConnectionStore {
             }
         }
 
-        // Create new connection
-        // No active resumable state found: force a brand-new connection ID.
-        // Mattermost clients rely on connection_id changes to reset local sequence state.
-        let new_conn_id = Uuid::new_v4().to_string();
-        // New streams always start at seq 1 (hello is seq 0 in the v4 adapter).
-        // Requested sequence applies only to true resumptions above.
-        let initial_seq = 1;
+        // 2. Durable lookup.
+        let mut durable: Option<(Arc<ConnectionState>, Vec<SequencedMessage>)> = None;
+        if let (Some(runtime), Some(ref conn_id)) = (self.replay.as_ref(), connection_id.as_ref()) {
+            match Uuid::parse_str(conn_id) {
+                Ok(durable_id) => match tokio::time::timeout(
+                    DURABLE_OP_TIMEOUT,
+                    runtime.store.load_session(durable_id),
+                )
+                .await
+                {
+                    Ok(Ok(super::replay_store::SessionLookup::Active(session))) => {
+                        if session.user_id != user_id {
+                            warn!(
+                                connection_id = %conn_id,
+                                expected_user = %session.user_id,
+                                actual_user = %user_id,
+                                "User mismatch during durable replay resume"
+                            );
+                            // Hijack guard: fresh id, no replay, no resync.
+                            pending_resync = None;
+                        } else {
+                            let limit = runtime.max_events_per_connection.max(1);
+                            let rows = match tokio::time::timeout(
+                                DURABLE_OP_TIMEOUT,
+                                runtime.store.load_replay_rows(durable_id, requested, limit),
+                            )
+                            .await
+                            {
+                                Ok(Ok(rows)) => Some(rows),
+                                Ok(Err(error)) => {
+                                    warn!(
+                                        connection_id = %conn_id,
+                                        error = %error,
+                                        "Durable replay row load failed; falling back to fresh stream"
+                                    );
+                                    None
+                                }
+                                Err(_) => {
+                                    warn!(
+                                        connection_id = %conn_id,
+                                        "Durable replay row load timed out; falling back to fresh stream"
+                                    );
+                                    None
+                                }
+                            };
+
+                            if let Some(rows) = rows {
+                                let below_gap_floor = session.gap_floor > 0
+                                    && requested.saturating_add(1) < session.gap_floor;
+                                let below_oldest_row = rows
+                                    .min_seq
+                                    .is_some_and(|min| requested.saturating_add(1) < min);
+                                // When the memory ring already lost the middle
+                                // of this stream, durable replay is only safe if
+                                // it is contiguous from `requested` through the
+                                // point memory had assigned. Otherwise a resume
+                                // would silently skip the evicted range.
+                                let durable_behind_memory = memory_gap_head.is_some_and(|head| {
+                                    session.assigned_seq < head || session.durable_seq < head
+                                });
+                                // Gap rules; first match wins.
+                                let gap_reason = if requested > session.assigned_seq {
+                                    // The client claims a seq the server never assigned.
+                                    Some("durable_watermark_behind")
+                                } else if durable_behind_memory {
+                                    Some("durable_watermark_behind")
+                                } else if below_gap_floor || below_oldest_row {
+                                    // Backpressure hole or compaction/trim removed a
+                                    // row the client still needs.
+                                    Some("durable_gap_truncated")
+                                } else if rows.min_seq.is_none() && session.assigned_seq > requested
+                                {
+                                    // No rows survive for this session but the stream
+                                    // assigned events the client never acknowledged
+                                    // (for example every flush failed or the cap was
+                                    // misconfigured). A replay would silently deliver
+                                    // nothing, so force an explicit resync.
+                                    Some("durable_gap_truncated")
+                                } else if session.durable_seq < requested {
+                                    // Unflushed/lost tail cannot satisfy the request.
+                                    Some("durable_watermark_behind")
+                                } else {
+                                    None
+                                };
+
+                                if let Some(reason) = gap_reason {
+                                    pending_resync = Some((
+                                        reason.to_string(),
+                                        Some(session.durable_seq.min(session.assigned_seq)),
+                                    ));
+                                    warn!(
+                                        connection_id = %conn_id,
+                                        requested_seq = requested,
+                                        assigned_seq = session.assigned_seq,
+                                        durable_seq = session.durable_seq,
+                                        gap_floor = session.gap_floor,
+                                        min_seq = ?rows.min_seq,
+                                        reason = reason,
+                                        "Durable replay cannot bridge the requested sequence"
+                                    );
+                                } else {
+                                    // Rebuild in memory under the SAME connection id.
+                                    // Seed at max(assigned, requested) + 1: the +1
+                                    // is mandatory so a new event can never reuse a
+                                    // persisted seq (ADR-009 amendment 2).
+                                    let seed =
+                                        session.assigned_seq.max(requested).saturating_add(1);
+                                    let durable_conn_id = conn_id.to_string();
+                                    if let Some((_, old)) =
+                                        self.connections.remove(durable_conn_id.as_str())
+                                    {
+                                        self.remove_from_user_index(
+                                            old.user_id,
+                                            durable_conn_id.as_str(),
+                                        );
+                                    }
+                                    let state = ConnectionState::new(
+                                        durable_conn_id.clone(),
+                                        user_id,
+                                        seed,
+                                    );
+                                    state.mark_active();
+                                    self.connections
+                                        .insert(durable_conn_id.clone(), state.clone());
+                                    self.add_to_user_index(user_id, durable_conn_id.as_str());
+
+                                    // Replayed rows are NOT re-buffered into the
+                                    // ring (design §3.4); a quick reconnect falls
+                                    // back to durable again.
+                                    let missed = rows
+                                        .events
+                                        .into_iter()
+                                        .map(|row| SequencedMessage {
+                                            seq: row.seq,
+                                            message: row.payload,
+                                            timestamp: Instant::now(),
+                                        })
+                                        .collect();
+
+                                    spawn_touch_session(runtime.store.clone(), durable_id);
+                                    pending_resync = None;
+                                    durable = Some((state, missed));
+                                }
+                            }
+                        }
+                    }
+                    Ok(Ok(super::replay_store::SessionLookup::Expired)) => {
+                        pending_resync = Some(("session_expired".to_string(), None));
+                    }
+                    Ok(Ok(super::replay_store::SessionLookup::Missing)) => {
+                        // No durable row. A plain resume miss follows today's
+                        // fresh-stream path (the new connection id is the reset
+                        // signal). But if the memory ring also had a gap, keep
+                        // the pending resync: a new connection id resets
+                        // transport state, it does not tell the client that it
+                        // lost events.
+                    }
+                    Ok(Err(error)) => {
+                        warn!(
+                            connection_id = %conn_id,
+                            error = %error,
+                            "Durable session load failed; falling back"
+                        );
+                    }
+                    Err(_) => {
+                        warn!(
+                            connection_id = %conn_id,
+                            "Durable session load timed out; falling back"
+                        );
+                    }
+                },
+                Err(_) => {
+                    debug!(
+                        connection_id = %conn_id,
+                        "Requested connection id is not a UUID; skipping durable replay"
+                    );
+                }
+            }
+        }
+
+        if let Some((state, missed)) = durable {
+            debug!(
+                connection_id = %state.connection_id,
+                user_id = %user_id,
+                missed_count = missed.len(),
+                requested_seq = requested,
+                source = "durable",
+                "Connection resumed from durable replay rows"
+            );
+            return ResumeOutcome {
+                state,
+                is_resumed: true,
+                missed,
+                source: ResumeSource::Durable,
+                resync: None,
+            };
+        }
+
+        // 3. Fresh connection (today's behavior).
+        //
+        // If the requested id still has a stale in-memory entry whose ring can
+        // no longer bridge the gap, drop it: the client is about to receive a
+        // new id and an explicit resync, so keeping the old stream would only
+        // let a later resume hit the same unserviceable gap again.
+        if pending_resync.is_some() {
+            if let Some(ref conn_id) = connection_id {
+                if let Some((_, old)) = self.connections.remove(conn_id.as_str()) {
+                    self.remove_from_user_index(old.user_id, conn_id.as_str());
+                }
+            }
+        }
+        let state = self.create_fresh_connection(user_id);
+        let new_conn_id = state.connection_id.clone();
+
+        if self.replay.is_some() {
+            if let Ok(new_id) = Uuid::parse_str(&new_conn_id) {
+                self.spawn_upsert_session(new_id, user_id);
+            }
+        }
 
         if resume_requested {
             info!(
                 requested_connection_id = ?connection_id,
                 assigned_connection_id = %new_conn_id,
-                requested_seq = requested_seq.unwrap_or(-1),
+                requested_seq = requested,
                 rejected_resume = rejected_resume,
+                replay_enabled = self.replay.is_some(),
+                resync_reason = pending_resync.as_ref().map(|(reason, _)| reason.as_str()),
                 "Resume request could not be satisfied; creating fresh websocket stream"
             );
         }
-
-        let state = ConnectionState::new(new_conn_id.clone(), user_id, initial_seq);
-
-        self.connections.insert(new_conn_id.clone(), state.clone());
-
-        // Add to user index
-        self.user_connections
-            .entry(user_id)
-            .and_modify(|conns| conns.push(new_conn_id.clone()))
-            .or_insert_with(|| vec![new_conn_id.clone()]);
 
         debug!(
             connection_id = %new_conn_id,
             user_id = %user_id,
             resume_requested = resume_requested,
-            requested_seq = requested_seq.unwrap_or(-1),
+            requested_seq = requested,
             rejected_resume = rejected_resume,
             "New connection created"
         );
 
-        (state, false, Vec::new())
+        // Never attach a resync notice to a genuinely fresh connect.
+        let resync = pending_resync.map(|(reason, last_seq)| ResyncNotice {
+            reason,
+            connection_id: new_conn_id,
+            last_seq,
+        });
+
+        ResumeOutcome {
+            state,
+            is_resumed: false,
+            missed: Vec::new(),
+            source: ResumeSource::Fresh,
+            resync,
+        }
     }
 
     /// Get connection state by ID
@@ -287,11 +734,11 @@ impl ConnectionStore {
 
             // Remove from user index and drop the index entry entirely once it
             // is empty, so per-user Vec entries cannot accumulate forever.
-            if let Some(mut conns) = self.user_connections.get_mut(&state.user_id) {
-                conns.retain(|id| id != connection_id);
-            }
-            self.user_connections
-                .remove_if(&state.user_id, |_, conns| conns.is_empty());
+            self.remove_from_user_index(state.user_id, connection_id);
+
+            // Refresh the durable session's expiry on disconnect (best effort;
+            // never blocks the caller).
+            self.spawn_touch_session(connection_id);
 
             debug!(
                 connection_id = %connection_id,
@@ -305,6 +752,8 @@ impl ConnectionStore {
     pub fn disconnect_connection(&self, connection_id: &str) {
         if let Some(state) = self.connections.get(connection_id) {
             state.mark_inactive();
+            // Refresh expires_at per ADR-009 design §3.3 step 5.
+            self.spawn_touch_session(connection_id);
             debug!(
                 connection_id = %connection_id,
                 user_id = %state.user_id,
@@ -314,9 +763,37 @@ impl ConnectionStore {
     }
 
     /// Queue a message to be sent to a connection (also buffers it)
+    ///
+    /// Signature and in-memory behavior are unchanged. When the durable shadow
+    /// is enabled every sequenced payload is also handed to the writer, whose
+    /// `enqueue` is synchronous and non-blocking (no await on the live path).
     pub fn queue_message(&self, connection_id: &str, event: Value) -> Option<i64> {
         if let Some(state) = self.connections.get(connection_id) {
             let seq = state.next_sequence();
+
+            if let Some(writer) = self
+                .replay
+                .as_ref()
+                .and_then(|runtime| runtime.writer.as_ref())
+            {
+                let event_name = event
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string();
+                match Uuid::parse_str(connection_id) {
+                    Ok(durable_id) => {
+                        writer.enqueue(durable_id, state.user_id, seq, event_name, event.clone());
+                    }
+                    Err(_) => {
+                        debug!(
+                            connection_id = %connection_id,
+                            "Skipping durable replay shadow: connection id is not a UUID"
+                        );
+                    }
+                }
+            }
+
             state.buffer_message(seq, event);
             Some(seq)
         } else {
@@ -346,11 +823,7 @@ impl ConnectionStore {
             if let Some((_, state)) = self.connections.remove(conn_id) {
                 // Remove from user index and drop the index entry entirely
                 // once it is empty (prevents unbounded index growth).
-                if let Some(mut conns) = self.user_connections.get_mut(&state.user_id) {
-                    conns.retain(|id| id != conn_id);
-                }
-                self.user_connections
-                    .remove_if(&state.user_id, |_, conns| conns.is_empty());
+                self.remove_from_user_index(state.user_id, conn_id);
 
                 debug!(
                     connection_id = %conn_id,
@@ -390,8 +863,27 @@ impl Default for ConnectionStore {
         Self {
             connections: DashMap::new(),
             user_connections: DashMap::new(),
+            replay: None,
         }
     }
+}
+
+/// Fire-and-forget durable session refresh.
+fn spawn_touch_session(store: RealtimeReplayStore, connection_id: Uuid) {
+    tokio::spawn(async move {
+        match tokio::time::timeout(DURABLE_OP_TIMEOUT, store.touch_session(connection_id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!(
+                connection_id = %connection_id,
+                error = %error,
+                "Failed to refresh durable replay session"
+            ),
+            Err(_) => warn!(
+                connection_id = %connection_id,
+                "Timed out refreshing durable replay session"
+            ),
+        }
+    });
 }
 
 /// Statistics for monitoring
@@ -448,17 +940,54 @@ mod tests {
         assert_eq!(buffer.len(), MESSAGE_BUFFER_SIZE);
     }
 
+    #[test]
+    fn replay_gap_helper_covers_empty_contiguous_evicted_and_ahead() {
+        // Empty ring: a fresh stream requested at 0 is contiguous.
+        let empty = ConnectionState::new("empty".to_string(), Uuid::new_v4(), 1);
+        assert_eq!(empty.highest_assigned_seq(), 0);
+        assert_eq!(empty.oldest_buffered_seq(), None);
+        assert!(!empty.replay_gap(0));
+
+        // Contiguous ring: seq 1..=5 assigned and buffered.
+        let contiguous = ConnectionState::new("contiguous".to_string(), Uuid::new_v4(), 1);
+        for _ in 0..5 {
+            let seq = contiguous.next_sequence();
+            contiguous.buffer_message(seq, json!({"seq": seq}));
+        }
+        assert_eq!(contiguous.highest_assigned_seq(), 5);
+        assert_eq!(contiguous.oldest_buffered_seq(), Some(1));
+        assert!(!contiguous.replay_gap(0));
+        assert!(!contiguous.replay_gap(3));
+        assert!(!contiguous.replay_gap(5));
+
+        // Evicted prefix: only 11..=138 remain after 138 assignments.
+        let evicted = ConnectionState::new("evicted".to_string(), Uuid::new_v4(), 1);
+        for _ in 0..(MESSAGE_BUFFER_SIZE + 10) {
+            let seq = evicted.next_sequence();
+            evicted.buffer_message(seq, json!({"seq": seq}));
+        }
+        assert_eq!(evicted.highest_assigned_seq(), 138);
+        assert_eq!(evicted.oldest_buffered_seq(), Some(11));
+        assert!(evicted.replay_gap(5), "needed prefix was evicted");
+        assert!(!evicted.replay_gap(12), "next needed seq is still buffered");
+
+        // Client ahead of what was ever assigned.
+        assert!(contiguous.replay_gap(9));
+    }
+
     #[tokio::test]
     async fn test_resume_or_create() {
         let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
         let user_id = Uuid::new_v4();
 
         // Create new connection
-        let (state, is_resumed, missed) = store.resume_or_create(None, user_id, None);
-        assert!(!is_resumed);
-        assert!(missed.is_empty());
+        let created = store.resume_or_create(None, user_id, None).await;
+        assert!(!created.is_resumed);
+        assert_eq!(created.source, ResumeSource::Fresh);
+        assert!(created.missed.is_empty());
+        assert!(created.resync.is_none());
 
-        let conn_id = state.connection_id.clone();
+        let conn_id = created.state.connection_id.clone();
 
         // Add some messages
         for i in 0..5 {
@@ -469,14 +998,46 @@ mod tests {
         store.disconnect_connection(&conn_id);
 
         // Resume
-        let (resumed_state, is_resumed, missed) =
-            store.resume_or_create(Some(conn_id.clone()), user_id, Some(3));
+        let resumed = store
+            .resume_or_create(Some(conn_id.clone()), user_id, Some(3))
+            .await;
 
-        assert!(is_resumed);
-        assert_eq!(missed.len(), 2); // seq 4 and 5
-        assert_eq!(missed[0].seq, 4);
-        assert_eq!(missed[1].seq, 5);
-        assert_eq!(resumed_state.connection_id, conn_id);
+        assert!(resumed.is_resumed);
+        assert_eq!(resumed.source, ResumeSource::Memory);
+        assert!(resumed.resync.is_none());
+        assert_eq!(resumed.missed.len(), 2); // seq 4 and 5
+        assert_eq!(resumed.missed[0].seq, 4);
+        assert_eq!(resumed.missed[1].seq, 5);
+        assert_eq!(resumed.state.connection_id, conn_id);
+    }
+
+    #[tokio::test]
+    async fn test_memory_gap_without_durable_returns_replay_window_resync() {
+        let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
+        let user_id = Uuid::new_v4();
+
+        let created = store.resume_or_create(None, user_id, None).await;
+        let conn_id = created.state.connection_id.clone();
+        for i in 0..5 {
+            store.queue_message(&conn_id, json!({"msg": i}));
+        }
+        store.disconnect_connection(&conn_id);
+
+        // The client claims a sequence above anything assigned; the memory ring
+        // cannot satisfy it and durable replay is disabled (in-memory store).
+        let outcome = store
+            .resume_or_create(Some(conn_id.clone()), user_id, Some(9))
+            .await;
+
+        assert!(!outcome.is_resumed);
+        assert_eq!(outcome.source, ResumeSource::Fresh);
+        assert!(outcome.missed.is_empty());
+        assert_ne!(outcome.state.connection_id, conn_id);
+
+        let resync = outcome.resync.expect("gap must produce a resync notice");
+        assert_eq!(resync.reason, "replay_window_exceeded");
+        assert_eq!(resync.last_seq, Some(5));
+        assert_eq!(resync.connection_id, outcome.state.connection_id);
     }
 
     #[tokio::test]
@@ -484,9 +1045,9 @@ mod tests {
         let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
         let user_id = Uuid::new_v4();
 
-        let (state, _, _) = store.resume_or_create(None, user_id, None);
+        let created = store.resume_or_create(None, user_id, None).await;
         let first = store
-            .queue_message(&state.connection_id, json!({"msg":"first"}))
+            .queue_message(&created.state.connection_id, json!({"msg":"first"}))
             .expect("message should be queued");
 
         assert_eq!(first, 1);
@@ -497,8 +1058,8 @@ mod tests {
         let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
         let user_id = Uuid::new_v4();
 
-        let (state_a, _, _) = store.resume_or_create(None, user_id, None);
-        let (state_b, _, _) = store.resume_or_create(None, user_id, None);
+        let state_a = store.resume_or_create(None, user_id, None).await.state;
+        let state_b = store.resume_or_create(None, user_id, None).await.state;
 
         store.remove_connection(&state_a.connection_id);
         // Entry survives while another connection for the user remains.
@@ -517,9 +1078,9 @@ mod tests {
         let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
         let user_id = Uuid::new_v4();
 
-        let (state, _, _) = store.resume_or_create(None, user_id, Some(10));
+        let created = store.resume_or_create(None, user_id, Some(10)).await;
         let first = store
-            .queue_message(&state.connection_id, json!({"msg":"first"}))
+            .queue_message(&created.state.connection_id, json!({"msg":"first"}))
             .expect("message should be queued");
 
         assert_eq!(first, 1);
@@ -531,15 +1092,19 @@ mod tests {
         let user_id = Uuid::new_v4();
         let requested_connection_id = Uuid::new_v4().to_string();
 
-        let (state, is_resumed, missed) =
-            store.resume_or_create(Some(requested_connection_id.clone()), user_id, Some(10));
+        let outcome = store
+            .resume_or_create(Some(requested_connection_id.clone()), user_id, Some(10))
+            .await;
 
-        assert!(!is_resumed);
-        assert!(missed.is_empty());
-        assert_ne!(state.connection_id, requested_connection_id);
+        assert!(!outcome.is_resumed);
+        assert_eq!(outcome.source, ResumeSource::Fresh);
+        assert!(outcome.missed.is_empty());
+        // Unknown id is the established reset signal: no resync notice.
+        assert!(outcome.resync.is_none());
+        assert_ne!(outcome.state.connection_id, requested_connection_id);
 
         let first = store
-            .queue_message(&state.connection_id, json!({"msg":"first"}))
+            .queue_message(&outcome.state.connection_id, json!({"msg":"first"}))
             .expect("message should be queued");
         assert_eq!(first, 1);
     }
@@ -550,16 +1115,19 @@ mod tests {
         let owner_id = Uuid::new_v4();
         let attacker_id = Uuid::new_v4();
 
-        let (owner_conn, _, _) = store.resume_or_create(None, owner_id, None);
+        let owner_conn = store.resume_or_create(None, owner_id, None).await.state;
         let owner_connection_id = owner_conn.connection_id.clone();
         store.disconnect_connection(&owner_connection_id);
 
-        let (attacker_conn, is_resumed, missed) =
-            store.resume_or_create(Some(owner_connection_id.clone()), attacker_id, Some(0));
+        let outcome = store
+            .resume_or_create(Some(owner_connection_id.clone()), attacker_id, Some(0))
+            .await;
 
-        assert!(!is_resumed);
-        assert!(missed.is_empty());
-        assert_ne!(attacker_conn.connection_id, owner_connection_id);
+        assert!(!outcome.is_resumed);
+        assert_eq!(outcome.source, ResumeSource::Fresh);
+        assert!(outcome.missed.is_empty());
+        assert!(outcome.resync.is_none());
+        assert_ne!(outcome.state.connection_id, owner_connection_id);
 
         let original = store
             .get_connection(&owner_connection_id)

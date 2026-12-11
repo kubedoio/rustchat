@@ -96,10 +96,10 @@ Metrics (contract names):
 
 `ConnectionStore` keeps its in-memory hot path and gains:
 
-- `ConnectionStore::with_replay(shutdown, pool, config)`; `new()` stays
+- `ConnectionStore::with_replay(shutdown, ReplayContext)`; `new()` stays
   in-memory for tests and flag-off;
 - async `resume_or_create` returning `ResumeOutcome { state, is_resumed,
-  missed, resync, source, last_seq }`;
+  missed, resync, source }`;
 - resolution order: memory hit → durable hit → explicit resync → fresh;
 - seeding: `max(assigned_seq, requested_seq) + 1` (mandatory `+1`);
 - gap check: `requested_seq + 1 < effective_floor` where `effective_floor` is
@@ -108,10 +108,16 @@ Metrics (contract names):
   `durable_watermark_behind`;
 - durable sessions preserve the same `connection_id` and verify `user_id`;
 - replayed rows are not re-buffered into the ring buffer;
-- `queue_message` shadows every sequenced payload into the writer.
+- `queue_message` shadows every sequenced payload into the writer;
+- resume-failure resync is emitted **before** `hello` with the minimal additive
+  payload `{ reason, connection_id, last_seq? }` and
+  `realtime_replay_resync_required_total{reason}` is incremented per emission;
+- replay is awaited and bounded so a stream longer than the actor command
+  buffer is never silently truncated (it closes with `TRY_AGAIN_LATER` on
+  timeout instead).
 
-`WebSocketActor::new` passes the outcome to `run_connection`; no wire change in
-this slice.
+`WebSocketActor::new` becomes async and returns `ActorStartup` carrying the
+resync notice and missed messages to `run_connection`.
 
 ## Slice 4 — `resync_required` contract
 
@@ -119,12 +125,19 @@ this slice.
   `durable_gap_truncated`, `session_expired`, plus `replay_window_exceeded`
   for the existing in-memory ring overflow (additive; unknown reasons already
   mean "resync").
-- Payload is additive: `{ reason, connection_id, last_seq }`.
-- Failed resume emits `resync_required` **before** `hello`.
+- Unify the payload shape across the remaining paths (`hub_lagged` and
+  `queue_full` still emit the legacy `{ reason }`-only body today) and add the
+  missing metrics for the hub/queue emission paths.
 - Port the queue-full `notify_queue_full` / `send_resync` behavior from the
   superseded T6b2 branch: a full actor command queue must ask the client to
   reconcile instead of silently dropping the event.
-- Every emission increments `realtime_replay_resync_required_total{reason}`.
+- Every emission (pre-hello and inline) increments
+  `realtime_replay_resync_required_total{reason}`.
+
+Slice 3 already ships pre-hello emission for failed resumes, the minimal
+`{ reason, connection_id, last_seq? }` payload, and per-reason metrics for that
+path; slice 4 owns payload unification, hub/queue-path metrics, and queue-full
+resync.
 
 ## Slice 5 — retention
 

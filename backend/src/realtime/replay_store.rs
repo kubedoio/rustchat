@@ -247,8 +247,12 @@ impl RealtimeReplayStore {
 
     /// Delete this connection's oldest events until at most `max_events` remain.
     ///
-    /// Prefix-only by construction: `seq IN (... ORDER BY seq ASC LIMIT excess)`
-    /// can never leave an interior hole in the replayable stream.
+    /// Uses a numeric cutoff (`seq <= max(seq) - max_events`) instead of a row
+    /// count: sequence numbers are unique per connection, so the newest `N`
+    /// numeric seqs are exactly the newest `N` stored rows. This keeps the
+    /// per-flush trim an O(range delete) on the primary key rather than counting
+    /// the whole connection on every flush. Deletion stays prefix-only; rows
+    /// above a backpressure hole are never removed to make room below it.
     pub async fn trim_connection_events(
         &self,
         connection_id: Uuid,
@@ -256,20 +260,14 @@ impl RealtimeReplayStore {
     ) -> sqlx::Result<u64> {
         let result = sqlx::query(
             r#"
-            WITH excess AS (
-                SELECT GREATEST(COUNT(*) - $2, 0) AS n
+            WITH newest AS (
+                SELECT MAX(seq) AS max_seq
                 FROM realtime_connection_events
                 WHERE connection_id = $1
             )
             DELETE FROM realtime_connection_events
             WHERE connection_id = $1
-              AND seq IN (
-                  SELECT seq
-                  FROM realtime_connection_events
-                  WHERE connection_id = $1
-                  ORDER BY seq ASC
-                  LIMIT (SELECT n FROM excess)
-              )
+              AND seq <= (SELECT max_seq - $2 FROM newest)
             "#,
         )
         .bind(connection_id)

@@ -189,6 +189,13 @@ impl RealtimeReplayWriter {
         self.lock_queue().len()
     }
 
+    /// Number of events currently waiting for a flush.
+    ///
+    /// Exposed for tests and operators; the writer never waits for it.
+    pub fn pending_events(&self) -> usize {
+        self.queue_depth()
+    }
+
     async fn run(self: Arc<Self>) {
         let interval = Duration::from_millis(self.config.flush_interval_ms.max(1));
         let mut ticker = tokio::time::interval(interval);
@@ -264,6 +271,29 @@ impl RealtimeReplayWriter {
                     had_success = true;
                     let lag = group.assigned_seq.saturating_sub(result.durable_seq).max(0);
                     max_lag = max_lag.max(lag);
+
+                    // Enforce the per-connection durable cap where the row count
+                    // is known (design §3.6 step 2). Prefix-only deletion holds
+                    // in the store, so this can never create an interior hole.
+                    match self
+                        .store
+                        .trim_connection_events(
+                            group.connection_id,
+                            self.config.max_events_per_connection.max(1),
+                        )
+                        .await
+                    {
+                        Ok(deleted) => {
+                            metrics::record_realtime_replay_pruned(0, deleted);
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                connection_id = %group.connection_id,
+                                error = %error,
+                                "realtime replay trim failed; connection cap not enforced"
+                            );
+                        }
+                    }
                 }
                 Err(error) => {
                     // The batch is not requeued: the next flush's watermark
