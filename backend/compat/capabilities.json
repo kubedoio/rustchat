@@ -203,7 +203,7 @@
     "POST /email/test": {"status": "unsupported", "reason": "Email delivery testing is not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /exports": {"status": "unsupported", "reason": "Bulk import and export are not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /file/s3_test": {"status": "unsupported", "reason": "S3 connectivity testing is not implemented.", "replaces": "already returns 501", "enforced": true},
-    "POST /hooks/{token}": {"status": "partial", "reason": "Executes incoming webhooks and creates posts.", "enforced": false},
+    "POST /hooks/{token}": {"status": "partial", "reason": "Executes incoming webhooks but does not match Mattermost: payload channel/channel_name overrides are ignored (posts always go to the hook's channel_id; Mattermost may redirect within the hook's team subject to lock/permissions); attachments-only payloads are rejected because text is required and there is no attachments field; success returns JSON {\"status\":\"OK\"} instead of Mattermost's text/plain ok.", "enforced": false, "contract_test": "api_v4_webhook_execution_contracts::incoming_webhook_execution_creates_post_without_authorization"},
     "POST /imports": {"status": "unsupported", "reason": "Bulk import and export are not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /integrity": {"status": "unsupported", "reason": "Integrity checking is not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /jobs/{job_id}/cancel": {"status": "unsupported", "reason": "Job inspection, cancellation, and download are not implemented.", "replaces": "already returns 501", "enforced": true},

@@ -223,11 +223,13 @@ pub fn build_router(state: AppState) -> Router {
                         .get::<MatchedPath>()
                         .map(MatchedPath::as_str)
                         .unwrap_or("<unknown>");
+                    // Do not log the raw URI: paths such as
+                    // /api/v4/hooks/<token> embed credentials. matched_path is
+                    // the route template (e.g. /api/v4/hooks/{token}).
                     tracing::span!(
                         Level::INFO,
                         "http.request",
                         method = %request.method(),
-                        uri = %request.uri(),
                         matched_path = matched_path
                     )
                 })
