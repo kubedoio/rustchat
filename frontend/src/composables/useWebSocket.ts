@@ -608,8 +608,10 @@ export function useWebSocket() {
           // Non-reliable WS clients must explicitly request a reconnect snapshot.
           sendAction('reconnect', {})
           // `resync_required` is emitted before hello when a resume cannot be
-          // satisfied. This open-time snapshot already covers that resync, so
-          // coalesce it instead of asking for a second snapshot.
+          // satisfied. This open-time snapshot already covers that pre-hello
+          // resync, so coalesce it instead of asking for a second snapshot.
+          // The hello handler clears this marker: a later (post-hello) resync
+          // signals loss after the snapshot and must trigger its own refresh.
           lastResyncRequestAt = Date.now()
         }
       }
@@ -700,6 +702,10 @@ export function useWebSocket() {
           }
           wsConnectionId = data.connection_id
         }
+        // Hello ends the resume-resolution window. The open-time snapshot
+        // marker only coalesces a pre-hello resync (resume failure); any
+        // resync after hello is a live overflow and must refresh on its own.
+        lastResyncRequestAt = null
         break
       }
 

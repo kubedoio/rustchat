@@ -1061,7 +1061,7 @@ describe('useWebSocket', () => {
     expect(reconnectActions(sock)).toHaveLength(1)
   })
 
-  it('does not request a second snapshot when resync_required follows a reconnect snapshot request', async () => {
+  it('does not request a second snapshot when a pre-hello resync_required follows a reconnect snapshot request', async () => {
     const ws = await useFreshWebSocket()
     ws.connect()
     const first = FakeWebSocket.instances[0]!
@@ -1075,6 +1075,7 @@ describe('useWebSocket', () => {
     expect(reconnectActions(resumed)).toHaveLength(1)
 
     // The server could not resume and emits resync_required before hello.
+    // That signal is covered by the open-time snapshot.
     resumed.emitServerMessage({
       type: 'event',
       event: 'resync_required',
@@ -1083,6 +1084,51 @@ describe('useWebSocket', () => {
 
     expect(reconnectActions(resumed)).toHaveLength(1)
     expect(mocks.messageStore.fetchMessages).not.toHaveBeenCalled()
+  })
+
+  it('does not suppress a post-hello resync that follows a reconnect snapshot', async () => {
+    mocks.channelStore.currentChannelId = 'channel-9'
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const first = FakeWebSocket.instances[0]!
+    openSocket(first)
+    first.emitServerMessage({
+      type: 'event',
+      event: 'hello',
+      data: { connection_id: 'conn-abc' },
+    })
+    // The first open also refetched the current channel; isolate the reconnect.
+    mocks.messageStore.fetchMessages.mockClear()
+
+    first.emitClose(1000, '')
+    vi.advanceTimersByTime(reconnectDelay(1))
+    const resumed = FakeWebSocket.instances[1]!
+
+    // Reconnect open: one current-channel refetch and one snapshot request.
+    openSocket(resumed)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(1)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledWith('channel-9')
+    expect(reconnectActions(resumed)).toHaveLength(1)
+
+    // hello starts a new connection. A resync from now on is a live overflow,
+    // not a resume failure, and must not be folded into the open-time snapshot.
+    resumed.emitServerMessage({
+      type: 'event',
+      event: 'hello',
+      data: { connection_id: 'conn-new' },
+    })
+    mocks.messageStore.fetchMessages.mockClear()
+
+    resumed.emitServerMessage({
+      type: 'event',
+      event: 'resync_required',
+      data: { reason: 'hub_lagged' },
+    })
+
+    // One additional refetch and one additional reconnect beyond the open ones.
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(1)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledWith('channel-9')
+    expect(reconnectActions(resumed)).toHaveLength(2)
   })
 
   it('resets the resume sequence when hello announces a new connection id', async () => {
