@@ -24,6 +24,8 @@ pub struct ConnectionInfo {
 struct ConnectionHandles {
     broadcast_tx: broadcast::Sender<String>,
     cmd_tx: mpsc::Sender<WsCommand>,
+    /// `user_sessions.id` carried by the handshake token, when present.
+    sid: Option<Uuid>,
 }
 
 /// Send a serialized envelope to one connection's broadcast channel.
@@ -80,11 +82,23 @@ impl WsHub {
         *slot = Some(cluster);
     }
 
-    /// Add a new connection
+    /// Add a new connection without a session id (legacy callers/tests).
     pub async fn add_connection(
         &self,
         user_id: Uuid,
         username: String,
+        cmd_tx: mpsc::Sender<WsCommand>,
+    ) -> (Uuid, broadcast::Receiver<String>) {
+        self.add_connection_with_sid(user_id, username, None, cmd_tx)
+            .await
+    }
+
+    /// Add a new connection and record the session id it authenticated with.
+    pub async fn add_connection_with_sid(
+        &self,
+        user_id: Uuid,
+        username: String,
+        sid: Option<Uuid>,
         cmd_tx: mpsc::Sender<WsCommand>,
     ) -> (Uuid, broadcast::Receiver<String>) {
         let (tx, rx) = broadcast::channel(100);
@@ -92,6 +106,7 @@ impl WsHub {
         let handles = ConnectionHandles {
             broadcast_tx: tx,
             cmd_tx,
+            sid,
         };
 
         let mut connections = self.connections.write().await;
@@ -392,6 +407,68 @@ impl WsHub {
             .get(&user_id)
             .map(|user_connections| user_connections.len())
             .unwrap_or(0)
+    }
+
+    /// Close and unregister local connections registered with `sid`.
+    ///
+    /// Returns the number of sockets targeted.
+    pub async fn close_session_with_code(&self, sid: Uuid, code: u16, reason: &str) -> usize {
+        let targets = {
+            let connections = self.connections.read().await;
+            connections
+                .iter()
+                .flat_map(|(user_id, user_connections)| {
+                    user_connections
+                        .iter()
+                        .filter(|(_, handles)| handles.sid == Some(sid))
+                        .map(|(connection_id, handles)| {
+                            (*user_id, *connection_id, handles.cmd_tx.clone())
+                        })
+                })
+                .collect::<Vec<_>>()
+        };
+
+        self.close_targets(targets, code, reason).await
+    }
+
+    /// Close and unregister every local connection for `user_id`.
+    pub async fn close_user_with_code(&self, user_id: Uuid, code: u16, reason: &str) -> usize {
+        let targets = {
+            let connections = self.connections.read().await;
+            connections
+                .get(&user_id)
+                .map(|user_connections| {
+                    user_connections
+                        .iter()
+                        .map(|(connection_id, handles)| {
+                            (user_id, *connection_id, handles.cmd_tx.clone())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+
+        self.close_targets(targets, code, reason).await
+    }
+
+    async fn close_targets(
+        &self,
+        targets: Vec<(Uuid, Uuid, mpsc::Sender<WsCommand>)>,
+        code: u16,
+        reason: &str,
+    ) -> usize {
+        let count = targets.len();
+        for (_, _, cmd_tx) in &targets {
+            let _ = timeout(
+                Duration::from_secs(2),
+                cmd_tx.send(WsCommand::Close(code, reason.to_string())),
+            )
+            .await;
+        }
+        for (user_id, connection_id, _) in targets {
+            self.remove_connection(user_id, connection_id).await;
+        }
+        count
     }
 
     /// Send a close command to every active connection, waiting for each

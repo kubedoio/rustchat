@@ -47,7 +47,7 @@ async fn ws_handler(
         requested_protocol
     );
 
-    let auth = match websocket_core::validate_auth_context(token.as_deref(), &state) {
+    let auth = match websocket_core::validate_auth_context(token.as_deref(), &state).await {
         Some(auth) => auth,
         None => {
             tracing::warn!("WS Handshake failed: Invalid token");
@@ -119,7 +119,7 @@ async fn handle_socket(
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(1);
     let (connection_id, mut rx) = state
         .ws_hub
-        .add_connection(user_id, username.clone(), cmd_tx)
+        .add_connection_with_sid(user_id, username.clone(), auth.sid, cmd_tx)
         .await;
     let connection_id_str = connection_id.to_string();
     websocket_core::register_presence_connection(&state, user_id, &connection_id_str).await;

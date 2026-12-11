@@ -10,7 +10,7 @@ use deadpool_redis::redis::AsyncCommands;
 use uuid::Uuid;
 
 use crate::api::AppState;
-use crate::auth::{validate_token_with_policy, Claims};
+use crate::auth::{authenticate_claims, validate_token_with_policy, Claims};
 use crate::realtime::{
     ClientEnvelope, EventType, TypingCommandData, TypingEvent, WsBroadcast, WsEnvelope,
 };
@@ -33,6 +33,10 @@ pub struct EnvelopeCommandOptions {
 pub struct WebSocketAuth {
     pub user_id: Uuid,
     pub expires_at: DateTime<Utc>,
+    /// `user_sessions.id` from the signed token. `None` for a legacy token.
+    pub sid: Option<Uuid>,
+    /// `users.token_version` at issue time. `None` for a legacy token.
+    pub token_version: Option<i64>,
 }
 
 impl EnvelopeCommandOptions {
@@ -372,10 +376,18 @@ fn claims_to_websocket_auth(claims: Claims) -> Option<WebSocketAuth> {
     Some(WebSocketAuth {
         user_id: claims.sub,
         expires_at,
+        sid: claims.sid,
+        token_version: claims.ver,
     })
 }
 
-pub fn validate_auth_token(token: &str, state: &AppState) -> Option<WebSocketAuth> {
+/// Verify a handshake token with the same validation path as HTTP.
+///
+/// Signature/expiry/issuer checks run first, then `authenticate_claims`
+/// enforces the `user_sessions` row, `sess:{sid}` tombstone, `uver:{user_id}`
+/// version fence, active/non-deleted user, and `AUTH_SESSION_ENFORCEMENT` for
+/// legacy tokens. Nothing registers or sends `hello` unless this succeeds.
+pub async fn validate_auth_token(token: &str, state: &AppState) -> Option<WebSocketAuth> {
     let token_data = validate_token_with_policy(
         token,
         &state.jwt_secret,
@@ -384,11 +396,15 @@ pub fn validate_auth_token(token: &str, state: &AppState) -> Option<WebSocketAut
     )
     .ok()?;
 
+    authenticate_claims(state, &token_data.claims).await.ok()?;
     claims_to_websocket_auth(token_data.claims)
 }
 
-pub fn validate_auth_context(token: Option<&str>, state: &AppState) -> Option<WebSocketAuth> {
-    token.and_then(|t| validate_auth_token(t, state))
+pub async fn validate_auth_context(token: Option<&str>, state: &AppState) -> Option<WebSocketAuth> {
+    match token {
+        Some(token) => validate_auth_token(token, state).await,
+        None => None,
+    }
 }
 
 pub async fn initialize_connection_state(
@@ -749,6 +765,8 @@ mod tests {
         let auth = claims_to_websocket_auth(claims).expect("expected valid websocket auth");
         assert_eq!(auth.user_id, user_id);
         assert_eq!(auth.expires_at.timestamp(), exp);
+        assert_eq!(auth.sid, None);
+        assert_eq!(auth.token_version, None);
     }
 
     #[test]

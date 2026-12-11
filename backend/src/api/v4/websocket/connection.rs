@@ -21,16 +21,26 @@ use crate::realtime::{
     websocket_actor::{close_codes, WebSocketActor, WsEvent},
     WsBroadcast, WsEnvelope,
 };
-use crate::repositories::ChannelRepository;
+use crate::repositories::{ChannelRepository, SessionRepository};
 use crate::telemetry::metrics;
 
 use super::resumption::{send_reconnect_snapshot_if_needed, should_send_reconnect_snapshot};
 
+/// Backstop revalidation interval for live sockets.
+const SESSION_REVALIDATION_INTERVAL: Duration = Duration::from_secs(300);
+
+const WS_CLOSE_SESSION_REVOKED: u16 = 4001;
+const WS_CLOSE_ACCOUNT_DEACTIVATED: u16 = 4002;
+const WS_CLOSE_TOKEN_VERSION_CHANGED: u16 = 4003;
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_connection(
     socket: WebSocket,
     state: AppState,
     user_id: Uuid,
     token_expires_at: DateTime<Utc>,
+    sid: Option<Uuid>,
+    token_version: Option<i64>,
     connection_id: Option<String>,
     sequence_number: Option<i64>,
     addr: Option<SocketAddr>,
@@ -115,7 +125,7 @@ pub(crate) async fn run_connection(
     // socket that reused the same actor connection id.
     let (hub_conn_id, mut hub_rx) = state
         .ws_hub
-        .add_connection(user_id, username.clone(), actor.cmd_tx())
+        .add_connection_with_sid(user_id, username.clone(), sid, actor.cmd_tx())
         .await;
     let presence_connection_id = hub_conn_id.to_string();
     websocket_core::register_presence_connection(&state, user_id, &presence_connection_id).await;
@@ -288,6 +298,12 @@ pub(crate) async fn run_connection(
     let auth_expiry_sleep = sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
 
+    // Backstop for a revocation event that never arrives (pub/sub down).
+    let mut revalidation = tokio::time::interval_at(
+        tokio::time::Instant::now() + SESSION_REVALIDATION_INTERVAL,
+        SESSION_REVALIDATION_INTERVAL,
+    );
+
     // Handle events from WebSocket actor
     loop {
         tokio::select! {
@@ -373,6 +389,15 @@ pub(crate) async fn run_connection(
                 actor.close(close_codes::POLICY_VIOLATION, "Authentication token expired");
                 break;
             }
+            _ = revalidation.tick() => {
+                if let Some((code, reason)) =
+                    revalidation_close(&state, user_id, sid, token_version).await
+                {
+                    info!(code, "Closing websocket after session revalidation failed");
+                    actor.close(code, reason);
+                    break;
+                }
+            }
         }
     }
 
@@ -414,6 +439,48 @@ pub(crate) async fn run_connection(
         user_id = %user_id,
         "WebSocket connection ended"
     );
+}
+
+/// Revalidate with the HTTP helper and classify 4001/4002/4003.
+async fn revalidation_close(
+    state: &AppState,
+    user_id: Uuid,
+    sid: Option<Uuid>,
+    token_version: Option<i64>,
+) -> Option<(u16, &'static str)> {
+    let mismatch = match (sid, token_version) {
+        (Some(sid), Some(ver)) => {
+            crate::auth::middleware::validate_session(state, user_id, sid, ver)
+                .await
+                .is_err()
+        }
+        _ => crate::auth::middleware::ensure_user_access_active(state, user_id)
+            .await
+            .is_err(),
+    };
+    if !mismatch {
+        return None;
+    }
+
+    if crate::auth::middleware::ensure_user_access_active(state, user_id)
+        .await
+        .is_err()
+    {
+        return Some((WS_CLOSE_ACCOUNT_DEACTIVATED, "Account deactivated"));
+    }
+
+    if let (Some(_), Some(ver)) = (sid, token_version) {
+        if let Ok(Some(current)) = SessionRepository::new(&state.db)
+            .current_token_version(user_id)
+            .await
+        {
+            if current != ver {
+                return Some((WS_CLOSE_TOKEN_VERSION_CHANGED, "Token version changed"));
+            }
+        }
+    }
+
+    Some((WS_CLOSE_SESSION_REVOKED, "Session revoked"))
 }
 
 pub(crate) async fn handle_client_text_message(

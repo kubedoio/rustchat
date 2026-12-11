@@ -52,7 +52,7 @@ pub async fn handle_websocket(
         }
     });
 
-    let auth = websocket_core::validate_auth_context(token.as_deref(), &state);
+    let auth = websocket_core::validate_auth_context(token.as_deref(), &state).await;
 
     trace!(
         has_token = token.is_some(),
@@ -101,6 +101,8 @@ async fn handle_socket(
                         state,
                         auth.user_id,
                         auth.expires_at,
+                        auth.sid,
+                        auth.token_version,
                         connection_id,
                         sequence_number,
                         addr,
@@ -120,6 +122,8 @@ async fn handle_socket(
         state,
         auth.user_id,
         auth.expires_at,
+        auth.sid,
+        auth.token_version,
         connection_id,
         sequence_number,
         addr,

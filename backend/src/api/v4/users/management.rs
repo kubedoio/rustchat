@@ -11,6 +11,7 @@ use crate::models::User;
 use crate::repositories::{SessionRepository, SystemRepository, UserRepository};
 use crate::services::session_revocation::{
     password_change_db_error, publish_password_change_revocation, record_password_change_audit,
+    revoke_all_sessions_and_publish,
 };
 
 #[derive(Deserialize)]
@@ -60,6 +61,18 @@ pub async fn update_user_active(
     UserRepository::new(&state.db)
         .update_active(user_id, input.active)
         .await?;
+
+    // Deactivation must invalidate every issued token and close live sockets,
+    // not merely flip `is_active`. The existing revoke-all path bumps the
+    // token version atomically with row revocation and publishes `auth:revoke`.
+    if !input.active {
+        revoke_all_sessions_and_publish(&state, user_id, "deactivated")
+            .await
+            .map_err(|_| {
+                AppError::ServiceUnavailable("session revocation unavailable".to_string())
+            })?;
+    }
+
     Ok(super::status_ok())
 }
 

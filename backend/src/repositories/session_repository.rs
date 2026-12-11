@@ -86,6 +86,15 @@ impl<'a> SessionRepository<'a> {
         .await
     }
 
+    /// Current `users.token_version` for diagnostics and socket backstop
+    /// classification. `None` for a deleted or missing user.
+    pub async fn current_token_version(&self, user_id: Uuid) -> Result<Option<i64>, sqlx::Error> {
+        sqlx::query_scalar("SELECT token_version FROM users WHERE id = $1 AND deleted_at IS NULL")
+            .bind(user_id)
+            .fetch_optional(self.pool)
+            .await
+    }
+
     pub async fn list_active_for_user(
         &self,
         user_id: Uuid,

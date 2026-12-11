@@ -151,6 +151,22 @@ pub async fn authenticate_claims(state: &AppState, claims: &Claims) -> Result<()
         return Err(AppError::Unauthorized("invalid session claims".to_string()));
     };
 
+    validate_session(state, claims.sub, sid, ver).await
+}
+
+/// Validate an already-decoded session identity against cache and PostgreSQL.
+///
+/// Shared by HTTP middleware (`authenticate_claims`) and the WebSocket
+/// handshake/backstop so a socket can never outlive a session that an HTTP
+/// request would reject. The caller is responsible for signature and expiry
+/// checks; this function enforces the session row, tombstone, token version,
+/// and active/non-deleted user.
+pub async fn validate_session(
+    state: &AppState,
+    user_id: Uuid,
+    sid: Uuid,
+    ver: i64,
+) -> Result<(), AppError> {
     // Cache read: a tombstone is authoritative and can never be overwritten
     // by an in-flight populate (`SET ... NX`). A known session is accepted
     // only when its user matches the subject and the cached token version
@@ -163,7 +179,7 @@ pub async fn authenticate_claims(state: &AppState, claims: &Claims) -> Result<()
         let Ok(cached_user_id) = Uuid::parse_str(&cached_value) else {
             return Err(unauthorized_session());
         };
-        if cached_user_id != claims.sub {
+        if cached_user_id != user_id {
             return Err(unauthorized_session());
         }
         if read_cached_version(&state.redis, cached_user_id).await == Some(ver) {
@@ -175,7 +191,7 @@ pub async fn authenticate_claims(state: &AppState, claims: &Claims) -> Result<()
         .get_active_session(sid, ver)
         .await
         .map_err(|error| {
-            tracing::error!(%error, %sid, "session validation database query failed");
+            tracing::error!(%error, "session validation database query failed");
             AppError::ServiceUnavailable("session validation unavailable".to_string())
         })?;
 
@@ -184,7 +200,7 @@ pub async fn authenticate_claims(state: &AppState, claims: &Claims) -> Result<()
     };
 
     // The session must belong to the subject in the signed token.
-    if session.user_id != claims.sub {
+    if session.user_id != user_id {
         return Err(unauthorized_session());
     }
 
