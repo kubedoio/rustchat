@@ -8,9 +8,11 @@ use crate::auth::{hash_password, verify_password};
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::parse_mm_or_uuid;
 use crate::models::User;
-use crate::repositories::{SessionRepository, SystemRepository, UserRepository};
+use crate::repositories::{AdminRepository, SessionRepository, SystemRepository, UserRepository};
+use crate::services::audit::{audit, AuditAction};
 use crate::services::session_revocation::{
-    password_change_db_error, publish_password_change_revocation, record_password_change_audit,
+    deactivate_admin_user, password_change_db_error, publish_password_change_revocation,
+    record_password_change_audit,
 };
 
 #[derive(Deserialize)]
@@ -54,12 +56,61 @@ pub async fn update_user_active(
     Json(input): Json<UserActiveRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let user_id = parse_mm_or_uuid(&user_id).ok_or_else(|| AppError::InvalidUserId)?;
-    if !auth.can_access_owned(user_id, &permissions::USER_MANAGE) {
+
+    // Deactivation and reactivation are system-admin operations, including when
+    // the caller names themselves. Ownership never substitutes for
+    // `system:manage` on this route.
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
         return Err(AppError::InsufficientPermissions);
     }
-    UserRepository::new(&state.db)
-        .update_active(user_id, input.active)
-        .await?;
+
+    // RustChat has no Mattermost `EnableUserDeactivation` setting, so
+    // self-deactivation is always denied. Mattermost permits it only when that
+    // flag is enabled; this endpoint is therefore a tightened gate.
+    if !input.active && user_id == auth.user_id {
+        return Err(AppError::Forbidden(
+            "Self-deactivation is disabled; another system administrator must deactivate this account"
+                .to_string(),
+        ));
+    }
+
+    // Read the current row before acting: it establishes existence (404) and
+    // whether a reactivation actually needs to change state.
+    let target = AdminRepository::new(&state.db)
+        .get_user_by_id(user_id)
+        .await?
+        .ok_or(AppError::UserNotFound)?;
+
+    if input.active {
+        // Reactivation only clears `is_active`. It must not lower the token
+        // version or resurrect session rows revoked at deactivation.
+        if !target.is_active {
+            AdminRepository::new(&state.db)
+                .reactivate_user(user_id)
+                .await?;
+        }
+
+        if let Err(error) = audit(
+            &state.db,
+            Some(auth.user_id),
+            AuditAction::UserUpdate,
+            "user",
+            Some(user_id),
+            serde_json::json!({"action": "reactivate", "via": "admin"}),
+        )
+        .await
+        {
+            tracing::warn!(%error, "failed to record reactivation audit entry");
+        }
+
+        return Ok(super::status_ok());
+    }
+
+    // Deactivation is a single transaction: inactive, version bump, and every
+    // session row revoked. The audit is written before a publish failure can
+    // surface as 503.
+    deactivate_admin_user(&state, auth.user_id, user_id).await?;
+
     Ok(super::status_ok())
 }
 

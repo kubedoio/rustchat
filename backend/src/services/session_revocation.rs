@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::api::AppState;
 use crate::auth::revocation::publish_revoke;
 use crate::error::AppError;
-use crate::repositories::SessionRepository;
+use crate::repositories::{AdminRepository, SessionRepository};
 use crate::services::audit::{audit, AuditAction};
 
 /// Revoke `sid` for `user_id` and mark the reason as `logout`.
@@ -178,6 +178,60 @@ pub async fn revoke_all_sessions_and_publish(
 pub fn password_change_db_error(error: sqlx::Error) -> AppError {
     tracing::error!(%error, "password-change transaction failed");
     AppError::ServiceUnavailable("password change unavailable".to_string())
+}
+
+/// Deactivate a user, bump their token version, revoke every session, record
+/// the audit entry, and publish the version fence.
+///
+/// The database write is durable before any of the follow-up work runs. The
+/// audit is attempted *before* publishing so a publish failure (reported as
+/// 503) can never leave a committed deactivation unaudited. Audit failure stays
+/// warn-only: the deactivation itself already committed. A database failure is
+/// mapped to 503 because the whole transaction rolled back and the request is
+/// safe to retry.
+pub async fn deactivate_admin_user(
+    state: &AppState,
+    actor_user_id: Uuid,
+    target_user_id: Uuid,
+) -> Result<i64, AppError> {
+    let new_version = AdminRepository::new(&state.db)
+        .deactivate_user_and_revoke_sessions(target_user_id)
+        .await
+        .map_err(|error| match error {
+            AppError::Database(error) => {
+                tracing::error!(%error, "user deactivation transaction failed");
+                AppError::ServiceUnavailable("user deactivation unavailable".to_string())
+            }
+            other => other,
+        })?;
+
+    if let Err(error) = audit(
+        &state.db,
+        Some(actor_user_id),
+        AuditAction::UserDeactivate,
+        "user",
+        Some(target_user_id),
+        json!({ "via": "admin" }),
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to record user.deactivate audit entry");
+    }
+
+    publish_revoke(
+        &state.redis,
+        Uuid::new_v4(),
+        target_user_id,
+        "deactivated",
+        Some(new_version),
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "failed to publish deactivation revocation");
+        AppError::ServiceUnavailable("session revocation unavailable".to_string())
+    })?;
+
+    Ok(new_version)
 }
 
 /// Publish the `auth:revoke` fence after a password transaction committed.

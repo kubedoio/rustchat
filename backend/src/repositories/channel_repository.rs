@@ -1346,7 +1346,7 @@ impl<'a> ChannelRepository<'a> {
         channel_id: Uuid,
     ) -> Result<Option<(String, String, String)>, sqlx::Error> {
         sqlx::query_as::<_, (String, String, String)>(
-            "SELECT c.name, c.display_name, c.type::text as channel_type FROM channels c WHERE c.id = $1",
+            "SELECT c.name, COALESCE(NULLIF(c.display_name, ''), c.name), c.type::text AS channel_type FROM channels c WHERE c.id = $1",
         )
         .bind(channel_id)
         .fetch_optional(self.pool)
