@@ -349,6 +349,31 @@ impl RealtimeReplayStore {
         Ok(result.rows_affected())
     }
 
+    /// Connections currently holding more than `max_events` stored rows.
+    ///
+    /// The retention job trims these oldest-first in bounded batches; the
+    /// writer's per-flush trim keeps the steady-state window enforced.
+    pub async fn over_cap_connections(
+        &self,
+        max_events: i64,
+        limit: i64,
+    ) -> sqlx::Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            r#"
+            SELECT connection_id
+            FROM realtime_connection_events
+            GROUP BY connection_id
+            HAVING COUNT(*) > $1
+            ORDER BY connection_id ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(max_events.max(0))
+        .bind(limit.max(0))
+        .fetch_all(&self.pool)
+        .await
+    }
+
     /// Delete this connection's oldest events until at most `max_events` remain.
     ///
     /// Prefix-only and count-based: sequence numbers may contain holes (a
