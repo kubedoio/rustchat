@@ -6,7 +6,7 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::error::ApiResult;
+use crate::error::{ApiResult, AppError};
 use crate::models::email::{
     EmailEvent, EmailTemplateFamily, EmailTemplateVersion, MailProviderSettings, MailProviderType,
     NotificationWorkflow, TemplateVariable, TlsMode, WorkflowPolicy,
@@ -18,6 +18,9 @@ use crate::models::{
 };
 use crate::services::group_membership_sync::purge_channel_syncables;
 use crate::services::group_membership_sync::purge_team_syncables;
+
+/// Serializes admin-deactivation guard checks across concurrent admins.
+const ADMIN_DEACTIVATION_GUARD_LOCK: i64 = 0x4144_4D49_4E5F_4445;
 
 /// Repository for admin-related database operations
 pub struct AdminRepository<'a> {
@@ -525,14 +528,75 @@ impl<'a> AdminRepository<'a> {
         Ok(user)
     }
 
-    /// Deactivate a user
-    pub async fn deactivate_user(&self, id: Uuid) -> ApiResult<()> {
-        sqlx::query("UPDATE users SET is_active = false, updated_at = NOW() WHERE id = $1")
-            .bind(id)
-            .execute(self.pool)
+    /// Deactivate a user, bump the token version, and revoke every active
+    /// session in one transaction, refusing to deactivate the final active
+    /// `system_admin`; a transaction-scoped advisory lock serializes the check.
+    pub async fn deactivate_user_and_revoke_sessions(&self, id: Uuid) -> ApiResult<i64> {
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(ADMIN_DEACTIVATION_GUARD_LOCK)
+            .execute(&mut *tx)
             .await?;
 
-        Ok(())
+        let target: Option<(String, bool)> =
+            sqlx::query_as("SELECT role, is_active FROM users WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+        let Some((role, is_active)) = target else {
+            return Err(AppError::UserNotFound);
+        };
+
+        let is_system_admin = role
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|role| role == "system_admin");
+
+        if is_active && is_system_admin {
+            let active_admins: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM users WHERE is_active = true AND deleted_at IS NULL \
+                 AND role ~ '(^|[[:space:],])system_admin([[:space:],]|$)'",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+
+            if active_admins <= 1 {
+                return Err(AppError::Forbidden(
+                    "Cannot deactivate the last active system administrator".to_string(),
+                ));
+            }
+        }
+
+        let new_version: Option<i64> = sqlx::query_scalar(
+            r#"
+            UPDATE users
+            SET is_active = false,
+                token_version = token_version + 1,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING token_version
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let new_version = new_version.ok_or(AppError::UserNotFound)?;
+
+        sqlx::query(
+            r#"
+            UPDATE user_sessions
+            SET revoked_at = NOW(), revoked_reason = 'deactivate'
+            WHERE user_id = $1 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(new_version)
     }
 
     /// Reactivate a user

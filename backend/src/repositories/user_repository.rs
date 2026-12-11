@@ -339,16 +339,6 @@ impl<'a> UserRepository<'a> {
             .map(|_| ())
     }
 
-    /// Update a user's active status.
-    pub async fn update_active(&self, id: Uuid, active: bool) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE users SET is_active = $1 WHERE id = $2")
-            .bind(active)
-            .bind(id)
-            .execute(self.pool)
-            .await
-            .map(|_| ())
-    }
-
     /// Mark a user as a bot.
     pub async fn update_is_bot(&self, id: Uuid) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE users SET is_bot = true WHERE id = $1")
