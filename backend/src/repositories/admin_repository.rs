@@ -19,6 +19,9 @@ use crate::models::{
 use crate::services::group_membership_sync::purge_channel_syncables;
 use crate::services::group_membership_sync::purge_team_syncables;
 
+/// Serializes admin-deactivation guard checks across concurrent admins.
+const ADMIN_DEACTIVATION_GUARD_LOCK: i64 = 0x4144_4D49_4E5F_4445;
+
 /// Repository for admin-related database operations
 pub struct AdminRepository<'a> {
     pool: &'a PgPool,
@@ -526,11 +529,15 @@ impl<'a> AdminRepository<'a> {
     }
 
     /// Deactivate a user, bump the token version, and revoke every active
-    /// session in one transaction. Refuses to deactivate the final active
-    /// `system_admin`; the count runs under the locked row so concurrent
-    /// deactivations cannot race past the guard.
+    /// session in one transaction, refusing to deactivate the final active
+    /// `system_admin`; a transaction-scoped advisory lock serializes the check.
     pub async fn deactivate_user_and_revoke_sessions(&self, id: Uuid) -> ApiResult<i64> {
         let mut tx = self.pool.begin().await?;
+
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(ADMIN_DEACTIVATION_GUARD_LOCK)
+            .execute(&mut *tx)
+            .await?;
 
         let target: Option<(String, bool)> =
             sqlx::query_as("SELECT role, is_active FROM users WHERE id = $1 FOR UPDATE")
@@ -575,9 +582,7 @@ impl<'a> AdminRepository<'a> {
         .fetch_optional(&mut *tx)
         .await?;
 
-        let Some(new_version) = new_version else {
-            return Err(AppError::UserNotFound);
-        };
+        let new_version = new_version.ok_or(AppError::UserNotFound)?;
 
         sqlx::query(
             r#"

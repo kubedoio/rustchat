@@ -5,13 +5,22 @@
 //! version fence must reach the cache, and the audit trail must name the admin
 //! actor and the deactivated target.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde_json::json;
+use tokio::sync::Barrier;
+use tokio::time::{sleep, timeout, Instant};
 use uuid::Uuid;
 
 use crate::common::{spawn_app, TestApp};
 
 mod common;
+
+/// Test-only exclusive/shared advisory lock used by the concurrency regression
+/// barrier. It must stay distinct from the production guard lock.
+const DEACTIVATION_RACE_BARRIER_LOCK: i64 = 0x5445_5354_5241_4345;
 
 struct Member {
     id: Uuid,
@@ -250,6 +259,73 @@ async fn drop_revocation_failure(app: &TestApp, row_id: Uuid) {
         .execute(&app.db_pool)
         .await
         .expect("drop failure function");
+}
+
+/// Install a `BEFORE UPDATE ON users` barrier that records each request that
+/// reached the write and then blocks on a shared advisory lock. The test holds
+/// the exclusive side so both pre-fix transactions can finish their guard
+/// count before either commits.
+async fn install_deactivation_race_barrier(app: &TestApp) {
+    sqlx::query("CREATE SEQUENCE admin_deactivation_race_seq")
+        .execute(&app.db_pool)
+        .await
+        .expect("create race sequence");
+    sqlx::query(&format!(
+        "CREATE FUNCTION admin_deactivation_race_barrier() RETURNS trigger AS $$ \
+         BEGIN \
+           PERFORM nextval('admin_deactivation_race_seq'); \
+           PERFORM pg_advisory_xact_lock_shared({DEACTIVATION_RACE_BARRIER_LOCK}); \
+           RETURN NEW; \
+         END; $$ LANGUAGE plpgsql"
+    ))
+    .execute(&app.db_pool)
+    .await
+    .expect("create race barrier function");
+    sqlx::query(
+        "CREATE TRIGGER admin_deactivation_race_barrier BEFORE UPDATE ON users \
+         FOR EACH ROW EXECUTE FUNCTION admin_deactivation_race_barrier()",
+    )
+    .execute(&app.db_pool)
+    .await
+    .expect("create race barrier trigger");
+}
+
+async fn drop_deactivation_race_barrier(app: &TestApp) {
+    sqlx::query("DROP TRIGGER IF EXISTS admin_deactivation_race_barrier ON users")
+        .execute(&app.db_pool)
+        .await
+        .expect("drop race barrier trigger");
+    sqlx::query("DROP FUNCTION IF EXISTS admin_deactivation_race_barrier()")
+        .execute(&app.db_pool)
+        .await
+        .expect("drop race barrier function");
+    sqlx::query("DROP SEQUENCE IF EXISTS admin_deactivation_race_seq")
+        .execute(&app.db_pool)
+        .await
+        .expect("drop race sequence");
+}
+
+async fn deactivation_race_arrivals(app: &TestApp) -> i64 {
+    let (last_value, is_called): (i64, bool) =
+        sqlx::query_as("SELECT last_value, is_called FROM admin_deactivation_race_seq")
+            .fetch_one(&app.db_pool)
+            .await
+            .expect("read race sequence");
+    if is_called {
+        last_value
+    } else {
+        0
+    }
+}
+
+async fn active_system_admin_count(app: &TestApp) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users WHERE is_active = true AND deleted_at IS NULL \
+         AND role ~ '(^|[[:space:],])system_admin([[:space:],]|$)'",
+    )
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("count active system admins")
 }
 
 #[tokio::test]
@@ -659,5 +735,106 @@ async fn v4_deactivation_publish_failure_is_503_and_audited() {
         StatusCode::UNAUTHORIZED,
         get_me_status(&app, &target_token).await,
         "database revocation still stops the token when Redis is unavailable"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_admin_deactivations_are_serialized() {
+    let app = Arc::new(spawn_app().await);
+    let first = register_member(&app, "racefirst").await;
+    let second = register_member(&app, "racesecond").await;
+    promote_to_system_admin(&app, first.id).await;
+    promote_to_system_admin(&app, second.id).await;
+
+    let first_token = v4_login(&app, &first).await;
+    let second_token = v4_login(&app, &second).await;
+    assert_eq!(2, active_system_admin_count(&app).await);
+
+    install_deactivation_race_barrier(&app).await;
+
+    // Hold the exclusive side of the barrier so transactions that reach the
+    // target update block until both sides have completed their guard check.
+    let mut gate = app
+        .db_pool
+        .begin()
+        .await
+        .expect("begin race barrier transaction");
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(DEACTIVATION_RACE_BARRIER_LOCK)
+        .execute(&mut *gate)
+        .await
+        .expect("take race barrier lock");
+
+    let start = Arc::new(Barrier::new(2));
+    let first_task = {
+        let app = Arc::clone(&app);
+        let start = Arc::clone(&start);
+        let token = first_token.clone();
+        let target = second.id;
+        tokio::spawn(async move {
+            start.wait().await;
+            v4_set_active(&app, &token, target, false).await
+        })
+    };
+    let second_task = {
+        let app = Arc::clone(&app);
+        let start = Arc::clone(&start);
+        let token = second_token.clone();
+        let target = first.id;
+        tokio::spawn(async move {
+            start.wait().await;
+            v4_set_active(&app, &token, target, false).await
+        })
+    };
+
+    // Pre-fix, both requests reach the write barrier. With the advisory guard,
+    // only the first can; wait a bounded interval, then let it finish so the
+    // second re-runs the guard against the committed state.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if deactivation_race_arrivals(&app).await >= 2 {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        deactivation_race_arrivals(&app).await >= 1,
+        "at least one deactivation reached the write barrier"
+    );
+
+    gate.rollback().await.expect("release race barrier");
+
+    let (first_response, second_response) = timeout(Duration::from_secs(10), async {
+        tokio::join!(first_task, second_task)
+    })
+    .await
+    .expect("concurrent deactivations finished without deadlock");
+
+    let first_response = first_response.expect("first deactivation task");
+    let second_response = second_response.expect("second deactivation task");
+    drop_deactivation_race_barrier(&app).await;
+
+    let statuses = [first_response.status(), second_response.status()];
+    let successes = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::OK)
+        .count();
+    let forbidden = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::FORBIDDEN)
+        .count();
+
+    assert_eq!(
+        1, successes,
+        "exactly one concurrent deactivation may succeed, got {statuses:?}"
+    );
+    assert_eq!(
+        1, forbidden,
+        "the other request must be refused by the last-admin guard, got {statuses:?}"
+    );
+    assert_eq!(
+        1,
+        active_system_admin_count(&app).await,
+        "exactly one active system admin remains"
     );
 }
