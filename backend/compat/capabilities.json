@@ -219,7 +219,7 @@
     "POST /license": {"status": "unsupported", "reason": "Commercial license APIs are not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /license/renewal": {"status": "unsupported", "reason": "Commercial license APIs are not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /logs": {"status": "unsupported", "reason": "Client log ingestion is not implemented.", "replaces": "already returns 501", "enforced": true},
-    "POST /notifications/ack": {"status": "unsupported", "reason": "Notification acknowledgement is not implemented.", "replaces": "success-shaped stub; see E1-T2", "enforced": false},
+    "POST /notifications/ack": {"status": "unsupported", "reason": "Notification acknowledgement is not implemented; returns the standard 501 response.", "replaces": "already returns 501", "enforced": true},
     "POST /nps": {"status": "unsupported", "reason": "NPS survey submission is not implemented; returns the standard 501 response.", "replaces": "already returns 501", "enforced": true},
     "POST /oauth/apps": {"status": "unsupported", "reason": "OAuth application management is not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /oauth/apps/register": {"status": "unsupported", "reason": "OAuth application management is not implemented.", "replaces": "already returns 501", "enforced": true},
