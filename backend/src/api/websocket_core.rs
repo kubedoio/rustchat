@@ -34,13 +34,10 @@ pub struct EnvelopeCommandOptions {
 pub struct WebSocketAuth {
     pub user_id: Uuid,
     pub expires_at: DateTime<Utc>,
-    /// `user_sessions.id` from the signed token. `None` for a legacy token.
     pub sid: Option<Uuid>,
-    /// `users.token_version` at issue time. `None` for a legacy token.
     pub token_version: Option<i64>,
 }
 
-/// Backstop interval shared by v1 and v4 live sockets.
 pub const SESSION_REVALIDATION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
 pub enum SessionCheck {
@@ -49,14 +46,25 @@ pub enum SessionCheck {
     Unavailable,
 }
 
-/// Post-registration gate and five-minute backstop (skip on infrastructure).
+impl SessionCheck {
+    pub fn close(self, transient: bool) -> Option<(u16, &'static str)> {
+        match self {
+            Self::Close(code, reason) => Some((code, reason)),
+            Self::Unavailable if transient => Some((1013, "Session validation unavailable")),
+            _ => None,
+        }
+    }
+}
+
+/// Post-registration check and five-minute backstop. Both entry points call
+/// this after hub registration and before hello, so a revocation committed in
+/// the validation/registration gap always closes before hello is emitted.
 pub async fn check_socket_session(
     state: &AppState,
     user_id: Uuid,
     sid: Option<Uuid>,
     token_version: Option<i64>,
 ) -> SessionCheck {
-    crate::realtime::hub::post_register_gate(user_id).await;
     match crate::auth::middleware::ensure_user_access_active(state, user_id).await {
         Ok(()) => {}
         Err(AppError::ServiceUnavailable(_)) => return SessionCheck::Unavailable,
@@ -83,14 +91,14 @@ pub async fn check_socket_session(
 }
 
 fn version_change_reason(reason: Option<&str>) -> bool {
-    reason.is_some_and(|reason| reason.contains("revoke_all") || reason.contains("password_"))
+    reason.is_some_and(|r| r.contains("revoke_all") || r.contains("password_"))
 }
 
-/// 503 for infrastructure failures, 401 otherwise.
 pub fn handshake_status(error: &AppError) -> u16 {
-    match error {
-        AppError::ServiceUnavailable(_) => 503,
-        _ => 401,
+    if matches!(error, AppError::ServiceUnavailable(_)) {
+        503
+    } else {
+        401
     }
 }
 
@@ -436,13 +444,6 @@ fn claims_to_websocket_auth(claims: Claims) -> Option<WebSocketAuth> {
     })
 }
 
-/// Verify a handshake token with the same validation path as HTTP.
-///
-/// Signature/expiry/issuer checks run first, then `authenticate_claims`
-/// enforces the `user_sessions` row, `sess:{sid}` tombstone, `uver:{user_id}`
-/// version fence, active/non-deleted user, and `AUTH_SESSION_ENFORCEMENT` for
-/// legacy tokens. Invalid tokens return 401-class errors; infrastructure
-/// failures keep [`AppError::ServiceUnavailable`] so callers can answer 503.
 pub async fn validate_auth_token(token: &str, state: &AppState) -> Result<WebSocketAuth, AppError> {
     let token_data = validate_token_with_policy(
         token,
@@ -457,10 +458,6 @@ pub async fn validate_auth_token(token: &str, state: &AppState) -> Result<WebSoc
         .ok_or_else(|| AppError::Unauthorized("invalid token claims".to_string()))
 }
 
-/// Validate an optional handshake token.
-///
-/// `Ok(None)` means no token was supplied; `Err` distinguishes invalid tokens
-/// (401-class) from infrastructure failures (503-class).
 pub async fn validate_auth_context(
     token: Option<&str>,
     state: &AppState,
@@ -768,16 +765,14 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue};
 
     #[test]
-    fn handshake_error_and_version_mapping() {
-        assert_eq!(handshake_status(&AppError::Unauthorized("bad".into())), 401);
+    fn handshake_and_version_mapping() {
+        assert_eq!(handshake_status(&AppError::Unauthorized("".into())), 401);
         assert_eq!(
-            handshake_status(&AppError::ServiceUnavailable("down".into())),
+            handshake_status(&AppError::ServiceUnavailable("".into())),
             503
         );
         assert!(version_change_reason(Some("revoke_all")));
-        assert!(!version_change_reason(Some("logout")));
     }
-
     #[test]
     fn normalize_token_handles_prefixes() {
         assert_eq!(

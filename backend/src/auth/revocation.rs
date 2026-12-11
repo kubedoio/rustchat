@@ -1,12 +1,7 @@
 //! Session-revocation propagation.
 //!
-//! Revocation must be visible on every node, not just the node that handled
-//! the revoke request. Revocation writes a monotonic tombstone into the local
-//! cache and publishes `auth:revoke`; the listener started from bootstrap
-//! applies the same tombstone on every other node and closes matching local
-//! sockets. Cache eviction and socket closure are both required: closing a
-//! socket does not stop an HTTP request on another node from hitting a warm
-//! validation cache.
+//! Revocation writes a tombstone and publishes `auth:revoke`; every node
+//! applies it and closes matching local sockets so HTTP and WebSocket agree.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -23,7 +18,6 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::realtime::WsHub;
 
-/// Contract close codes for server-initiated revocation.
 const WS_CLOSE_SESSION_REVOKED: u16 = 4001;
 const WS_CLOSE_ACCOUNT_DEACTIVATED: u16 = 4002;
 const WS_CLOSE_TOKEN_VERSION_CHANGED: u16 = 4003;
@@ -265,11 +259,7 @@ async fn run_subscriber(
     }
 }
 
-/// Map an `auth:revoke` event to the contract close code and scope.
-///
-/// Deactivation is a user-wide account event (4002). A token-version fence
-/// (including `revoke_all`, which publishes one) is a user-wide 4003. A plain
-/// single-session revoke, including logout, closes only the matching `sid`.
+/// Map an `auth:revoke` event to its contract close code and scope.
 fn close_action(event: &SessionRevoked) -> (u16, bool) {
     let reason = event.reason.as_deref().unwrap_or("");
     if reason.to_ascii_lowercase().contains("deactivat") {

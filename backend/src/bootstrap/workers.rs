@@ -181,9 +181,7 @@ pub fn spawn_application_workers(
     );
     supervisor.track("email", email_handle);
 
-    // Auth revocation subscriber: evicts `sess:{sid}` / `uver:{user_id}` and
-    // closes matching local sockets on every node when `auth:revoke` is
-    // published.
+    // Auth revocation subscriber: evict caches and close local sockets.
     let revocation_handle = crate::auth::revocation::spawn_revocation_listener(
         state.redis.clone(),
         state.config.redis_url.clone(),

@@ -125,18 +125,8 @@ pub(crate) async fn run_connection(
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;
 
-    // A revocation between the handshake check and registration must close
-    // before hello.
-    let early_close =
-        match websocket_core::check_socket_session(&state, user_id, sid, token_version).await {
-            websocket_core::SessionCheck::Valid => None,
-            websocket_core::SessionCheck::Close(code, reason) => Some((code, reason)),
-            websocket_core::SessionCheck::Unavailable => Some((
-                close_codes::TRY_AGAIN_LATER,
-                "Session validation unavailable",
-            )),
-        };
-    if let Some((code, reason)) = early_close {
+    let check = websocket_core::check_socket_session(&state, user_id, sid, token_version).await;
+    if let Some((code, reason)) = check.close(true) {
         actor.close(code, reason);
         state.ws_hub.remove_connection(user_id, hub_conn_id).await;
         websocket_core::handle_disconnect(&state, user_id, &presence_connection_id).await;
@@ -309,7 +299,6 @@ pub(crate) async fn run_connection(
     let auth_expiry_sleep = sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
 
-    // Backstop for a revocation event that never arrives (pub/sub down).
     let mut revalidation = tokio::time::interval_at(
         tokio::time::Instant::now() + websocket_core::SESSION_REVALIDATION_INTERVAL,
         websocket_core::SESSION_REVALIDATION_INTERVAL,
@@ -401,14 +390,11 @@ pub(crate) async fn run_connection(
                 break;
             }
             _ = revalidation.tick() => {
-                match websocket_core::check_socket_session(&state, user_id, sid, token_version).await {
-                    websocket_core::SessionCheck::Close(code, reason) => {
-                        info!(code, "Closing websocket after session revalidation failed");
-                        actor.close(code, reason);
-                        break;
-                    }
-                    websocket_core::SessionCheck::Valid
-                    | websocket_core::SessionCheck::Unavailable => {}
+                let check = websocket_core::check_socket_session(&state, user_id, sid, token_version).await;
+                if let Some((code, reason)) = check.close(false) {
+                    info!(code, "Closing websocket after session revalidation failed");
+                    actor.close(code, reason);
+                    break;
                 }
             }
         }

@@ -162,13 +162,8 @@ pub async fn authenticate_claims(state: &AppState, claims: &Claims) -> Result<()
     validate_session(state, claims.sub, sid, ver).await
 }
 
-/// Validate an already-decoded session identity against cache and PostgreSQL.
-///
-/// Shared by HTTP middleware (`authenticate_claims`) and the WebSocket
-/// handshake/backstop so a socket can never outlive a session that an HTTP
-/// request would reject. The caller is responsible for signature and expiry
-/// checks; this function enforces the session row, tombstone, token version,
-/// and active/non-deleted user.
+/// Validate a decoded session against cache and PostgreSQL; shared by HTTP
+/// middleware and the WebSocket handshake/backstop.
 pub async fn validate_session(
     state: &AppState,
     user_id: Uuid,

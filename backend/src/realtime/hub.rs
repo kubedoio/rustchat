@@ -12,28 +12,6 @@ use super::events::WsEnvelope;
 use super::websocket_actor::WsCommand;
 use crate::telemetry::metrics;
 
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub static GATE_USER: std::sync::Mutex<Option<Uuid>> = std::sync::Mutex::new(None);
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub static GATE_REACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Test hook: block a socket after registration until the test releases it.
-#[cfg(debug_assertions)]
-pub async fn post_register_gate(user_id: Uuid) {
-    if *GATE_USER.lock().unwrap_or_else(|e| e.into_inner()) != Some(user_id) {
-        return;
-    }
-    GATE_REACHED.store(true, std::sync::atomic::Ordering::SeqCst);
-    while *GATE_USER.lock().unwrap_or_else(|e| e.into_inner()) == Some(user_id) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-#[cfg(not(debug_assertions))]
-pub async fn post_register_gate(_user_id: Uuid) {}
-
 /// Connection info for a WebSocket client
 #[derive(Debug, Clone)]
 pub struct ConnectionInfo {
@@ -46,7 +24,6 @@ pub struct ConnectionInfo {
 struct ConnectionHandles {
     broadcast_tx: broadcast::Sender<String>,
     cmd_tx: mpsc::Sender<WsCommand>,
-    /// `user_sessions.id` carried by the handshake token, when present.
     sid: Option<Uuid>,
 }
 
@@ -104,7 +81,6 @@ impl WsHub {
         *slot = Some(cluster);
     }
 
-    /// Add a new connection without a session id (legacy callers/tests).
     pub async fn add_connection(
         &self,
         user_id: Uuid,
@@ -115,7 +91,6 @@ impl WsHub {
             .await
     }
 
-    /// Add a new connection and record the session id it authenticated with.
     pub async fn add_connection_with_sid(
         &self,
         user_id: Uuid,
@@ -431,67 +406,43 @@ impl WsHub {
             .unwrap_or(0)
     }
 
-    /// Close and unregister local connections registered with `sid`.
-    ///
-    /// Returns the number of sockets targeted.
     pub async fn close_session_with_code(&self, sid: Uuid, code: u16, reason: &str) -> usize {
-        let targets = {
-            let connections = self.connections.read().await;
-            connections
-                .iter()
-                .flat_map(|(user_id, user_connections)| {
-                    user_connections
-                        .iter()
-                        .filter(|(_, handles)| handles.sid == Some(sid))
-                        .map(|(connection_id, handles)| {
-                            (*user_id, *connection_id, handles.cmd_tx.clone())
-                        })
-                })
-                .collect::<Vec<_>>()
-        };
-
-        self.close_targets(targets, code, reason).await
+        self.close_matching(move |_, h| h.sid == Some(sid), code, reason)
+            .await
     }
 
-    /// Close and unregister every local connection for `user_id`.
     pub async fn close_user_with_code(&self, user_id: Uuid, code: u16, reason: &str) -> usize {
-        let targets = {
-            let connections = self.connections.read().await;
-            connections
-                .get(&user_id)
-                .map(|user_connections| {
-                    user_connections
-                        .iter()
-                        .map(|(connection_id, handles)| {
-                            (user_id, *connection_id, handles.cmd_tx.clone())
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        };
-
-        self.close_targets(targets, code, reason).await
+        self.close_matching(move |user, _| user == user_id, code, reason)
+            .await
     }
 
-    async fn close_targets(
+    async fn close_matching(
         &self,
-        targets: Vec<(Uuid, Uuid, mpsc::Sender<WsCommand>)>,
+        matches: impl Fn(Uuid, &ConnectionHandles) -> bool,
         code: u16,
         reason: &str,
     ) -> usize {
+        let mut targets = Vec::new();
+        {
+            let connections = self.connections.read().await;
+            for (user_id, handles) in connections.iter() {
+                for (connection_id, handle) in handles {
+                    if matches(*user_id, handle) {
+                        targets.push((*user_id, *connection_id, handle.cmd_tx.clone()));
+                    }
+                }
+            }
+        }
         let count = targets.len();
         for (user_id, connection_id, cmd_tx) in targets {
-            // Let the socket task flush the close frame and remove itself from
-            // the registry. Only a send that was never delivered is reaped here.
-            let delivered = matches!(
-                timeout(
-                    Duration::from_secs(2),
-                    cmd_tx.send(WsCommand::Close(code, reason.to_string())),
-                )
-                .await,
-                Ok(Ok(()))
-            );
-            if !delivered {
+            // Let the socket task flush the frame and unregister itself; only a
+            // command that was never delivered is reaped here.
+            let sent = timeout(
+                Duration::from_secs(2),
+                cmd_tx.send(WsCommand::Close(code, reason.to_string())),
+            )
+            .await;
+            if !sent.is_ok_and(|result| result.is_ok()) {
                 self.remove_connection(user_id, connection_id).await;
             }
         }
