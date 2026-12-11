@@ -298,9 +298,6 @@ pub(crate) async fn run_connection(
     let auth_expiry_sleep = sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
 
-    let mut revalidation = tokio::time::interval(websocket_core::SESSION_REVALIDATION_INTERVAL);
-    revalidation.tick().await;
-
     // Handle events from WebSocket actor
     loop {
         tokio::select! {
@@ -385,14 +382,6 @@ pub(crate) async fn run_connection(
                 );
                 actor.close(close_codes::POLICY_VIOLATION, "Authentication token expired");
                 break;
-            }
-            _ = revalidation.tick() => {
-                let check = websocket_core::check_socket_session(&state, user_id, sid).await;
-                if let Some((code, reason)) = check.close(false) {
-                    info!(code, "Closing websocket after session revalidation failed");
-                    actor.close(code, reason);
-                    break;
-                }
             }
         }
     }

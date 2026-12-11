@@ -211,6 +211,15 @@ fn unauthorized_session() -> AppError {
     AppError::Unauthorized("session revoked or expired".to_string())
 }
 
+/// Whether Redis holds an authoritative revocation tombstone for `sid`.
+///
+/// Sockets use this in addition to the session row so a publish-then-persist
+/// failure cannot leave an authenticated socket alive while HTTP rejects the
+/// same token.
+pub async fn is_session_tombstoned(redis: &deadpool_redis::Pool, sid: Uuid) -> bool {
+    read_cached_session(redis, sid).await.as_deref() == Some(REVOKED_MARKER)
+}
+
 async fn read_cached_session(redis: &deadpool_redis::Pool, sid: Uuid) -> Option<String> {
     let mut conn = redis.get().await.ok()?;
     conn.get(session_cache_key(sid)).await.ok()?

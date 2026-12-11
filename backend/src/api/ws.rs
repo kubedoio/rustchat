@@ -261,8 +261,6 @@ async fn handle_socket(
     let auth_expiry_sleep = tokio::time::sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
 
-    let mut revalidation = tokio::time::interval(websocket_core::SESSION_REVALIDATION_INTERVAL);
-    revalidation.tick().await;
     // Wait for either task to complete, or for a shutdown command from the hub
     tokio::select! {
         _ = &mut send_task => {},
@@ -278,7 +276,7 @@ async fn handle_socket(
                 axum::extract::ws::close_code::POLICY,
                 "Authentication token expired".to_string(),
             )));
-            let _ = tokio::time::timeout(tokio::time::Duration::from_millis(100), &mut send_task).await;
+            let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
         },
         Some(cmd) = cmd_rx.recv() => {
             if let WsCommand::Close(code, reason) = cmd {
@@ -290,15 +288,7 @@ async fn handle_socket(
                     "Closing legacy websocket due to shutdown command"
                 );
                 let _ = should_close_tx.send(Some((code, reason)));
-                let _ = tokio::time::timeout(tokio::time::Duration::from_millis(100), &mut send_task).await;
-            }
-        },
-        _ = revalidation.tick() => {
-            let check = websocket_core::check_socket_session(&state, user_id, auth.sid).await;
-            if let Some((code, reason)) = check.close(false) {
-                tracing::info!(user_id = %user_id, code, "Legacy websocket revalidation failed");
-                let _ = should_close_tx.send(Some((code, reason.to_string())));
-                let _ = tokio::time::timeout(Duration::from_millis(100), &mut send_task).await;
+                let _ = tokio::time::timeout(tokio::time::Duration::from_secs(2), &mut send_task).await;
             }
         },
     }

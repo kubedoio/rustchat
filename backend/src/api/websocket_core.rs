@@ -37,8 +37,6 @@ pub struct WebSocketAuth {
     pub sid: Option<Uuid>,
 }
 
-pub const SESSION_REVALIDATION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
-
 pub enum SessionCheck {
     Valid,
     Close(u16, &'static str),
@@ -74,7 +72,13 @@ pub async fn check_socket_session(
         .get_session_for_user(sid, user_id, false)
         .await
     {
-        Ok(Some(session)) if session.is_active() => SessionCheck::Valid,
+        Ok(Some(session)) if session.is_active() => {
+            if crate::auth::middleware::is_session_tombstoned(&state.redis, sid).await {
+                SessionCheck::Close(4001, "Session revoked")
+            } else {
+                SessionCheck::Valid
+            }
+        }
         Ok(Some(session)) if version_change_reason(session.revoked_reason.as_deref()) => {
             SessionCheck::Close(4003, "Token version changed")
         }

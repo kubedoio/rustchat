@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::common::{spawn_app, spawn_app_with_config, test_config};
 use rustchat::auth::jwt::create_token_with_policy;
+use rustchat::auth::revocation::{session_cache_key, user_version_cache_key};
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 use rustchat::realtime::{GATE_REACHED, GATE_USER};
 
@@ -258,6 +259,44 @@ async fn websocket_v1_logout_close_is_deterministic() {
 }
 
 #[tokio::test]
+async fn websocket_handshake_returns_503_when_session_validation_is_unavailable() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS 503 Org").await;
+    let (token, user_id) =
+        register_and_login(&app, org_id, "ws_503_user", "ws_503_user@example.com").await;
+
+    // Login populated the positive auth cache, so clear it to force the
+    // handshake through PostgreSQL. With the pool closed that is a dependency
+    // outage, which the contract requires to surface as 503 rather than an
+    // unauthenticated upgrade.
+    clear_positive_auth_cache(&app, user_id).await;
+    app.db_pool.close().await;
+
+    let ws_url = format!(
+        "{}/api/v4/websocket",
+        app.address.replacen("http://", "ws://", 1)
+    );
+    let mut request = ws_url
+        .into_client_request()
+        .expect("websocket request should be valid");
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        HeaderValue::from_str(&token).expect("valid websocket subprotocol token"),
+    );
+
+    let error = connect_async(request)
+        .await
+        .expect_err("handshake must fail when session validation is unavailable");
+    match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            assert_eq!(StatusCode::SERVICE_UNAVAILABLE, response.status());
+        }
+        other => panic!("expected HTTP 503, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn websocket_revocation_after_registration_sends_no_hello() {
     let app = spawn_app().await;
 
@@ -500,6 +539,27 @@ async fn websocket_disconnect_presence_offline() {
         wait_for_status(&app, &token, "offline", false, Duration::from_secs(8)).await;
     assert_eq!(offline_status["status"], "offline");
     assert_eq!(offline_status["manual"], false);
+}
+
+/// Drop the positive `sess:` / `uver:` entries written by a successful login
+/// so the next validation has to consult PostgreSQL.
+async fn clear_positive_auth_cache(app: &common::TestApp, user_id: Uuid) {
+    let sid: Uuid = sqlx::query_scalar(
+        "SELECT id FROM user_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("latest session id");
+
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    let deleted: i64 = deadpool_redis::redis::cmd("DEL")
+        .arg(session_cache_key(sid))
+        .arg(user_version_cache_key(user_id))
+        .query_async(&mut conn)
+        .await
+        .expect("delete cached auth state");
+    assert_eq!(2, deleted, "expected cached session and version entries");
 }
 
 async fn login_v4(app: &common::TestApp, email: &str) -> String {
