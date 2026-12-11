@@ -404,6 +404,53 @@ async fn delete_device_does_not_touch_another_users_matching_device_id() {
 }
 
 #[tokio::test]
+async fn device_routes_reject_unauthenticated_requests() {
+    let app = spawn_app().await;
+    let anonymous = reqwest::Client::new();
+    let endpoint = format!("{}/api/v4/users/sessions/device", app.address);
+
+    let post = anonymous
+        .post(endpoint.as_str())
+        .json(&json!({"device_id": "anonymous"}))
+        .send()
+        .await
+        .expect("anonymous device attach");
+    assert_eq!(401, post.status().as_u16());
+
+    let put = anonymous
+        .put(endpoint.as_str())
+        .json(&json!({"device_id": "anonymous"}))
+        .send()
+        .await
+        .expect("anonymous device update");
+    assert_eq!(401, put.status().as_u16());
+
+    let delete = anonymous
+        .delete(endpoint.as_str())
+        .json(&json!({"device_id": "anonymous"}))
+        .send()
+        .await
+        .expect("anonymous device detach");
+    assert_eq!(401, delete.status().as_u16());
+}
+
+#[tokio::test]
+async fn delete_unknown_device_is_an_idempotent_success() {
+    let app = spawn_app().await;
+    let member = register_member(&app, "devunknown").await;
+    let access = v4_login(&app, &member).await;
+
+    let response = detach(&app, &access, "missing-device").await;
+    assert_eq!(200, response.status().as_u16());
+    assert_ok_status(response.json().await.expect("unknown detach body is JSON"));
+    assert_eq!(
+        0,
+        device_row_count(&app, member.id).await,
+        "deleting an unknown device must not create a row"
+    );
+}
+
+#[tokio::test]
 async fn system_notifications_ack_returns_the_standard_501() {
     let app = spawn_app().await;
     let member = register_member(&app, "devack").await;
