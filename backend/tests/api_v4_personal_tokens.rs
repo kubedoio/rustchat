@@ -7,6 +7,7 @@
 
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::common::{spawn_app, TestApp};
@@ -407,4 +408,299 @@ async fn already_past_expiry_is_stored_and_returned() {
             .expect("read expired row");
     assert_eq!(count, 1);
     assert!(stored_expiry.is_some());
+}
+
+async fn me_user_id(app: &TestApp, credential: &str) -> (u16, Option<Uuid>) {
+    let (status, body) = get_json(app, credential, "/api/v4/users/me").await;
+    let user_id = body["id"].as_str().and_then(parse_mm_or_uuid);
+    (status, user_id)
+}
+
+async fn get_with_header(app: &TestApp, name: &str, value: &str, path: &str) -> u16 {
+    app.api_client
+        .get(format!("{}{path}", app.address))
+        .header(name, value)
+        .send()
+        .await
+        .expect("header request")
+        .status()
+        .as_u16()
+}
+
+async fn set_user_active(app: &TestApp, user_id: Uuid, active: bool) {
+    sqlx::query("UPDATE users SET is_active = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(active)
+        .execute(&app.db_pool)
+        .await
+        .expect("update user is_active");
+}
+
+async fn set_user_deleted(app: &TestApp, user_id: Uuid) {
+    sqlx::query("UPDATE users SET deleted_at = NOW() WHERE id = $1")
+        .bind(user_id)
+        .execute(&app.db_pool)
+        .await
+        .expect("soft-delete user");
+}
+
+/// Store a synthetic row whose hash matches `secret`, as if it were a PAT.
+async fn insert_pat_hash(app: &TestApp, user_id: Uuid, secret: &str) -> Uuid {
+    let hash = hex::encode(Sha256::digest(secret.as_bytes()));
+    sqlx::query_scalar(
+        "INSERT INTO user_tokens (user_id, token_hash, token_prefix, description)
+         VALUES ($1, $2, 'rct_synthetic', 'synthetic') RETURNING id",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("insert synthetic token")
+}
+
+#[tokio::test]
+async fn pat_bearer_authenticates_until_disabled_or_revoked() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "patbearer").await;
+    let access = login(&app, &user).await;
+
+    let created = create_token(&app, &access, user.id, "Bearer token", 0).await;
+    let pat = created["token"]
+        .as_str()
+        .expect("plaintext returned once")
+        .to_string();
+    let token_id = parse_mm_or_uuid(created["id"].as_str().unwrap()).expect("mm id");
+
+    // PolymorphicAuth route.
+    let (status, me) = me_user_id(&app, &pat).await;
+    assert_eq!(status, 200, "a live PAT must authenticate /users/me");
+    assert_eq!(me, Some(user.id), "PAT maps to its owning user");
+
+    // MmAuthUser route.
+    let (status, list) = get_json(&app, &pat, &format!("/api/v4/users/{}/tokens", user.id)).await;
+    assert_eq!(
+        status, 200,
+        "a live PAT must authenticate MmAuthUser routes"
+    );
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+
+    let (status, jwt_me) = me_user_id(&app, &access).await;
+    assert_eq!(status, 200, "the session JWT still takes its normal path");
+    assert_eq!(jwt_me, Some(user.id));
+
+    let (status, body) = post_json(
+        &app,
+        &access,
+        "/api/v4/users/tokens/disable",
+        json!({"token_id": created["id"]}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_status_ok(&body);
+    assert_eq!(me_user_id(&app, &pat).await.0, 401, "disabled PAT rejected");
+    let (status, _) = get_json(&app, &pat, &format!("/api/v4/users/{}/tokens", user.id)).await;
+    assert_eq!(status, 401, "disabled PAT rejected on MmAuthUser route");
+
+    let (status, body) = post_json(
+        &app,
+        &access,
+        "/api/v4/users/tokens/enable",
+        json!({"token_id": created["id"]}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_status_ok(&body);
+    assert_eq!(me_user_id(&app, &pat).await.0, 200, "re-enabled PAT works");
+
+    let (status, body) = post_json(
+        &app,
+        &access,
+        "/api/v4/users/tokens/revoke",
+        json!({"token_id": created["id"]}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_status_ok(&body);
+    assert_eq!(db_token_count(&app, token_id).await, 0);
+    assert_eq!(me_user_id(&app, &pat).await.0, 401, "revoked PAT rejected");
+    let (status, _) = get_json(&app, &pat, &format!("/api/v4/users/{}/tokens", user.id)).await;
+    assert_eq!(status, 401, "revoked PAT rejected on MmAuthUser route");
+}
+
+#[tokio::test]
+async fn expired_pat_is_rejected() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "patexpired").await;
+    let access = login(&app, &user).await;
+
+    let created = create_token(&app, &access, user.id, "Already expired", 1).await;
+    let pat = created["token"].as_str().expect("plaintext returned once");
+    assert_eq!(
+        me_user_id(&app, pat).await.0,
+        401,
+        "an expired PAT must be rejected"
+    );
+    let (status, _) = get_json(&app, pat, &format!("/api/v4/users/{}/tokens", user.id)).await;
+    assert_eq!(status, 401, "expiry applies to MmAuthUser routes too");
+}
+
+#[tokio::test]
+async fn future_expiry_pat_authenticates() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "patfuture").await;
+    let access = login(&app, &user).await;
+    let future = chrono::Utc::now().timestamp_millis() + 3_600_000;
+
+    let created = create_token(&app, &access, user.id, "Expires later", future).await;
+    let pat = created["token"].as_str().expect("plaintext returned once");
+    assert_eq!(me_user_id(&app, pat).await.0, 200);
+}
+
+#[tokio::test]
+async fn pat_for_deactivated_user_is_rejected() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "patinactive").await;
+    let access = login(&app, &user).await;
+
+    let created = create_token(&app, &access, user.id, "Active user", 0).await;
+    let pat = created["token"]
+        .as_str()
+        .expect("plaintext returned once")
+        .to_string();
+    assert_eq!(me_user_id(&app, &pat).await.0, 200);
+
+    set_user_active(&app, user.id, false).await;
+    assert_eq!(
+        me_user_id(&app, &pat).await.0,
+        401,
+        "a deactivated owner invalidates the PAT"
+    );
+}
+
+#[tokio::test]
+async fn pat_for_deleted_user_is_rejected() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "patdeleted").await;
+    let access = login(&app, &user).await;
+
+    let created = create_token(&app, &access, user.id, "Deleted owner", 0).await;
+    let pat = created["token"]
+        .as_str()
+        .expect("plaintext returned once")
+        .to_string();
+    assert_eq!(me_user_id(&app, &pat).await.0, 200);
+
+    set_user_deleted(&app, user.id).await;
+    assert_eq!(
+        me_user_id(&app, &pat).await.0,
+        401,
+        "a deleted owner invalidates the PAT"
+    );
+}
+
+#[tokio::test]
+async fn unknown_pat_bearer_is_rejected() {
+    let app = spawn_app().await;
+    let unknown = format!("rct_{}", "a".repeat(64));
+    assert_eq!(me_user_id(&app, &unknown).await.0, 401);
+}
+
+#[tokio::test]
+async fn pat_rejected_via_token_header() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "pattokenheader").await;
+    let access = login(&app, &user).await;
+    let created = create_token(&app, &access, user.id, "Header transport", 0).await;
+    let pat = created["token"].as_str().expect("plaintext returned once");
+
+    let path = format!("/api/v4/users/{}/tokens", user.id);
+    assert_eq!(
+        get_with_header(&app, "Token", pat, &path).await,
+        401,
+        "PATs are Bearer-only; the Token header must not authenticate"
+    );
+    // Bearer still works on the same MmAuthUser route.
+    let (status, _) = get_json(&app, pat, &path).await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn pat_rejected_via_mauthtoken_cookie() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "patcookie").await;
+    let access = login(&app, &user).await;
+    let created = create_token(&app, &access, user.id, "Cookie transport", 0).await;
+    let pat = created["token"].as_str().expect("plaintext returned once");
+
+    let path = format!("/api/v4/users/{}/tokens", user.id);
+    let cookie = format!("MMAUTHTOKEN={pat}");
+    assert_eq!(
+        get_with_header(&app, "Cookie", &cookie, &path).await,
+        401,
+        "PATs are Bearer-only; the MMAUTHTOKEN cookie must not authenticate"
+    );
+    let (status, _) = get_json(&app, pat, &path).await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn pat_rejected_via_token_header_on_polymorphic_route() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "patpolyheader").await;
+    let access = login(&app, &user).await;
+    let created = create_token(&app, &access, user.id, "Poly header", 0).await;
+    let pat = created["token"].as_str().expect("plaintext returned once");
+
+    assert_eq!(
+        get_with_header(&app, "Token", pat, "/api/v4/users/me").await,
+        401,
+        "PolymorphicAuth still accepts PATs only as Bearer"
+    );
+}
+
+/// A valid-signature JWT whose session was revoked must not fall through to PAT
+/// authentication, even if a token row hashes to that exact JWT.
+#[tokio::test]
+async fn revoked_session_jwt_does_not_fall_back_to_pat() {
+    let app = spawn_app().await;
+    let user = create_user(&app, "patjwtboundary").await;
+    let access = login(&app, &user).await;
+
+    // The synthetic row would authenticate `access` if the JWT path fell
+    // through to PAT lookup after session validation failed.
+    let synthetic_id = insert_pat_hash(&app, user.id, &access).await;
+    assert_eq!(db_token_count(&app, synthetic_id).await, 1);
+
+    let (status, _) = post_json(&app, &access, "/api/v4/users/logout", json!({})).await;
+    assert_eq!(status, 200);
+
+    let (status, _) = me_user_id(&app, &access).await;
+    assert_eq!(
+        status, 401,
+        "a revoked JWT must stay rejected even when its hash matches a PAT row"
+    );
+    let (status, _) = get_json(&app, &access, &format!("/api/v4/users/{}/tokens", user.id)).await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn pat_maps_to_owner_and_cannot_read_another_users_tokens() {
+    let app = spawn_app().await;
+    let first = create_user(&app, "patownera").await;
+    let second = create_user(&app, "patownerb").await;
+    let first_access = login(&app, &first).await;
+    let second_access = login(&app, &second).await;
+
+    let created = create_token(&app, &first_access, first.id, "Owner A", 0).await;
+    let pat = created["token"].as_str().expect("plaintext returned once");
+    create_token(&app, &second_access, second.id, "Owner B", 0).await;
+
+    let (status, me) = me_user_id(&app, pat).await;
+    assert_eq!(status, 200);
+    assert_eq!(me, Some(first.id));
+    let (status, _) = get_json(&app, pat, &format!("/api/v4/users/{}/tokens", second.id)).await;
+    assert_eq!(
+        status, 403,
+        "PAT identity must not grant another user's scope"
+    );
 }
