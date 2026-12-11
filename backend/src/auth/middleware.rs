@@ -159,17 +159,6 @@ pub async fn authenticate_claims(state: &AppState, claims: &Claims) -> Result<()
         return Err(AppError::Unauthorized("invalid session claims".to_string()));
     };
 
-    validate_session(state, claims.sub, sid, ver).await
-}
-
-/// Validate a decoded session against cache and PostgreSQL; shared by HTTP
-/// middleware and the WebSocket handshake/backstop.
-pub async fn validate_session(
-    state: &AppState,
-    user_id: Uuid,
-    sid: Uuid,
-    ver: i64,
-) -> Result<(), AppError> {
     // Cache read: a tombstone is authoritative and can never be overwritten
     // by an in-flight populate (`SET ... NX`). A known session is accepted
     // only when its user matches the subject and the cached token version
@@ -182,7 +171,7 @@ pub async fn validate_session(
         let Ok(cached_user_id) = Uuid::parse_str(&cached_value) else {
             return Err(unauthorized_session());
         };
-        if cached_user_id != user_id {
+        if cached_user_id != claims.sub {
             return Err(unauthorized_session());
         }
         if read_cached_version(&state.redis, cached_user_id).await == Some(ver) {
@@ -194,7 +183,7 @@ pub async fn validate_session(
         .get_active_session(sid, ver)
         .await
         .map_err(|error| {
-            tracing::error!(%error, "session validation database query failed");
+            tracing::error!(%error, %sid, "session validation database query failed");
             AppError::ServiceUnavailable("session validation unavailable".to_string())
         })?;
 
@@ -203,7 +192,7 @@ pub async fn validate_session(
     };
 
     // The session must belong to the subject in the signed token.
-    if session.user_id != user_id {
+    if session.user_id != claims.sub {
         return Err(unauthorized_session());
     }
 

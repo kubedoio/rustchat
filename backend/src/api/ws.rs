@@ -64,7 +64,7 @@ async fn ws_handler(
     if let Err(err) = crate::auth::middleware::ensure_user_access_active(&state, auth.user_id).await
     {
         tracing::warn!(user_id = %auth.user_id, error = %err, "WS Handshake failed: user inactive or deleted");
-        return reject(401);
+        return reject(websocket_core::handshake_status(&err));
     }
 
     if websocket_core::enforce_connection_limit(&state, auth.user_id)
@@ -125,8 +125,7 @@ async fn handle_socket(
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;
 
-    let check =
-        websocket_core::check_socket_session(&state, user_id, auth.sid, auth.token_version).await;
+    let check = websocket_core::check_socket_session(&state, user_id, auth.sid).await;
     if let Some((code, reason)) = check.close(true) {
         let _ = sender
             .send(Message::Close(Some(CloseFrame {
@@ -262,11 +261,8 @@ async fn handle_socket(
     let auth_expiry_sleep = tokio::time::sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
 
-    let mut revalidation = tokio::time::interval_at(
-        tokio::time::Instant::now() + websocket_core::SESSION_REVALIDATION_INTERVAL,
-        websocket_core::SESSION_REVALIDATION_INTERVAL,
-    );
-
+    let mut revalidation = tokio::time::interval(websocket_core::SESSION_REVALIDATION_INTERVAL);
+    revalidation.tick().await;
     // Wait for either task to complete, or for a shutdown command from the hub
     tokio::select! {
         _ = &mut send_task => {},
@@ -298,16 +294,11 @@ async fn handle_socket(
             }
         },
         _ = revalidation.tick() => {
-            let check = websocket_core::check_socket_session(
-                &state,
-                user_id,
-                auth.sid,
-                auth.token_version,
-            )
-            .await;
+            let check = websocket_core::check_socket_session(&state, user_id, auth.sid).await;
             if let Some((code, reason)) = check.close(false) {
                 tracing::info!(user_id = %user_id, code, "Legacy websocket revalidation failed");
                 let _ = should_close_tx.send(Some((code, reason.to_string())));
+                let _ = tokio::time::timeout(Duration::from_millis(100), &mut send_task).await;
             }
         },
     }

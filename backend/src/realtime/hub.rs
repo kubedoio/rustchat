@@ -12,6 +12,21 @@ use super::events::WsEnvelope;
 use super::websocket_actor::WsCommand;
 use crate::telemetry::metrics;
 
+#[cfg(debug_assertions)]
+pub static GATE_USER: std::sync::Mutex<Option<Uuid>> = std::sync::Mutex::new(None);
+#[cfg(debug_assertions)]
+pub static GATE_REACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(debug_assertions)]
+pub async fn post_register_gate(user_id: Uuid) {
+    while *GATE_USER.lock().unwrap_or_else(|e| e.into_inner()) == Some(user_id) {
+        GATE_REACHED.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+#[cfg(not(debug_assertions))]
+pub async fn post_register_gate(_user_id: Uuid) {}
+
 /// Connection info for a WebSocket client
 #[derive(Debug, Clone)]
 pub struct ConnectionInfo {
@@ -435,8 +450,7 @@ impl WsHub {
         }
         let count = targets.len();
         for (user_id, connection_id, cmd_tx) in targets {
-            // Let the socket task flush the frame and unregister itself; only a
-            // command that was never delivered is reaped here.
+            // Reap only undelivered commands; the socket flushes and unregisters itself.
             let sent = timeout(
                 Duration::from_secs(2),
                 cmd_tx.send(WsCommand::Close(code, reason.to_string())),

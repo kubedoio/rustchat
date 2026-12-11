@@ -1,7 +1,10 @@
 //! Session-revocation propagation.
 //!
-//! Revocation writes a tombstone and publishes `auth:revoke`; every node
-//! applies it and closes matching local sockets so HTTP and WebSocket agree.
+//! Revocation must be visible on every node, not just the node that handled
+//! the revoke request. Revocation writes a monotonic tombstone into the local
+//! cache and publishes `auth:revoke`; the listener started from bootstrap
+//! applies the same tombstone on every other node. WebSocket socket closing is
+//! now handled by the same listener, which closes matching local sockets.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -17,10 +20,6 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::realtime::WsHub;
-
-const WS_CLOSE_SESSION_REVOKED: u16 = 4001;
-const WS_CLOSE_ACCOUNT_DEACTIVATED: u16 = 4002;
-const WS_CLOSE_TOKEN_VERSION_CHANGED: u16 = 4003;
 
 /// Redis pub/sub channel carrying revocation events.
 pub const AUTH_REVOKE_CHANNEL: &str = "auth:revoke";
@@ -263,11 +262,11 @@ async fn run_subscriber(
 fn close_action(event: &SessionRevoked) -> (u16, bool) {
     let reason = event.reason.as_deref().unwrap_or("");
     if reason.to_ascii_lowercase().contains("deactivat") {
-        (WS_CLOSE_ACCOUNT_DEACTIVATED, true)
+        (4002, true)
     } else if event.current_version.is_some() || reason.contains("revoke_all") {
-        (WS_CLOSE_TOKEN_VERSION_CHANGED, true)
+        (4003, true)
     } else {
-        (WS_CLOSE_SESSION_REVOKED, false)
+        (4001, false)
     }
 }
 

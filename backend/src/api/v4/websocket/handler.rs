@@ -56,11 +56,7 @@ pub async fn handle_websocket(
         Ok(auth) => auth,
         Err(error) if websocket_core::handshake_status(&error) == 503 => {
             warn!("WebSocket handshake rejected: session validation unavailable");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Session validation unavailable",
-            )
-                .into_response();
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         Err(_) => None,
     };
@@ -113,7 +109,6 @@ async fn handle_socket(
                         auth.user_id,
                         auth.expires_at,
                         auth.sid,
-                        auth.token_version,
                         connection_id,
                         sequence_number,
                         addr,
@@ -134,7 +129,6 @@ async fn handle_socket(
         auth.user_id,
         auth.expires_at,
         auth.sid,
-        auth.token_version,
         connection_id,
         sequence_number,
         addr,

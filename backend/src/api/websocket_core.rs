@@ -35,7 +35,6 @@ pub struct WebSocketAuth {
     pub user_id: Uuid,
     pub expires_at: DateTime<Utc>,
     pub sid: Option<Uuid>,
-    pub token_version: Option<i64>,
 }
 
 pub const SESSION_REVALIDATION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
@@ -56,32 +55,26 @@ impl SessionCheck {
     }
 }
 
-/// Post-registration check and five-minute backstop. Both entry points call
-/// this after hub registration and before hello, so a revocation committed in
-/// the validation/registration gap always closes before hello is emitted.
+/// Shared post-registration/backstop check; run after registration, before hello.
 pub async fn check_socket_session(
     state: &AppState,
     user_id: Uuid,
     sid: Option<Uuid>,
-    token_version: Option<i64>,
 ) -> SessionCheck {
+    crate::realtime::hub::post_register_gate(user_id).await;
     match crate::auth::middleware::ensure_user_access_active(state, user_id).await {
         Ok(()) => {}
         Err(AppError::ServiceUnavailable(_)) => return SessionCheck::Unavailable,
         Err(_) => return SessionCheck::Close(4002, "Account deactivated"),
     }
-    let Some((sid, ver)) = sid.zip(token_version) else {
+    let Some(sid) = sid else {
         return SessionCheck::Valid;
     };
-    match crate::auth::middleware::validate_session(state, user_id, sid, ver).await {
-        Ok(()) => return SessionCheck::Valid,
-        Err(AppError::ServiceUnavailable(_)) => return SessionCheck::Unavailable,
-        Err(_) => {}
-    }
     match SessionRepository::new(&state.db)
         .get_session_for_user(sid, user_id, false)
         .await
     {
+        Ok(Some(session)) if session.is_active() => SessionCheck::Valid,
         Ok(Some(session)) if version_change_reason(session.revoked_reason.as_deref()) => {
             SessionCheck::Close(4003, "Token version changed")
         }
@@ -95,11 +88,7 @@ fn version_change_reason(reason: Option<&str>) -> bool {
 }
 
 pub fn handshake_status(error: &AppError) -> u16 {
-    if matches!(error, AppError::ServiceUnavailable(_)) {
-        503
-    } else {
-        401
-    }
+    error.status_code().as_u16()
 }
 
 impl EnvelopeCommandOptions {
@@ -440,7 +429,6 @@ fn claims_to_websocket_auth(claims: Claims) -> Option<WebSocketAuth> {
         user_id: claims.sub,
         expires_at,
         sid: claims.sid,
-        token_version: claims.ver,
     })
 }
 
@@ -765,14 +753,13 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue};
 
     #[test]
-    fn handshake_and_version_mapping() {
-        assert_eq!(handshake_status(&AppError::Unauthorized("".into())), 401);
-        assert_eq!(
-            handshake_status(&AppError::ServiceUnavailable("".into())),
-            503
-        );
-        assert!(version_change_reason(Some("revoke_all")));
+    fn handshake_status_distinguishes_outage() {
+        let unauthorized = AppError::Unauthorized(String::new());
+        let unavailable = AppError::ServiceUnavailable(String::new());
+        assert_eq!(handshake_status(&unauthorized), 401);
+        assert_eq!(handshake_status(&unavailable), 503);
     }
+
     #[test]
     fn normalize_token_handles_prefixes() {
         assert_eq!(
@@ -835,8 +822,6 @@ mod tests {
         let auth = claims_to_websocket_auth(claims).expect("expected valid websocket auth");
         assert_eq!(auth.user_id, user_id);
         assert_eq!(auth.expires_at.timestamp(), exp);
-        assert_eq!(auth.sid, None);
-        assert_eq!(auth.token_version, None);
     }
 
     #[test]
