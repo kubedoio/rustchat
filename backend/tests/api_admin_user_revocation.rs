@@ -104,18 +104,42 @@ async fn get_me_status(app: &TestApp, token: &str) -> StatusCode {
 async fn post_admin_action(
     app: &TestApp,
     token: &str,
-    user_id: Uuid,
+    subject: Uuid,
     action: &str,
 ) -> reqwest::Response {
     app.api_client
         .post(format!(
             "{}/api/v1/admin/users/{}/{}",
-            app.address, user_id, action
+            app.address, subject, action
         ))
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
         .expect("admin action request")
+}
+
+async fn v4_set_active(
+    app: &TestApp,
+    token: &str,
+    subject: Uuid,
+    active: bool,
+) -> reqwest::Response {
+    app.api_client
+        .put(format!("{}/api/v4/users/{}/active", app.address, subject))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"active": active}))
+        .send()
+        .await
+        .expect("v4 set active request")
+}
+
+async fn set_role(app: &TestApp, user_id: Uuid, role: &str) {
+    sqlx::query("UPDATE users SET role = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(role)
+        .execute(&app.db_pool)
+        .await
+        .expect("update user role");
 }
 
 async fn token_version(app: &TestApp, user_id: Uuid) -> i64 {
@@ -192,6 +216,40 @@ async fn reactivate_audit_count(app: &TestApp, actor_id: Uuid, target_id: Uuid) 
     .fetch_one(&app.db_pool)
     .await
     .expect("count reactivation audit rows")
+}
+
+fn failure_function(row_id: Uuid) -> String {
+    format!("fail_admin_revoke_{}", row_id.simple())
+}
+
+async fn install_revocation_failure(app: &TestApp, row_id: Uuid) {
+    let name = failure_function(row_id);
+    sqlx::query(&format!(
+        "CREATE FUNCTION {name}() RETURNS trigger AS $$ \
+         BEGIN RAISE EXCEPTION 'injected admin revocation failure'; END; $$ LANGUAGE plpgsql"
+    ))
+    .execute(&app.db_pool)
+    .await
+    .expect("create failure function");
+    sqlx::query(&format!(
+        "CREATE TRIGGER {name} BEFORE UPDATE ON user_sessions \
+         FOR EACH ROW WHEN (OLD.user_id = '{row_id}') EXECUTE FUNCTION {name}()"
+    ))
+    .execute(&app.db_pool)
+    .await
+    .expect("create failure trigger");
+}
+
+async fn drop_revocation_failure(app: &TestApp, row_id: Uuid) {
+    let name = failure_function(row_id);
+    sqlx::query(&format!("DROP TRIGGER IF EXISTS {name} ON user_sessions"))
+        .execute(&app.db_pool)
+        .await
+        .expect("drop failure trigger");
+    sqlx::query(&format!("DROP FUNCTION IF EXISTS {name}()"))
+        .execute(&app.db_pool)
+        .await
+        .expect("drop failure function");
 }
 
 #[tokio::test]
@@ -313,5 +371,293 @@ async fn reactivation_allows_new_login_and_old_tokens_stay_revoked() {
         1,
         reactivate_audit_count(&app, admin.id, target.id).await,
         "reactivation uses user.update with action=reactivate"
+    );
+}
+
+#[tokio::test]
+async fn v4_deactivate_revokes_sessions_and_writes_audit() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "v4deactadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "v4deacttarget").await;
+    let first = v4_login(&app, &target).await;
+    let second = v4_login(&app, &target).await;
+    assert_eq!(StatusCode::OK, get_me_status(&app, &first).await);
+    assert_eq!(StatusCode::OK, get_me_status(&app, &second).await);
+
+    let version_before = token_version(&app, target.id).await;
+
+    let response = v4_set_active(&app, &admin_token, target.id, false).await;
+    assert_eq!(StatusCode::OK, response.status());
+
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &first).await,
+        "first target token is revoked"
+    );
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &second).await,
+        "second target token is revoked"
+    );
+
+    assert!(!is_active(&app, target.id).await, "target is inactive");
+    assert_eq!(
+        version_before + 1,
+        token_version(&app, target.id).await,
+        "token version is incremented exactly once"
+    );
+
+    let (total, revoked) = session_revocation_counts(&app, target.id).await;
+    assert!(total >= 2, "both logins created session rows");
+    assert_eq!(total, revoked, "every target session row is revoked");
+
+    assert_eq!(
+        1,
+        deactivate_audit_count(&app, admin.id, target.id).await,
+        "v4 writes the same user.deactivate audit row"
+    );
+}
+
+#[tokio::test]
+async fn v4_reactivate_keeps_version_and_revoked_sessions() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "v4reactadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "v4reacttarget").await;
+    let old_token = v4_login(&app, &target).await;
+    let version_before = token_version(&app, target.id).await;
+
+    let deactivate = v4_set_active(&app, &admin_token, target.id, false).await;
+    assert_eq!(StatusCode::OK, deactivate.status());
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &old_token).await
+    );
+
+    let (total_before, revoked_before) = session_revocation_counts(&app, target.id).await;
+    assert_eq!(total_before, revoked_before);
+
+    let reactivate = v4_set_active(&app, &admin_token, target.id, true).await;
+    assert_eq!(StatusCode::OK, reactivate.status());
+
+    assert!(is_active(&app, target.id).await, "target is active again");
+    assert_eq!(
+        version_before + 1,
+        token_version(&app, target.id).await,
+        "reactivation does not bump or lower the version"
+    );
+    assert_eq!(
+        (total_before, revoked_before),
+        session_revocation_counts(&app, target.id).await,
+        "reactivation does not restore revoked session rows"
+    );
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &old_token).await,
+        "pre-deactivation tokens stay invalid"
+    );
+
+    let new_token = v4_login(&app, &target).await;
+    assert_eq!(
+        StatusCode::OK,
+        get_me_status(&app, &new_token).await,
+        "the target can authenticate after reactivation"
+    );
+
+    assert_eq!(
+        1,
+        reactivate_audit_count(&app, admin.id, target.id).await,
+        "v4 reactivation records user.update with action=reactivate"
+    );
+}
+
+#[tokio::test]
+async fn v4_self_deactivation_is_forbidden() {
+    let app = spawn_app().await;
+    let member = register_member(&app, "v4selfmember").await;
+    let member_token = v4_login(&app, &member).await;
+    let member_version = token_version(&app, member.id).await;
+
+    let response = v4_set_active(&app, &member_token, member.id, false).await;
+    assert_eq!(
+        StatusCode::FORBIDDEN,
+        response.status(),
+        "a plain member cannot deactivate themselves"
+    );
+    assert!(is_active(&app, member.id).await);
+    assert_eq!(member_version, token_version(&app, member.id).await);
+    assert_eq!(StatusCode::OK, get_me_status(&app, &member_token).await);
+
+    let admin = register_member(&app, "v4selfadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+    let admin_version = token_version(&app, admin.id).await;
+
+    let response = v4_set_active(&app, &admin_token, admin.id, false).await;
+    assert_eq!(
+        StatusCode::FORBIDDEN,
+        response.status(),
+        "self-deactivation is denied even for a system admin"
+    );
+    assert!(is_active(&app, admin.id).await);
+    assert_eq!(admin_version, token_version(&app, admin.id).await);
+    assert_eq!(StatusCode::OK, get_me_status(&app, &admin_token).await);
+}
+
+#[tokio::test]
+async fn v4_non_admin_cannot_deactivate_another_user() {
+    let app = spawn_app().await;
+    let member = register_member(&app, "v4nonadmin").await;
+    let member_token = v4_login(&app, &member).await;
+
+    let target = register_member(&app, "v4nonadmintarget").await;
+    let target_version = token_version(&app, target.id).await;
+
+    let response = v4_set_active(&app, &member_token, target.id, false).await;
+    assert_eq!(StatusCode::FORBIDDEN, response.status());
+
+    assert!(is_active(&app, target.id).await, "target stays active");
+    assert_eq!(target_version, token_version(&app, target.id).await);
+}
+
+#[tokio::test]
+async fn v4_unknown_user_returns_not_found() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "v4unknownadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let missing = Uuid::new_v4();
+    let deactivate = v4_set_active(&app, &admin_token, missing, false).await;
+    assert_eq!(StatusCode::NOT_FOUND, deactivate.status());
+
+    let reactivate = v4_set_active(&app, &admin_token, missing, true).await;
+    assert_eq!(StatusCode::NOT_FOUND, reactivate.status());
+}
+
+#[tokio::test]
+async fn v4_last_active_system_admin_cannot_be_deactivated() {
+    let app = spawn_app().await;
+    let caller = register_member(&app, "lastadmincaller").await;
+    promote_to_system_admin(&app, caller.id).await;
+    let caller_token = v4_login(&app, &caller).await;
+
+    let target = register_member(&app, "lastadmintarget").await;
+    promote_to_system_admin(&app, target.id).await;
+    let target_version = token_version(&app, target.id).await;
+
+    // The caller's signed token still carries system_admin, but its database
+    // row is no longer counted. That leaves the target as the only active
+    // system_admin while still exercising the route as a system-admin caller.
+    set_role(&app, caller.id, "member").await;
+
+    let response = v4_set_active(&app, &caller_token, target.id, false).await;
+    assert_eq!(StatusCode::FORBIDDEN, response.status());
+    let body: serde_json::Value = response.json().await.expect("last-admin JSON");
+    let message = body["error"]["message"]
+        .as_str()
+        .expect("error message is a string");
+    assert!(
+        message.contains("last active system administrator"),
+        "clear last-admin message, got: {message}"
+    );
+
+    assert!(is_active(&app, target.id).await, "target stays active");
+    assert_eq!(
+        target_version,
+        token_version(&app, target.id).await,
+        "refused deactivation must not bump the version"
+    );
+}
+
+#[tokio::test]
+async fn v4_deactivation_db_failure_rolls_back() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "v4rollbackadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "v4rollbacktarget").await;
+    let target_token = v4_login(&app, &target).await;
+    assert_eq!(StatusCode::OK, get_me_status(&app, &target_token).await);
+    let version_before = token_version(&app, target.id).await;
+
+    install_revocation_failure(&app, target.id).await;
+    let response = v4_set_active(&app, &admin_token, target.id, false).await;
+    drop_revocation_failure(&app, target.id).await;
+
+    assert_eq!(
+        StatusCode::SERVICE_UNAVAILABLE,
+        response.status(),
+        "transaction failure is reported as 503"
+    );
+    assert!(
+        is_active(&app, target.id).await,
+        "user row update rolled back"
+    );
+    assert_eq!(
+        version_before,
+        token_version(&app, target.id).await,
+        "version bump rolled back"
+    );
+    let (_, revoked) = session_revocation_counts(&app, target.id).await;
+    assert_eq!(0, revoked, "no session row was revoked");
+    assert_eq!(
+        0,
+        deactivate_audit_count(&app, admin.id, target.id).await,
+        "rolled-back deactivations are not audited"
+    );
+    assert_eq!(
+        StatusCode::OK,
+        get_me_status(&app, &target_token).await,
+        "the old bearer survives the rollback"
+    );
+}
+
+#[tokio::test]
+async fn v4_deactivation_publish_failure_is_503_and_audited() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "v4pubfailadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "v4pubfailtarget").await;
+    let target_token = v4_login(&app, &target).await;
+    assert_eq!(StatusCode::OK, get_me_status(&app, &target_token).await);
+    let version_before = token_version(&app, target.id).await;
+
+    // Closing the pool makes only the publish step fail; the database still
+    // commits the deactivation and the audit row.
+    app.redis_pool.close();
+
+    let response = v4_set_active(&app, &admin_token, target.id, false).await;
+    assert_eq!(
+        StatusCode::SERVICE_UNAVAILABLE,
+        response.status(),
+        "publish failure must not be reported as 200 or 500"
+    );
+
+    assert!(!is_active(&app, target.id).await, "deactivation committed");
+    assert_eq!(
+        version_before + 1,
+        token_version(&app, target.id).await,
+        "version bump committed"
+    );
+    let (total, revoked) = session_revocation_counts(&app, target.id).await;
+    assert_eq!(total, revoked, "session revocation committed");
+    assert_eq!(
+        1,
+        deactivate_audit_count(&app, admin.id, target.id).await,
+        "the audit row exists even though the request returned 503"
+    );
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &target_token).await,
+        "database revocation still stops the token when Redis is unavailable"
     );
 }

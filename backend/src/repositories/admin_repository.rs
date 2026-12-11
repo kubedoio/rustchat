@@ -525,25 +525,41 @@ impl<'a> AdminRepository<'a> {
         Ok(user)
     }
 
-    /// Deactivate a user
-    pub async fn deactivate_user(&self, id: Uuid) -> ApiResult<()> {
-        sqlx::query("UPDATE users SET is_active = false, updated_at = NOW() WHERE id = $1")
-            .bind(id)
-            .execute(self.pool)
-            .await?;
-
-        Ok(())
-    }
-
-    /// Deactivate a user, bump their token version, and revoke every active
-    /// session in a single transaction.
-    ///
-    /// Deactivation must not leave a window where the user row is inactive but
-    /// issued tokens or session rows still validate. The version bump and row
-    /// revocation commit with `is_active = false`; the caller only publishes
-    /// the resulting version fence after commit. Returns the new token version.
+    /// Deactivate a user, bump the token version, and revoke every active
+    /// session in one transaction. Refuses to deactivate the final active
+    /// `system_admin`; the count runs under the locked row so concurrent
+    /// deactivations cannot race past the guard.
     pub async fn deactivate_user_and_revoke_sessions(&self, id: Uuid) -> ApiResult<i64> {
         let mut tx = self.pool.begin().await?;
+
+        let target: Option<(String, bool)> =
+            sqlx::query_as("SELECT role, is_active FROM users WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+        let Some((role, is_active)) = target else {
+            return Err(AppError::UserNotFound);
+        };
+
+        let is_system_admin = role
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|role| role == "system_admin");
+
+        if is_active && is_system_admin {
+            let active_admins: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM users WHERE is_active = true AND deleted_at IS NULL \
+                 AND role ~ '(^|[[:space:],])system_admin([[:space:],]|$)'",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+
+            if active_admins <= 1 {
+                return Err(AppError::Forbidden(
+                    "Cannot deactivate the last active system administrator".to_string(),
+                ));
+            }
+        }
 
         let new_version: Option<i64> = sqlx::query_scalar(
             r#"
