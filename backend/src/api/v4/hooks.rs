@@ -335,8 +335,14 @@ async fn delete_incoming_hook(
 ) -> ApiResult<Json<serde_json::Value>> {
     let id = parse_mm_or_uuid(&hook_id).ok_or_else(|| AppError::ValidationInvalidHookId)?;
 
-    // Check ownership/permission
-    if !can_manage_incoming_hook(&state, id, &auth).await? {
+    // Mattermost loads the hook before checking ownership, so an unknown id is
+    // a 404 for every caller while a known hook owned by someone else is a 403.
+    // Loading first keeps that split instead of collapsing both into 403.
+    let hook = IntegrationRepository::new(&state.db)
+        .get_incoming_webhook_by_id(id)
+        .await?
+        .ok_or_else(|| AppError::WebhookNotFound)?;
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) && hook.creator_id != auth.user_id {
         return Err(AppError::Forbidden(
             "Cannot delete this webhook".to_string(),
         ));
@@ -427,8 +433,13 @@ async fn delete_outgoing_hook(
 ) -> ApiResult<Json<serde_json::Value>> {
     let id = parse_mm_or_uuid(&hook_id).ok_or_else(|| AppError::ValidationInvalidHookId)?;
 
-    // Check ownership/permission
-    if !can_manage_outgoing_hook(&state, id, &auth).await? {
+    // See `delete_incoming_hook`: load first so unknown ids are 404 and
+    // foreign-owned hooks stay 403, matching Mattermost 9.5.
+    let hook = IntegrationRepository::new(&state.db)
+        .get_outgoing_webhook_by_id(id)
+        .await?
+        .ok_or_else(|| AppError::WebhookNotFound)?;
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) && hook.creator_id != auth.user_id {
         return Err(AppError::Forbidden(
             "Cannot delete this webhook".to_string(),
         ));

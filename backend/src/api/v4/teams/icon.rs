@@ -10,6 +10,7 @@ use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::parse_mm_or_uuid;
 use crate::models::Team;
+use crate::repositories::TeamRepository;
 
 pub async fn get_team_image(
     State(state): State<AppState>,
@@ -44,6 +45,14 @@ pub async fn update_team_icon(
     let team_uuid = parse_mm_or_uuid(&team_id).ok_or_else(|| AppError::InvalidTeamId)?;
 
     ensure_team_admin_or_system_manage(&state, team_uuid, &auth).await?;
+
+    // Mattermost's App.SetTeamIcon wraps a GetTeam failure as 400. RustChat
+    // deliberately returns 404 for an unknown team after the permission gate;
+    // this divergence is recorded in the capability manifest.
+    TeamRepository::new(&state.db)
+        .get_team_by_id(team_uuid)
+        .await?
+        .ok_or(AppError::TeamNotFound)?;
 
     const MAX_SIZE: usize = 1024 * 1024; // 1 MB
 
@@ -124,6 +133,14 @@ pub async fn delete_team_icon(
     let team_uuid = parse_mm_or_uuid(&team_id).ok_or_else(|| AppError::InvalidTeamId)?;
 
     ensure_team_admin_or_system_manage(&state, team_uuid, &auth).await?;
+
+    // Mattermost's App.RemoveTeamIcon wraps a GetTeam failure as 400. RustChat
+    // deliberately returns 404 for an unknown team after the permission gate;
+    // this divergence is recorded in the capability manifest.
+    TeamRepository::new(&state.db)
+        .get_team_by_id(team_uuid)
+        .await?
+        .ok_or(AppError::TeamNotFound)?;
 
     // Note: Currently only clearing the icon_path in database. Full object storage
     // cleanup for team icons is not yet implemented.
