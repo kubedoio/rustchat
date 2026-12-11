@@ -293,6 +293,35 @@ async fn trim_connection_events_deletes_oldest_first() {
 }
 
 #[tokio::test]
+async fn trim_connection_events_with_holes_keeps_exact_cap() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e3t1-trim-hole-user").await;
+    let store = RealtimeReplayStore::new(app.db_pool.clone(), retention());
+    let connection_id = Uuid::new_v4();
+
+    // 40 events below a backpressure hole, then a long run above it. A
+    // numeric cutoff (max_seq - cap) would delete 41 rows; the cap must retain
+    // exactly the newest 128 replayable rows instead.
+    let mut seqs: Vec<i64> = (1..=50).collect();
+    seqs.extend(60..=177);
+    store
+        .flush_connection(&flush_group(connection_id, user.id, 177, seqs))
+        .await
+        .expect("flush events with a hole");
+
+    let deleted = store
+        .trim_connection_events(connection_id, 128)
+        .await
+        .expect("trim to cap across a hole");
+    assert_eq!(deleted, 40);
+
+    let remaining = event_seqs(&app, connection_id).await;
+    assert_eq!(remaining.len(), 128);
+    assert_eq!(remaining.first(), Some(&41));
+    assert_eq!(remaining.last(), Some(&177));
+}
+
+#[tokio::test]
 async fn delete_expired_sessions_cascades_events() {
     let app = spawn_app().await;
     let user = create_test_user(&app.db_pool, "e3t1-expiry-user").await;

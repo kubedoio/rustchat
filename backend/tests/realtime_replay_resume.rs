@@ -32,14 +32,31 @@ fn replay_config() -> RealtimeReplayConfig {
 }
 
 fn replay_store(app: &TestApp, writer: Option<Arc<RealtimeReplayWriter>>) -> Arc<ConnectionStore> {
+    replay_store_with_config(app, writer, replay_config())
+}
+
+fn replay_store_with_config(
+    app: &TestApp,
+    writer: Option<Arc<RealtimeReplayWriter>>,
+    config: RealtimeReplayConfig,
+) -> Arc<ConnectionStore> {
     ConnectionStore::with_replay(
         CancellationToken::new(),
         Some(ReplayContext {
             pool: app.db_pool.clone(),
-            config: replay_config(),
+            config,
             writer,
         }),
     )
+}
+
+/// A pool that fails every query, used to keep the writer's queue unflushed so
+/// a test can observe the process-local assigned floor deterministically.
+fn unreachable_pool() -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(50))
+        .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/rustchat")
+        .expect("build lazy test pool")
 }
 
 fn durable_store(app: &TestApp) -> RealtimeReplayStore {
@@ -345,7 +362,7 @@ async fn queue_message_shadows_into_the_writer_without_waiting_for_a_flush() {
 
     let shutdown = CancellationToken::new();
     let writer = RealtimeReplayWriter::spawn(
-        app.db_pool.clone(),
+        unreachable_pool(),
         replay_config(),
         Some("node-test".to_string()),
         shutdown.clone(),
@@ -363,12 +380,11 @@ async fn queue_message_shadows_into_the_writer_without_waiting_for_a_flush() {
         Some(1)
     );
 
-    // The ring buffer still holds the message and the writer has it queued.
+    // The ring buffer still holds the message and the writer observed the
+    // sequence synchronously (its floor is updated before any flush).
     assert_eq!(created.state.get_missed_messages(0).len(), 1);
-    assert!(
-        writer.pending_events() >= 1,
-        "queue_message must shadow into the durable writer immediately"
-    );
+    let durable_id = Uuid::parse_str(&connection_id).expect("connection id is a uuid");
+    assert_eq!(writer.assigned_floor(durable_id), Some(1));
 
     shutdown.cancel();
     // Keep the handle alive so the writer task is not dropped before cancel.
@@ -397,7 +413,95 @@ async fn session_with_assigned_tail_but_no_rows_resyncs() {
     assert_eq!(outcome.source, ResumeSource::Fresh);
     assert!(outcome.missed.is_empty());
     let resync = outcome.resync.expect("expected a resync notice");
+    assert_eq!(resync.reason, "durable_watermark_behind");
+}
+
+#[tokio::test]
+async fn replay_longer_than_the_fetch_cap_resyncs_instead_of_truncating() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e3t3-cap-user").await;
+    let connection_id = Uuid::new_v4();
+
+    // Ten durable rows but the replay window can only fetch three. The resume
+    // must not hand back a prefix and seed above the rest.
+    seed_session(&app, connection_id, user.id, 10, 1..=10).await;
+    let config = RealtimeReplayConfig {
+        enabled: true,
+        flush_interval_ms: 3_600_000,
+        max_events_per_connection: 3,
+        ..RealtimeReplayConfig::default()
+    };
+    let store = replay_store_with_config(&app, None, config);
+
+    let outcome = store
+        .resume_or_create(Some(connection_id.to_string()), user.id, Some(0))
+        .await;
+
+    assert!(!outcome.is_resumed);
+    assert!(outcome.missed.is_empty());
+    let resync = outcome.resync.expect("expected a resync notice");
     assert_eq!(resync.reason, "durable_gap_truncated");
+    assert_eq!(resync.last_seq, Some(10));
+}
+
+#[tokio::test]
+async fn durable_rows_short_of_the_assigned_head_resync() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e3t3-short-tail-user").await;
+    let connection_id = Uuid::new_v4();
+
+    // Session assigned 10 but only 1..=5 reached durable storage.
+    seed_session(&app, connection_id, user.id, 10, 1..=5).await;
+    let store = replay_store(&app, None);
+
+    let outcome = store
+        .resume_or_create(Some(connection_id.to_string()), user.id, Some(2))
+        .await;
+
+    assert!(!outcome.is_resumed);
+    assert!(outcome.missed.is_empty());
+    let resync = outcome.resync.expect("expected a resync notice");
+    assert_eq!(resync.reason, "durable_watermark_behind");
+    assert_eq!(resync.last_seq, Some(5));
+}
+
+#[tokio::test]
+async fn unflushed_writer_floor_above_the_session_resyncs() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e3t3-floor-user").await;
+    let writer = RealtimeReplayWriter::spawn(
+        unreachable_pool(),
+        replay_config(),
+        None,
+        CancellationToken::new(),
+    );
+    let store = replay_store(&app, Some(writer));
+    let created = store.resume_or_create(None, user.id, None).await;
+    let connection_id = created.state.connection_id.clone();
+    let durable_id = Uuid::parse_str(&connection_id).expect("connection id is a uuid");
+
+    // Durable state exists but has not seen any event yet. Enough events are
+    // assigned in memory to evict the ring prefix, forcing the durable lookup,
+    // while the writer still holds them unflushed.
+    durable_store(&app)
+        .upsert_session(durable_id, user.id, Some("node-test"), 0)
+        .await
+        .expect("create durable session");
+    for seq in 1..=200 {
+        assert_eq!(
+            store.queue_message(&connection_id, json!({ "event": "posted", "seq": seq })),
+            Some(seq)
+        );
+    }
+
+    let outcome = store
+        .resume_or_create(Some(connection_id), user.id, Some(0))
+        .await;
+
+    assert!(!outcome.is_resumed);
+    assert!(outcome.missed.is_empty());
+    let resync = outcome.resync.expect("expected a resync notice");
+    assert_eq!(resync.reason, "durable_watermark_behind");
 }
 
 #[tokio::test]

@@ -107,8 +107,21 @@ Metrics (contract names):
   `durable_seq < requested_seq` with no gap, or an unserviceable tail yields
   `durable_watermark_behind`;
 - durable sessions preserve the same `connection_id` and verify `user_id`;
+- the session watermark and replay rows are read from one `REPEATABLE READ`
+  snapshot, and the fetch requests `limit + 1` so a capped prefix becomes
+  `durable_gap_truncated` instead of a silently truncated replay;
+- the writer keeps a process-local assigned floor per connection; a floor
+  above the session snapshot forces `durable_watermark_behind` (events are
+  queued/in flight and the snapshot cannot describe them), and the floor is
+  also included in `max(...) + 1` seeding;
+- a stored row run that stops short of `assigned_seq` (lost/unflushed tail) is
+  unserviceable and yields `durable_watermark_behind`;
 - replayed rows are not re-buffered into the ring buffer;
 - `queue_message` shadows every sequenced payload into the writer;
+- flag-off keeps the in-memory fast path, but a ring that cannot bridge the
+  requested sequence now returns `resync_required(replay_window_exceeded)`
+  instead of replaying a truncated stream; this is an intentional,
+  compatibility-reviewed safety change for both modes;
 - resume-failure resync is emitted **before** `hello` with the minimal additive
   payload `{ reason, connection_id, last_seq? }` and
   `realtime_replay_resync_required_total{reason}` is incremented per emission;
