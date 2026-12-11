@@ -6,7 +6,7 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::error::ApiResult;
+use crate::error::{ApiResult, AppError};
 use crate::models::email::{
     EmailEvent, EmailTemplateFamily, EmailTemplateVersion, MailProviderSettings, MailProviderType,
     NotificationWorkflow, TemplateVariable, TlsMode, WorkflowPolicy,
@@ -533,6 +533,49 @@ impl<'a> AdminRepository<'a> {
             .await?;
 
         Ok(())
+    }
+
+    /// Deactivate a user, bump their token version, and revoke every active
+    /// session in a single transaction.
+    ///
+    /// Deactivation must not leave a window where the user row is inactive but
+    /// issued tokens or session rows still validate. The version bump and row
+    /// revocation commit with `is_active = false`; the caller only publishes
+    /// the resulting version fence after commit. Returns the new token version.
+    pub async fn deactivate_user_and_revoke_sessions(&self, id: Uuid) -> ApiResult<i64> {
+        let mut tx = self.pool.begin().await?;
+
+        let new_version: Option<i64> = sqlx::query_scalar(
+            r#"
+            UPDATE users
+            SET is_active = false,
+                token_version = token_version + 1,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING token_version
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some(new_version) = new_version else {
+            return Err(AppError::UserNotFound);
+        };
+
+        sqlx::query(
+            r#"
+            UPDATE user_sessions
+            SET revoked_at = NOW(), revoked_reason = 'deactivate'
+            WHERE user_id = $1 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(new_version)
     }
 
     /// Reactivate a user
