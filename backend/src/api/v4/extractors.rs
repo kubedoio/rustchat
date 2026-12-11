@@ -8,7 +8,7 @@ use axum::{
 use uuid::Uuid;
 
 use crate::api::AppState;
-use crate::auth::middleware::{authenticate_claims, FromRef};
+use crate::auth::middleware::{authenticate_claims, authenticate_pat, FromRef};
 use crate::auth::policy::{AuthzResult, Permission, PolicyEngine};
 use crate::auth::{validate_token_with_policy, Claims};
 use crate::error::AppError;
@@ -66,48 +66,71 @@ where
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let app_state = AppState::from_ref(state);
 
-        let token = if let Some(auth_header) = parts.headers.get(AUTHORIZATION) {
+        // Track the transport: personal access tokens are Bearer-only, while
+        // the Token header, bare Authorization, and MMAUTHTOKEN cookie remain
+        // accepted only for session JWTs.
+        let (token, is_bearer) = if let Some(auth_header) = parts.headers.get(AUTHORIZATION) {
             let auth_str = auth_header
                 .to_str()
                 .map_err(|_| AppError::Unauthorized("Invalid authorization header".to_string()))?;
             if let Some(stripped) = auth_str.strip_prefix("Bearer ") {
-                stripped.trim()
+                (stripped.trim(), true)
             } else if let Some(stripped) = auth_str.strip_prefix("Token ") {
-                stripped.trim()
+                (stripped.trim(), false)
             } else {
-                auth_str.trim()
+                (auth_str.trim(), false)
             }
         } else if let Some(token_header) = parts.headers.get(HeaderName::from_static("token")) {
-            token_header
-                .to_str()
-                .map_err(|_| AppError::Unauthorized("Invalid token header".to_string()))?
-                .trim()
+            (
+                token_header
+                    .to_str()
+                    .map_err(|_| AppError::Unauthorized("Invalid token header".to_string()))?
+                    .trim(),
+                false,
+            )
         } else if let Some(cookie_header) = parts.headers.get(HeaderName::from_static("cookie")) {
             // Parse cookies to find MMAUTHTOKEN - used by img/video tags that can't send headers
             let cookie_str = cookie_header
                 .to_str()
                 .map_err(|_| AppError::Unauthorized("Invalid cookie header".to_string()))?;
 
-            cookie_str
+            let token = cookie_str
                 .split(';')
                 .map(|s| s.trim())
                 .find_map(|cookie| cookie.strip_prefix("MMAUTHTOKEN="))
-                .ok_or_else(|| AppError::Unauthorized("Missing MMAUTHTOKEN cookie".to_string()))?
+                .ok_or_else(|| AppError::Unauthorized("Missing MMAUTHTOKEN cookie".to_string()))?;
+            (token, false)
         } else {
             return Err(AppError::Unauthorized(
                 "Missing authorization header".to_string(),
             ));
         };
 
-        let token_data = validate_token_with_policy(
+        // Session JWTs keep the authoritative session-validation path. Only a
+        // Bearer value that is not a valid JWT may fall back to personal access
+        // token authentication; a stored but disabled/expired token is rejected.
+        match validate_token_with_policy(
             token,
             &app_state.jwt_secret,
             app_state.jwt_issuer.as_deref(),
             app_state.jwt_audience.as_deref(),
-        )?;
-        authenticate_claims(&app_state, &token_data.claims).await?;
-
-        Ok(MmAuthUser::from(token_data.claims))
+        ) {
+            Ok(token_data) => {
+                authenticate_claims(&app_state, &token_data.claims).await?;
+                Ok(MmAuthUser::from(token_data.claims))
+            }
+            Err(jwt_error) if is_bearer => match authenticate_pat(&app_state, token).await? {
+                Some(user) => Ok(MmAuthUser {
+                    user_id: user.user_id,
+                    email: user.email,
+                    role: user.role,
+                    org_id: user.org_id,
+                    sid: None,
+                }),
+                None => Err(jwt_error),
+            },
+            Err(jwt_error) => Err(jwt_error),
+        }
     }
 }
 
