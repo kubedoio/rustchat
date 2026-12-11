@@ -11,10 +11,11 @@ use uuid::Uuid;
 
 use crate::api::AppState;
 use crate::auth::{authenticate_claims, validate_token_with_policy, Claims};
+use crate::error::AppError;
 use crate::realtime::{
     ClientEnvelope, EventType, TypingCommandData, TypingEvent, WsBroadcast, WsEnvelope,
 };
-use crate::repositories::ChannelRepository;
+use crate::repositories::{ChannelRepository, SessionRepository};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionLimitExceeded {
@@ -37,6 +38,60 @@ pub struct WebSocketAuth {
     pub sid: Option<Uuid>,
     /// `users.token_version` at issue time. `None` for a legacy token.
     pub token_version: Option<i64>,
+}
+
+/// Backstop interval shared by v1 and v4 live sockets.
+pub const SESSION_REVALIDATION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
+pub enum SessionCheck {
+    Valid,
+    Close(u16, &'static str),
+    Unavailable,
+}
+
+/// Post-registration gate and five-minute backstop (skip on infrastructure).
+pub async fn check_socket_session(
+    state: &AppState,
+    user_id: Uuid,
+    sid: Option<Uuid>,
+    token_version: Option<i64>,
+) -> SessionCheck {
+    crate::realtime::hub::post_register_gate(user_id).await;
+    match crate::auth::middleware::ensure_user_access_active(state, user_id).await {
+        Ok(()) => {}
+        Err(AppError::ServiceUnavailable(_)) => return SessionCheck::Unavailable,
+        Err(_) => return SessionCheck::Close(4002, "Account deactivated"),
+    }
+    let Some((sid, ver)) = sid.zip(token_version) else {
+        return SessionCheck::Valid;
+    };
+    match crate::auth::middleware::validate_session(state, user_id, sid, ver).await {
+        Ok(()) => return SessionCheck::Valid,
+        Err(AppError::ServiceUnavailable(_)) => return SessionCheck::Unavailable,
+        Err(_) => {}
+    }
+    match SessionRepository::new(&state.db)
+        .get_session_for_user(sid, user_id, false)
+        .await
+    {
+        Ok(Some(session)) if version_change_reason(session.revoked_reason.as_deref()) => {
+            SessionCheck::Close(4003, "Token version changed")
+        }
+        Ok(_) => SessionCheck::Close(4001, "Session revoked"),
+        Err(_) => SessionCheck::Unavailable,
+    }
+}
+
+fn version_change_reason(reason: Option<&str>) -> bool {
+    reason.is_some_and(|reason| reason.contains("revoke_all") || reason.contains("password_"))
+}
+
+/// 503 for infrastructure failures, 401 otherwise.
+pub fn handshake_status(error: &AppError) -> u16 {
+    match error {
+        AppError::ServiceUnavailable(_) => 503,
+        _ => 401,
+    }
 }
 
 impl EnvelopeCommandOptions {
@@ -386,24 +441,33 @@ fn claims_to_websocket_auth(claims: Claims) -> Option<WebSocketAuth> {
 /// Signature/expiry/issuer checks run first, then `authenticate_claims`
 /// enforces the `user_sessions` row, `sess:{sid}` tombstone, `uver:{user_id}`
 /// version fence, active/non-deleted user, and `AUTH_SESSION_ENFORCEMENT` for
-/// legacy tokens. Nothing registers or sends `hello` unless this succeeds.
-pub async fn validate_auth_token(token: &str, state: &AppState) -> Option<WebSocketAuth> {
+/// legacy tokens. Invalid tokens return 401-class errors; infrastructure
+/// failures keep [`AppError::ServiceUnavailable`] so callers can answer 503.
+pub async fn validate_auth_token(token: &str, state: &AppState) -> Result<WebSocketAuth, AppError> {
     let token_data = validate_token_with_policy(
         token,
         &state.jwt_secret,
         state.jwt_issuer.as_deref(),
         state.jwt_audience.as_deref(),
     )
-    .ok()?;
+    .map_err(|_| AppError::Unauthorized("invalid token".to_string()))?;
 
-    authenticate_claims(state, &token_data.claims).await.ok()?;
+    authenticate_claims(state, &token_data.claims).await?;
     claims_to_websocket_auth(token_data.claims)
+        .ok_or_else(|| AppError::Unauthorized("invalid token claims".to_string()))
 }
 
-pub async fn validate_auth_context(token: Option<&str>, state: &AppState) -> Option<WebSocketAuth> {
+/// Validate an optional handshake token.
+///
+/// `Ok(None)` means no token was supplied; `Err` distinguishes invalid tokens
+/// (401-class) from infrastructure failures (503-class).
+pub async fn validate_auth_context(
+    token: Option<&str>,
+    state: &AppState,
+) -> Result<Option<WebSocketAuth>, AppError> {
     match token {
-        Some(token) => validate_auth_token(token, state).await,
-        None => None,
+        Some(token) => validate_auth_token(token, state).await.map(Some),
+        None => Ok(None),
     }
 }
 
@@ -702,6 +766,17 @@ async fn subscribe_default_scopes(state: &AppState, user_id: Uuid, subscribe_cha
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn handshake_error_and_version_mapping() {
+        assert_eq!(handshake_status(&AppError::Unauthorized("bad".into())), 401);
+        assert_eq!(
+            handshake_status(&AppError::ServiceUnavailable("down".into())),
+            503
+        );
+        assert!(version_change_reason(Some("revoke_all")));
+        assert!(!version_change_reason(Some("logout")));
+    }
 
     #[test]
     fn normalize_token_handles_prefixes() {

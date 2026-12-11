@@ -19,7 +19,9 @@ pub(crate) async fn authenticate_via_websocket(
             Ok(Some(Ok(Message::Text(text)))) => {
                 if let Some(challenge) = parse_authentication_challenge(&text) {
                     let valid_user = match websocket_core::normalize_auth_token(&challenge.token) {
-                        Some(token) => websocket_core::validate_auth_token(&token, state).await,
+                        Some(token) => websocket_core::validate_auth_token(&token, state)
+                            .await
+                            .ok(),
                         None => None,
                     };
 

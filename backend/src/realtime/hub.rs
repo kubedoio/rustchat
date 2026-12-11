@@ -12,6 +12,28 @@ use super::events::WsEnvelope;
 use super::websocket_actor::WsCommand;
 use crate::telemetry::metrics;
 
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub static GATE_USER: std::sync::Mutex<Option<Uuid>> = std::sync::Mutex::new(None);
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub static GATE_REACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test hook: block a socket after registration until the test releases it.
+#[cfg(debug_assertions)]
+pub async fn post_register_gate(user_id: Uuid) {
+    if *GATE_USER.lock().unwrap_or_else(|e| e.into_inner()) != Some(user_id) {
+        return;
+    }
+    GATE_REACHED.store(true, std::sync::atomic::Ordering::SeqCst);
+    while *GATE_USER.lock().unwrap_or_else(|e| e.into_inner()) == Some(user_id) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[cfg(not(debug_assertions))]
+pub async fn post_register_gate(_user_id: Uuid) {}
+
 /// Connection info for a WebSocket client
 #[derive(Debug, Clone)]
 pub struct ConnectionInfo {
@@ -458,15 +480,20 @@ impl WsHub {
         reason: &str,
     ) -> usize {
         let count = targets.len();
-        for (_, _, cmd_tx) in &targets {
-            let _ = timeout(
-                Duration::from_secs(2),
-                cmd_tx.send(WsCommand::Close(code, reason.to_string())),
-            )
-            .await;
-        }
-        for (user_id, connection_id, _) in targets {
-            self.remove_connection(user_id, connection_id).await;
+        for (user_id, connection_id, cmd_tx) in targets {
+            // Let the socket task flush the close frame and remove itself from
+            // the registry. Only a send that was never delivered is reaped here.
+            let delivered = matches!(
+                timeout(
+                    Duration::from_secs(2),
+                    cmd_tx.send(WsCommand::Close(code, reason.to_string())),
+                )
+                .await,
+                Ok(Ok(()))
+            );
+            if !delivered {
+                self.remove_connection(user_id, connection_id).await;
+            }
         }
         count
     }

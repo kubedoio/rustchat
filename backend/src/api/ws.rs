@@ -18,7 +18,7 @@ use tokio::time::Duration;
 use super::AppState;
 use crate::api::v4::websocket::map_envelope_to_mm;
 use crate::api::websocket_core::{self, EnvelopeCommandOptions};
-use crate::realtime::websocket_actor::WsCommand;
+use crate::realtime::websocket_actor::{close_codes, WsCommand};
 use crate::realtime::WsEnvelope;
 use crate::telemetry::metrics;
 
@@ -33,6 +33,13 @@ pub fn router(state: AppState) -> Router<AppState> {
 }
 
 /// WebSocket upgrade handler
+fn reject(status: u16) -> Response {
+    Response::builder()
+        .status(status)
+        .body("Unauthorized".into())
+        .unwrap()
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -48,13 +55,15 @@ async fn ws_handler(
     );
 
     let auth = match websocket_core::validate_auth_context(token.as_deref(), &state).await {
-        Some(auth) => auth,
-        None => {
+        Ok(Some(auth)) => auth,
+        Ok(None) => {
             tracing::warn!("WS Handshake failed: Invalid token");
-            return Response::builder()
-                .status(401)
-                .body("Unauthorized".into())
-                .unwrap();
+            return reject(401);
+        }
+        Err(error) => {
+            let status = websocket_core::handshake_status(&error);
+            tracing::warn!(status, "WS Handshake failed: token validation");
+            return reject(status);
         }
     };
 
@@ -62,10 +71,7 @@ async fn ws_handler(
     if let Err(err) = crate::auth::middleware::ensure_user_access_active(&state, auth.user_id).await
     {
         tracing::warn!(user_id = %auth.user_id, error = %err, "WS Handshake failed: user inactive or deleted");
-        return Response::builder()
-            .status(401)
-            .body("Unauthorized".into())
-            .unwrap();
+        return reject(401);
     }
 
     if websocket_core::enforce_connection_limit(&state, auth.user_id)
@@ -125,6 +131,31 @@ async fn handle_socket(
     websocket_core::register_presence_connection(&state, user_id, &connection_id_str).await;
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;
+
+    // Revalidate after registration: a revocation committed in the
+    // validation/registration gap must close before hello.
+    let early_close =
+        match websocket_core::check_socket_session(&state, user_id, auth.sid, auth.token_version)
+            .await
+        {
+            websocket_core::SessionCheck::Valid => None,
+            websocket_core::SessionCheck::Close(code, reason) => Some((code, reason)),
+            websocket_core::SessionCheck::Unavailable => Some((
+                close_codes::TRY_AGAIN_LATER,
+                "Session validation unavailable",
+            )),
+        };
+    if let Some((code, reason)) = early_close {
+        let _ = sender
+            .send(Message::Close(Some(CloseFrame {
+                code,
+                reason: reason.into(),
+            })))
+            .await;
+        state.ws_hub.remove_connection(user_id, connection_id).await;
+        websocket_core::handle_disconnect(&state, user_id, &connection_id_str).await;
+        return;
+    }
 
     let heartbeat_state = state.clone();
     let heartbeat_connection_id = connection_id_str.clone();
@@ -249,6 +280,37 @@ async fn handle_socket(
     let auth_expiry_sleep = tokio::time::sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
 
+    // Backstop for a revocation event that never arrives (pub/sub down).
+    // The task signals the existing send task, so the close frame path is
+    // identical to a hub-initiated close.
+    let revalidation_state = state.clone();
+    let revalidation_close = should_close_tx.clone();
+    let revalidation_sid = auth.sid;
+    let revalidation_ver = auth.token_version;
+    let revalidation_task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(websocket_core::SESSION_REVALIDATION_INTERVAL);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            match websocket_core::check_socket_session(
+                &revalidation_state,
+                user_id,
+                revalidation_sid,
+                revalidation_ver,
+            )
+            .await
+            {
+                websocket_core::SessionCheck::Close(code, reason) => {
+                    tracing::info!(user_id = %user_id, code, "Legacy websocket revalidation failed");
+                    let _ = revalidation_close.send(Some((code, reason.to_string())));
+                    break;
+                }
+                websocket_core::SessionCheck::Valid | websocket_core::SessionCheck::Unavailable => {
+                }
+            }
+        }
+    });
+
     // Wait for either task to complete, or for a shutdown command from the hub
     tokio::select! {
         _ = &mut send_task => {},
@@ -264,7 +326,6 @@ async fn handle_socket(
                 axum::extract::ws::close_code::POLICY,
                 "Authentication token expired".to_string(),
             )));
-            // Give send_task time to send the close frame
             let _ = tokio::time::timeout(tokio::time::Duration::from_millis(100), &mut send_task).await;
         },
         Some(cmd) = cmd_rx.recv() => {
@@ -282,6 +343,7 @@ async fn handle_socket(
         },
     }
 
+    revalidation_task.abort();
     if !send_task.is_finished() {
         send_task.abort();
     }

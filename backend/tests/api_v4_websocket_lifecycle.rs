@@ -4,11 +4,16 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde_json::json;
 use std::time::Duration;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, http::HeaderValue, Message as WsMessage},
+};
 use uuid::Uuid;
 
 use crate::common::{spawn_app, spawn_app_with_config, test_config};
 use rustchat::auth::jwt::create_token_with_policy;
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
+use rustchat::realtime::{GATE_REACHED, GATE_USER};
 
 mod common;
 
@@ -219,6 +224,85 @@ async fn websocket_legacy_token_follows_enforcement_flag() {
         "legacy sid-less token must be rejected when enforcement is on"
     );
     let _ = rejected.close(None).await;
+}
+
+#[tokio::test]
+async fn websocket_v1_logout_close_is_deterministic() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS v1 Close Org").await;
+    register_and_login(&app, org_id, "ws_v1_close", "ws_v1_close@example.com").await;
+
+    // The v1 send task used to exit before flushing the close frame when the
+    // hub dropped the broadcast sender. Loop enough times to catch the race.
+    for iteration in 0..20 {
+        let token = login_v4(&app, "ws_v1_close@example.com").await;
+        let mut ws = connect_ws_v1(&app, &token).await;
+        app.wait_for_event(&mut ws, "hello", 5000).await;
+
+        let response = app
+            .api_client
+            .post(format!("{}/api/v4/users/logout", app.address))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("logout request");
+        assert_eq!(StatusCode::OK, response.status());
+
+        assert_eq!(
+            Some(4001),
+            wait_for_close_code(&mut ws, 5000).await,
+            "iteration {iteration}: v1 logout must always deliver close 4001"
+        );
+    }
+}
+
+#[tokio::test]
+async fn websocket_revocation_after_registration_sends_no_hello() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Gap Org").await;
+    let (token, user_id) =
+        register_and_login(&app, org_id, "ws_gap_user", "ws_gap_user@example.com").await;
+
+    // Hold the socket after hub registration but before hello, then revoke the
+    // session. The post-registration check must close without hello.
+    *GATE_USER.lock().expect("gate lock") = Some(user_id);
+    GATE_REACHED.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    for _ in 0..100 {
+        if GATE_REACHED.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        GATE_REACHED.load(std::sync::atomic::Ordering::SeqCst),
+        "server never reached the post-registration gate"
+    );
+
+    let response = app
+        .api_client
+        .post(format!("{}/api/v4/users/logout", app.address))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("logout request");
+    assert_eq!(StatusCode::OK, response.status());
+
+    *GATE_USER.lock().expect("gate lock") = None;
+
+    let (hello_seen, close_code) = wait_for_hello_or_close(&mut ws, 3000).await;
+    assert!(
+        !hello_seen,
+        "revocation between validation and registration must suppress hello"
+    );
+    assert_eq!(
+        Some(4001),
+        close_code,
+        "the gated socket must close with 4001, not stay open"
+    );
 }
 
 #[tokio::test]
@@ -450,6 +534,57 @@ async fn mint_legacy_token(app: &common::TestApp, user_id: Uuid) -> String {
 
     create_token_with_policy(user_id, &email, &role, None, "test-secret", None, None, 1)
         .expect("mint legacy token")
+}
+
+/// Connect to the legacy `/api/ws` endpoint with a bearer token.
+async fn connect_ws_v1(app: &common::TestApp, token: &str) -> common::WsStream {
+    let ws_url = format!("{}/api/v1/ws", app.address.replacen("http://", "ws://", 1));
+    let mut request = ws_url
+        .into_client_request()
+        .expect("v1 websocket request should be valid");
+    request.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {token}")).expect("valid bearer header"),
+    );
+    let (ws_stream, _) = connect_async(request)
+        .await
+        .expect("v1 websocket connection should succeed");
+    ws_stream
+}
+
+/// Read until a hello text frame or close frame, whichever comes first.
+async fn wait_for_hello_or_close(
+    ws: &mut common::WsStream,
+    timeout_ms: u64,
+) -> (bool, Option<u16>) {
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return (false, None);
+        }
+        let timeout_left = deadline.saturating_duration_since(now);
+        let message = match tokio::time::timeout(timeout_left, ws.next()).await {
+            Ok(Some(Ok(message))) => message,
+            _ => return (false, None),
+        };
+        match message {
+            WsMessage::Text(text) => {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if parsed["event"] == "hello" {
+                        return (true, None);
+                    }
+                }
+            }
+            WsMessage::Close(frame) => {
+                return (
+                    false,
+                    Some(frame.map(|f| u16::from(f.code)).unwrap_or(1005)),
+                );
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Read frames until the server sends a close frame or the timeout elapses.
