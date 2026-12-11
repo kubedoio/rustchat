@@ -26,7 +26,7 @@ use crate::mattermost_compat::{
     id::{encode_mm_id, parse_mm_or_uuid},
     models as mm,
 };
-use crate::repositories::{PostRepository, UserRepository};
+use crate::repositories::{PostRepository, TeamRepository, UserRepository};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -392,6 +392,13 @@ pub async fn mark_all_read_internal(
 ) -> ApiResult<Json<serde_json::Value>> {
     let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
     let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
+
+    let team_repo = TeamRepository::new(&state.db);
+    if !team_repo.is_team_member(team_id, user_id).await? {
+        return Err(AppError::Forbidden(
+            "User is not a member of the team".to_string(),
+        ));
+    }
 
     let repo = PostRepository::new(state.db.clone());
     repo.mark_all_threads_read(user_id, team_id).await?;
