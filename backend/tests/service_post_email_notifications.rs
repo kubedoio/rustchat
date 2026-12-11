@@ -461,14 +461,22 @@ async fn throttle_is_scoped_per_channel() {
 async fn missing_template_does_not_fail_the_post() {
     let context = setup_context().await;
 
-    // Simulate a broken/missing template deployment. The enqueue must fail
-    // closed (no outbox row) without surfacing an error to the post write.
+    // Unpublish the family the offline_messages workflow currently selects
+    // (test users are tenantless, so the global tenant_id IS NULL row applies)
+    // and verify the enqueue still fails closed without failing the post write.
     sqlx::query(
-        "DELETE FROM email_template_versions WHERE family_id = '00000000-0000-0000-0000-000000000104'::uuid AND status = 'published'",
+        r#"
+        DELETE FROM email_template_versions
+        WHERE family_id = (
+            SELECT selected_template_family_id FROM notification_workflows
+            WHERE workflow_key = 'offline_messages' AND tenant_id IS NULL
+            ORDER BY tenant_id NULLS LAST LIMIT 1
+        ) AND status = 'published'
+        "#,
     )
     .execute(&context.app.db_pool)
     .await
-    .expect("failed to remove offline template");
+    .expect("failed to unpublish the workflow-selected template");
 
     let response = create_post(&context, "This post must still be created").await;
 
