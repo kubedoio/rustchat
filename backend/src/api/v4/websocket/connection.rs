@@ -118,7 +118,7 @@ pub(crate) async fn run_connection(
     // socket that reused the same actor connection id.
     let (hub_conn_id, mut hub_rx) = state
         .ws_hub
-        .add_connection_with_sid(user_id, username.clone(), sid, actor.cmd_tx())
+        .add_connection_with_close(user_id, username.clone(), sid, actor.close_signal())
         .await;
     let presence_connection_id = hub_conn_id.to_string();
     websocket_core::register_presence_connection(&state, user_id, &presence_connection_id).await;
@@ -284,8 +284,17 @@ pub(crate) async fn run_connection(
             }
 
             if actor_clone.send(mm_msg).is_err() {
+                // A full command queue is backpressure, not a terminal state.
+                // Keep the connection registered so the non-droppable close
+                // path can still deliver a revocation code.
                 metrics::record_ws_dropped("actor_send_failed", 1);
-                break;
+                debug!(
+                    connection_id = %replay_connection_id,
+                    "Dropping hub event because the actor command queue is full"
+                );
+                if !actor_clone.is_alive() {
+                    break;
+                }
             } else {
                 metrics::record_ws_message("sent", "hub_event");
             }
@@ -340,7 +349,7 @@ pub(crate) async fn run_connection(
                             "event": "resync_required",
                             "data": { "reason": reason }
                         });
-                        if let Err(e) = actor.send_raw(resync_msg) {
+                        if let Err(e) = actor.send_resync(resync_msg).await {
                             warn!(
                                 connection_id = %actor_connection_id,
                                 error = %e,

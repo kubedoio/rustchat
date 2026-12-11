@@ -134,6 +134,49 @@ pub struct CloseReason {
     pub reason: String,
 }
 
+/// Authoritative application close delivered on a dedicated watch channel.
+///
+/// Unlike the bounded command queue, a watch send cannot be dropped under
+/// backpressure: the latest close code stays visible to the actor, which
+/// writes that frame before tearing the socket down.
+#[derive(Debug, Clone)]
+pub struct CloseSignal {
+    pub code: u16,
+    pub reason: String,
+}
+
+#[cfg(debug_assertions)]
+pub static ACTOR_GATE_USER: std::sync::Mutex<Option<Uuid>> = std::sync::Mutex::new(None);
+#[cfg(debug_assertions)]
+pub static ACTOR_GATE_REACHED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Test-only injection: skip the next application close write so cleanup has
+/// to retry the pending close code.
+#[cfg(debug_assertions)]
+pub static FAIL_NEXT_CLOSE_WRITE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn close_write_injected_failure() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        FAIL_NEXT_CLOSE_WRITE.swap(false, Ordering::SeqCst)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+#[cfg(debug_assertions)]
+async fn actor_test_gate(user_id: Uuid) {
+    while *ACTOR_GATE_USER.lock().unwrap_or_else(|e| e.into_inner()) == Some(user_id) {
+        ACTOR_GATE_REACHED.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+#[cfg(not(debug_assertions))]
+async fn actor_test_gate(_user_id: Uuid) {}
+
 /// WebSocket Actor that manages a single connection
 pub struct WebSocketActor {
     /// Connection ID
@@ -147,6 +190,11 @@ pub struct WebSocketActor {
     store: Arc<ConnectionStore>,
     /// Channel for sending commands to the actor
     cmd_tx: mpsc::Sender<WsCommand>,
+    /// Non-droppable close signal (see [`CloseSignal`]).
+    close_tx: tokio::sync::watch::Sender<Option<CloseSignal>>,
+    /// Channel for sending internal events (e.g. queue-full resync) to the
+    /// connection loop.
+    event_tx: mpsc::Sender<WsEvent>,
     /// Channel for receiving events from the actor
     event_rx: Mutex<mpsc::Receiver<WsEvent>>,
     /// Last activity timestamp (for pong timeout)
@@ -186,6 +234,7 @@ impl WebSocketActor {
         // Create channels for actor communication
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_BUFFER_CAPACITY);
         let (event_tx, event_rx) = mpsc::channel(EVENT_BUFFER_CAPACITY);
+        let (close_tx, close_rx) = tokio::sync::watch::channel(None);
 
         let last_activity = Arc::new(std::sync::atomic::AtomicU64::new(
             Instant::now().elapsed().as_secs(),
@@ -204,7 +253,8 @@ impl WebSocketActor {
             state: state.clone(),
             store: store.clone(),
             cmd_rx,
-            event_tx,
+            close_rx,
+            event_tx: event_tx.clone(),
             last_activity: last_activity.clone(),
             is_closing: is_closing.clone(),
             user_id,
@@ -219,6 +269,8 @@ impl WebSocketActor {
             state,
             store,
             cmd_tx,
+            close_tx,
+            event_tx,
             event_rx: Mutex::new(event_rx),
             last_activity,
             is_closing,
@@ -236,18 +288,32 @@ impl WebSocketActor {
         (actor, missed_ws_messages)
     }
 
+    /// Tell the connection loop that a full command queue dropped an event so
+    /// it can ask the client to reconcile instead of silently losing state.
+    fn notify_queue_full(&self) {
+        let _ = emit_event(
+            &self.event_tx,
+            &self.connection_id,
+            WsEvent::ResyncRequired {
+                reason: "queue_full".to_string(),
+            },
+        );
+    }
+
     /// Send a message to the client
     pub fn send(&self, msg: mm::WebSocketMessage) -> Result<(), String> {
         if self.is_closing.load(Ordering::SeqCst) {
             return Err("Connection is closing".to_string());
         }
 
-        self.cmd_tx
-            .try_send(WsCommand::SendMessage(msg))
-            .map_err(|e| match e {
-                TrySendError::Full(_) => "Connection command queue is full".to_string(),
-                TrySendError::Closed(_) => "Connection is closed".to_string(),
-            })
+        match self.cmd_tx.try_send(WsCommand::SendMessage(msg)) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                self.notify_queue_full();
+                Err("Connection command queue is full".to_string())
+            }
+            Err(TrySendError::Closed(_)) => Err("Connection is closed".to_string()),
+        }
     }
 
     /// Send raw JSON to the client
@@ -256,20 +322,49 @@ impl WebSocketActor {
             return Err("Connection is closing".to_string());
         }
 
-        self.cmd_tx
-            .try_send(WsCommand::SendRaw(data))
-            .map_err(|e| match e {
-                TrySendError::Full(_) => "Connection command queue is full".to_string(),
-                TrySendError::Closed(_) => "Connection is closed".to_string(),
-            })
+        match self.cmd_tx.try_send(WsCommand::SendRaw(data)) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                self.notify_queue_full();
+                Err("Connection command queue is full".to_string())
+            }
+            Err(TrySendError::Closed(_)) => Err("Connection is closed".to_string()),
+        }
     }
 
-    /// Close the connection
+    /// Deliver a control message after the command queue drains.
+    ///
+    /// Unlike [`Self::send_raw`], this waits for space instead of emitting
+    /// another resync signal, so the connection loop can reliably deliver the
+    /// client-visible `resync_required` notification.
+    pub async fn send_resync(&self, data: serde_json::Value) -> Result<(), String> {
+        match timeout(
+            Duration::from_secs(10),
+            self.cmd_tx.send(WsCommand::SendRaw(data)),
+        )
+        .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err("Connection is closed".to_string()),
+            Err(_) => Err("Connection command queue did not drain".to_string()),
+        }
+    }
+
+    /// Close the connection without dropping the command under backpressure.
+    ///
+    /// The close travels on a watch channel so queue saturation cannot lose it;
+    /// the actor always writes this code before teardown.
     pub fn close(&self, code: u16, reason: &str) {
+        let _ = self.close_tx.send(Some(CloseSignal {
+            code,
+            reason: reason.to_string(),
+        }));
         self.is_closing.store(true, Ordering::SeqCst);
-        let _ = self
-            .cmd_tx
-            .try_send(WsCommand::Close(code, reason.to_string()));
+    }
+
+    /// Clone the non-droppable close signal for the connection hub.
+    pub fn close_signal(&self) -> tokio::sync::watch::Sender<Option<CloseSignal>> {
+        self.close_tx.clone()
     }
 
     /// Receive the next event from the actor
@@ -337,6 +432,7 @@ struct ActorTask {
     state: Arc<ConnectionState>,
     store: Arc<ConnectionStore>,
     cmd_rx: mpsc::Receiver<WsCommand>,
+    close_rx: tokio::sync::watch::Receiver<Option<CloseSignal>>,
     event_tx: mpsc::Sender<WsEvent>,
     #[allow(dead_code)]
     last_activity: Arc<std::sync::atomic::AtomicU64>,
@@ -358,10 +454,53 @@ impl ActorTask {
 
         // Track last pong time
         let last_pong = Arc::new(std::sync::Mutex::new(Instant::now()));
+        // Set once the application close frame has been written.
+        let mut close_written: Option<CloseSignal> = None;
 
         // Main event loop
         loop {
+            actor_test_gate(self.user_id).await;
+
             tokio::select! {
+                // Application close always wins over queued traffic and the
+                // periodic teardown check below.
+                biased;
+                close = self.close_rx.changed() => {
+                    let signal = self.close_rx.borrow_and_update().clone();
+                    match signal {
+                        Some(signal) => {
+                            let code = signal.code;
+                            let reason = signal.reason.clone();
+                            // Only remember the close as written when the
+                            // frame actually reached the sink; cleanup must
+                            // retry a pending code after a failed first write.
+                            let written = !close_write_injected_failure()
+                                && matches!(
+                                    timeout(
+                                        WRITE_WAIT,
+                                        ws_sink.send(Message::Close(Some(CloseFrame {
+                                            code,
+                                            reason: reason.clone().into(),
+                                        }))),
+                                    )
+                                    .await,
+                                    Ok(Ok(()))
+                                );
+                            let _ = emit_event(
+                                &event_tx,
+                                &event_connection_id,
+                                WsEvent::Closed(CloseReason { code, reason }),
+                            );
+                            if written {
+                                close_written = Some(signal);
+                            }
+                            break;
+                        }
+                        None if close.is_err() => break,
+                        None => {}
+                    }
+                }
+
                 // Handle incoming WebSocket messages
                 msg = ws_stream.next() => {
                     match msg {
@@ -589,7 +728,11 @@ impl ActorTask {
 
                 // Send periodic pings
                 _ = ping_interval.tick() => {
-                    if self.is_closing.load(Ordering::SeqCst) {
+                    // Never let the teardown check preempt a pending
+                    // application close; wait for the close branch instead.
+                    if self.is_closing.load(Ordering::SeqCst)
+                        && self.close_rx.borrow().is_none()
+                    {
                         break;
                     }
 
@@ -635,18 +778,26 @@ impl ActorTask {
         // Cleanup
         self.is_closing.store(true, Ordering::SeqCst);
 
-        // Send close frame for graceful shutdown (unless client already closed)
-        // This prevents "Connection reset without closing handshake" errors
-        let close_frame = CloseFrame {
-            code: close_codes::GOING_AWAY,
-            reason: "Connection ended".into(),
-        };
-        // Best-effort close frame - don't wait or error if it fails
-        let _ = timeout(
-            Duration::from_secs(1),
-            ws_sink.send(Message::Close(Some(close_frame))),
-        )
-        .await;
+        // A close that was signalled but not written (write failure, teardown
+        // race) still uses the contract code instead of a generic 1001.
+        if close_written.is_none() {
+            let (code, reason) = self
+                .close_rx
+                .borrow()
+                .clone()
+                .map(|signal| (signal.code, signal.reason))
+                .unwrap_or_else(|| (close_codes::GOING_AWAY, "Connection ended".to_string()));
+            // Best-effort close frame - don't wait or error if it fails.
+            // This prevents "Connection reset without closing handshake" errors.
+            let _ = timeout(
+                Duration::from_secs(1),
+                ws_sink.send(Message::Close(Some(CloseFrame {
+                    code,
+                    reason: reason.into(),
+                }))),
+            )
+            .await;
+        }
 
         // Mark connection as disconnected (but retain state for resumption)
         self.store.disconnect_connection(&self.connection_id);

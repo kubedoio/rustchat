@@ -285,18 +285,9 @@ async fn apply_event_with_retries(
     for attempt in 0..=RETRY_DELAYS.len() {
         match mark_revoked(redis, event.sid, event.user_id, event.current_version).await {
             Ok(()) => {
-                let (code, user_wide) = close_action(&event);
-                let closed = if user_wide {
-                    ws_hub
-                        .close_user_with_code(event.user_id, code, "session revoked")
-                        .await
-                } else {
-                    ws_hub
-                        .close_session_with_code(event.sid, code, "session revoked")
-                        .await
-                };
-                debug!(code, closed, "applied auth:revoke and closed local sockets");
-                return;
+                // A later success must not be reported as an exhausted retry.
+                last_error = None;
+                break;
             }
             Err(error) => {
                 last_error = Some(error);
@@ -307,12 +298,66 @@ async fn apply_event_with_retries(
         }
     }
 
-    let failures = REVOCATION_EVICTION_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
-    error!(
-        sid = %event.sid,
-        user_id = %event.user_id,
-        failures,
-        error = %last_error.map(|e| e.to_string()).unwrap_or_default(),
-        "failed to apply auth:revoke after retries"
-    );
+    // Closing a socket never depends on cache eviction succeeding: the event
+    // itself is authoritative, and a failed eviction is still retried later.
+    let (code, user_wide) = close_action(&event);
+    let closed = if user_wide {
+        ws_hub
+            .close_user_with_code(event.user_id, code, "session revoked")
+            .await
+    } else {
+        ws_hub
+            .close_session_with_code(event.sid, code, "session revoked")
+            .await
+    };
+    debug!(code, closed, "closed local sockets after auth:revoke");
+
+    if let Some(error) = last_error {
+        let failures = REVOCATION_EVICTION_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+        error!(
+            sid = %event.sid,
+            user_id = %event.user_id,
+            failures,
+            error = %error,
+            "failed to apply auth:revoke after retries"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn closes_sockets_even_when_tombstone_write_fails() {
+        // Port 1 refuses connections, so every `mark_revoked` attempt fails.
+        let redis = deadpool_redis::Config::from_url("redis://127.0.0.1:1/")
+            .create_pool(Some(deadpool_redis::Runtime::Tokio1))
+            .expect("build failing redis pool");
+        let hub = WsHub::new();
+        let user_id = Uuid::new_v4();
+        let sid = Uuid::new_v4();
+        let (close_tx, close_rx) = tokio::sync::watch::channel(None);
+        let (_conn, _rx) = hub
+            .add_connection_with_close(user_id, "u".to_string(), Some(sid), close_tx)
+            .await;
+
+        apply_event_with_retries(
+            &redis,
+            SessionRevoked {
+                sid,
+                user_id,
+                reason: Some("logout".to_string()),
+                current_version: None,
+            },
+            &hub,
+        )
+        .await;
+
+        assert_eq!(
+            Some(4001),
+            close_rx.borrow().as_ref().map(|signal| signal.code),
+            "an eviction failure must not block the authoritative close"
+        );
+    }
 }
