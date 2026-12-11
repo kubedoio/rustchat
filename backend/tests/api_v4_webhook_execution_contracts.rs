@@ -351,6 +351,89 @@ async fn incoming_webhook_execution_invalid_payload_returns_bad_request_without_
 }
 
 #[tokio::test]
+async fn incoming_webhook_execution_malformed_json_returns_bad_request_without_post() {
+    let f = spawn_fixture().await;
+    let (_, token, _) = create_hook(&f).await;
+
+    let response = f
+        .app
+        .api_client
+        .post(format!("{}/api/v4/hooks/{}", f.app.address, token))
+        .header("Content-Type", "application/json")
+        .body("{ this is not valid json")
+        .send()
+        .await
+        .expect("malformed payload request failed");
+
+    assert_eq!(
+        400,
+        response.status().as_u16(),
+        "syntactically malformed JSON is a bad request, not a server error"
+    );
+    assert_eq!(
+        0,
+        post_count(&f, f.channel).await,
+        "malformed JSON must not create a post"
+    );
+}
+
+#[tokio::test]
+async fn incoming_webhook_execution_disabled_token_returns_not_found_without_post() {
+    let f = spawn_fixture().await;
+    let (hook_id, token, _) = create_hook(&f).await;
+
+    sqlx::query("UPDATE incoming_webhooks SET is_active = false WHERE id = $1")
+        .bind(hook_id)
+        .execute(&f.app.db_pool)
+        .await
+        .expect("failed to disable hook");
+
+    let response = f
+        .app
+        .api_client
+        .post(format!("{}/api/v4/hooks/{}", f.app.address, token))
+        .json(&json!({"text": "disabled hook must not post"}))
+        .send()
+        .await
+        .expect("disabled token request failed");
+
+    assert_eq!(404, response.status().as_u16());
+    assert_eq!(
+        0,
+        post_count(&f, f.channel).await,
+        "a disabled token must not create a post"
+    );
+}
+
+#[tokio::test]
+async fn incoming_webhook_execution_deleted_token_returns_not_found_without_post() {
+    let f = spawn_fixture().await;
+    let (hook_id, token, _) = create_hook(&f).await;
+
+    sqlx::query("DELETE FROM incoming_webhooks WHERE id = $1")
+        .bind(hook_id)
+        .execute(&f.app.db_pool)
+        .await
+        .expect("failed to delete hook");
+
+    let response = f
+        .app
+        .api_client
+        .post(format!("{}/api/v4/hooks/{}", f.app.address, token))
+        .json(&json!({"text": "deleted hook must not post"}))
+        .send()
+        .await
+        .expect("deleted token request failed");
+
+    assert_eq!(404, response.status().as_u16());
+    assert_eq!(
+        0,
+        post_count(&f, f.channel).await,
+        "a deleted token must not create a post"
+    );
+}
+
+#[tokio::test]
 async fn incoming_webhook_execution_ignores_channel_override() {
     let f = spawn_fixture().await;
     expected_author(&f).await;
