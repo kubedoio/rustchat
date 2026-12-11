@@ -22,6 +22,7 @@ pub mod session_repository;
 pub mod system_repository;
 pub mod team_repository;
 pub mod terms_repository;
+pub mod token_repository;
 pub mod upload_repository;
 pub mod user_repository;
 
@@ -47,5 +48,6 @@ pub use session_repository::{SessionRepository, SessionWithUser};
 pub use system_repository::SystemRepository;
 pub use team_repository::TeamRepository;
 pub use terms_repository::TermsRepository;
+pub use token_repository::TokenRepository;
 pub use upload_repository::{UploadRepository, UploadSessionRow};
 pub use user_repository::UserRepository;
