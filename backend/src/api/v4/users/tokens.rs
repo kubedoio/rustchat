@@ -1,9 +1,7 @@
 //! Personal access token CRUD for the owning user; only hashes persist.
 
 use axum::{
-    body::Bytes,
-    extract::{Path, State},
-    http::HeaderMap,
+    extract::{rejection::JsonRejection, Path, State},
     response::Response,
     Json,
 };
@@ -12,7 +10,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{parse_body, status_ok, MmAuthUser};
+use super::{status_ok, MmAuthUser};
 use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
@@ -29,6 +27,10 @@ pub struct CreateTokenRequest {
 #[derive(Deserialize)]
 pub struct TokenIdRequest {
     pub token_id: String,
+}
+/// Map any axum JSON rejection to the 400 invalid-parameter contract.
+fn invalid_json_body<T>(payload: Result<Json<T>, JsonRejection>) -> ApiResult<Json<T>> {
+    payload.map_err(|_| AppError::BadRequest("Invalid token body".to_string()))
 }
 fn token_json(token: UserToken, secret: Option<String>) -> serde_json::Value {
     let mut value = serde_json::json!({
@@ -101,11 +103,10 @@ pub async fn create_token(
     State(state): State<AppState>,
     auth: MmAuthUser,
     Path(user_id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
+    payload: Result<Json<CreateTokenRequest>, JsonRejection>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let user_id = resolve_target_user(&user_id, &auth)?;
-    let input: CreateTokenRequest = parse_body(&headers, &body, "Invalid token body")?;
+    let Json(input) = invalid_json_body(payload)?;
     validate_description(&input.description)?;
     let expires_at = parse_expiry(input.expires_at)?;
     let mut bytes = [0u8; 32];
@@ -146,10 +147,9 @@ pub async fn get_token(
 pub async fn revoke_token(
     State(state): State<AppState>,
     auth: MmAuthUser,
-    headers: HeaderMap,
-    body: Bytes,
+    payload: Result<Json<TokenIdRequest>, JsonRejection>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let input: TokenIdRequest = parse_body(&headers, &body, "Invalid token body")?;
+    let Json(input) = invalid_json_body(payload)?;
     let token = load_token(&state, &auth, &input.token_id).await?;
     let deleted = TokenRepository::new(&state.db)
         .delete(token.id, token.user_id)
@@ -162,11 +162,10 @@ pub async fn revoke_token(
 async fn set_token_active(
     state: AppState,
     auth: MmAuthUser,
-    headers: HeaderMap,
-    body: Bytes,
+    payload: Result<Json<TokenIdRequest>, JsonRejection>,
     active: bool,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let input: TokenIdRequest = parse_body(&headers, &body, "Invalid token body")?;
+    let Json(input) = invalid_json_body(payload)?;
     let token = load_token(&state, &auth, &input.token_id).await?;
     let updated = TokenRepository::new(&state.db)
         .set_active(token.id, token.user_id, active)
@@ -179,18 +178,16 @@ async fn set_token_active(
 pub async fn disable_token(
     State(state): State<AppState>,
     auth: MmAuthUser,
-    headers: HeaderMap,
-    body: Bytes,
+    payload: Result<Json<TokenIdRequest>, JsonRejection>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    set_token_active(state, auth, headers, body, false).await
+    set_token_active(state, auth, payload, false).await
 }
 pub async fn enable_token(
     State(state): State<AppState>,
     auth: MmAuthUser,
-    headers: HeaderMap,
-    body: Bytes,
+    payload: Result<Json<TokenIdRequest>, JsonRejection>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    set_token_active(state, auth, headers, body, true).await
+    set_token_active(state, auth, payload, true).await
 }
 pub async fn token_501() -> ApiResult<Response> {
     Ok(unsupported("personal_access_tokens"))
