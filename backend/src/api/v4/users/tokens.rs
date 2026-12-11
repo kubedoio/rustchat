@@ -3,8 +3,7 @@
 //! tokens in the shared extractors even though this module only owns CRUD.
 
 use axum::{
-    extract::{rejection::JsonRejection, Path, State},
-    response::Response,
+    extract::{rejection::JsonRejection, Path, Query, State},
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -13,8 +12,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{status_ok, MmAuthUser};
-use crate::api::v4::stubs::unsupported;
 use crate::api::AppState;
+use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 use crate::models::session::{NewUserToken, UserToken};
@@ -30,10 +29,38 @@ pub struct CreateTokenRequest {
 pub struct TokenIdRequest {
     pub token_id: String,
 }
+#[derive(Deserialize)]
+pub struct SearchTokensRequest {
+    pub term: String,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TokenPageQuery {
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+const DEFAULT_PER_PAGE: i64 = 60;
+const MAX_PER_PAGE: i64 = 200;
+
+impl TokenPageQuery {
+    fn limit_offset(&self) -> (i64, i64) {
+        limit_offset(self.page, self.per_page)
+    }
+}
+
+fn limit_offset(page: Option<i64>, per_page: Option<i64>) -> (i64, i64) {
+    let per_page = per_page.unwrap_or(DEFAULT_PER_PAGE).clamp(1, MAX_PER_PAGE);
+    (per_page, page.unwrap_or(0).max(0).saturating_mul(per_page))
+}
+
 /// Map any axum JSON rejection to the 400 invalid-parameter contract.
 fn invalid_json_body<T>(payload: Result<Json<T>, JsonRejection>) -> ApiResult<Json<T>> {
     payload.map_err(|_| AppError::BadRequest("Invalid token body".to_string()))
 }
+
 fn token_json(token: UserToken, secret: Option<String>) -> serde_json::Value {
     let mut value = serde_json::json!({
         "id": encode_mm_id(token.id),
@@ -191,6 +218,45 @@ pub async fn enable_token(
 ) -> ApiResult<Json<serde_json::Value>> {
     set_token_active(state, auth, payload, true).await
 }
-pub async fn token_501() -> ApiResult<Response> {
-    Ok(unsupported("personal_access_tokens"))
+fn ensure_system_manage(auth: &MmAuthUser) -> ApiResult<()> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::Forbidden(
+            "Insufficient permissions to manage system settings".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn get_tokens(
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+    Query(page): Query<TokenPageQuery>,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    ensure_system_manage(&auth)?;
+    let (limit, offset) = page.limit_offset();
+    let rows = TokenRepository::new(&state.db)
+        .list_all(limit, offset)
+        .await?;
+    Ok(Json(
+        rows.into_iter().map(|row| token_json(row, None)).collect(),
+    ))
+}
+
+pub async fn search_tokens(
+    State(state): State<AppState>,
+    auth: MmAuthUser,
+    payload: Result<Json<SearchTokensRequest>, JsonRejection>,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    ensure_system_manage(&auth)?;
+    let Json(input) = invalid_json_body(payload)?;
+    if input.term.trim().is_empty() {
+        return Err(AppError::BadRequest("term is required".to_string()));
+    }
+    let (limit, offset) = limit_offset(input.page, input.per_page);
+    let rows = TokenRepository::new(&state.db)
+        .search_all(&input.term, limit, offset)
+        .await?;
+    Ok(Json(
+        rows.into_iter().map(|row| token_json(row, None)).collect(),
+    ))
 }

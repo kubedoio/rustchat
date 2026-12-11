@@ -124,7 +124,8 @@ pub use management::{
 
 // Re-exports from tokens module
 pub use tokens::{
-    create_token, disable_token, enable_token, get_token, get_user_tokens, revoke_token, token_501,
+    create_token, disable_token, enable_token, get_token, get_tokens, get_user_tokens,
+    revoke_token, search_tokens,
 };
 
 // Re-exports from channels_ext module
@@ -156,7 +157,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 
     let search_routes = Router::new()
         .route("/users/search", post(search_users))
-        .route("/users/tokens/search", post(token_501))
+        .route("/users/tokens/search", post(search_tokens))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rate_limit::search_ip_rate_limit,
@@ -300,7 +301,7 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/users/{user_id}/tokens",
             get(get_user_tokens).post(create_token),
         )
-        .route("/users/tokens", get(token_501))
+        .route("/users/tokens", get(get_tokens))
         .route("/users/tokens/revoke", post(revoke_token))
         .route("/users/tokens/{token_id}", get(get_token))
         .route("/users/tokens/disable", post(disable_token))
