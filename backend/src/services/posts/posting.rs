@@ -723,17 +723,17 @@ async fn enqueue_post_notification_emails(
             .await
         {
             Ok(outbox_id) => {
-                tracing::debug!(user_id = %recipient.user_id, %post_id, %outbox_id, workflow = workflow_key, "Notification email enqueued");
+                tracing::debug!(%post_id, %outbox_id, workflow = workflow_key, "Notification email enqueued");
             }
             Err(
                 EmailServiceError::WorkflowDisabled(_)
                 | EmailServiceError::UserOptedOut(_)
                 | EmailServiceError::RateLimited(_),
             ) => {
-                tracing::debug!(user_id = %recipient.user_id, %post_id, workflow = workflow_key, "Notification email skipped by workflow or preference");
+                tracing::debug!(%post_id, workflow = workflow_key, "Notification email skipped by workflow or preference");
             }
             Err(error) => {
-                tracing::warn!(user_id = %recipient.user_id, %post_id, workflow = workflow_key, %error, "Failed to enqueue notification email");
+                tracing::warn!(%post_id, workflow = workflow_key, %error, "Failed to enqueue notification email");
             }
         }
     }

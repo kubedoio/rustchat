@@ -164,8 +164,8 @@ impl EmailService {
         .await?;
 
         info!(
-            "Email enqueued: id={}, workflow={}, recipient={}",
-            outbox_id, workflow_key, recipient_email
+            "Email enqueued: id={}, workflow={}",
+            outbox_id, workflow_key
         );
 
         Ok(outbox_id)
