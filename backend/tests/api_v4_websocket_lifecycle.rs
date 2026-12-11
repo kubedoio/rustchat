@@ -435,6 +435,11 @@ async fn websocket_backstop_retries_transient_validation_failures() {
         wait_for_close_code(&mut ws, 2500).await.is_none(),
         "a transient validation failure must not close the socket"
     );
+    assert_eq!(
+        1,
+        app.state.ws_hub.user_connection_count(user_id).await,
+        "a transient outage must leave the socket registered for the next tick"
+    );
 }
 
 #[tokio::test]
@@ -556,6 +561,48 @@ async fn websocket_backstop_closes_a_version_only_bump_with_4003() {
         Some(4003),
         wait_for_close_code(&mut ws, 5000).await,
         "a version-only bump must use the token-version close code"
+    );
+}
+
+#[tokio::test]
+async fn backstop_tombstone_closes_during_database_outage() {
+    std::env::set_var("RUSTCHAT_WS_REVALIDATION_INTERVAL_SECS", "1");
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Tombstone Outage Org").await;
+    let (token, user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_tombstone_outage",
+        "ws_tombstone_outage@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    // Persist-only revocation visible through Redis while the session row
+    // stays active, then take PostgreSQL away entirely.
+    let sid: Uuid = sqlx::query_scalar(
+        "SELECT id FROM user_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("latest session id");
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    let _: () = deadpool_redis::redis::cmd("SET")
+        .arg(session_cache_key(sid))
+        .arg(REVOKED_MARKER)
+        .query_async(&mut conn)
+        .await
+        .expect("write tombstone");
+    app.db_pool.close().await;
+
+    assert_eq!(
+        Some(4001),
+        wait_for_close_code(&mut ws, 5000).await,
+        "a tombstone must close the socket even when PostgreSQL is unavailable"
     );
 }
 

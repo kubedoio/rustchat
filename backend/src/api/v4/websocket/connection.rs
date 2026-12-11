@@ -299,6 +299,7 @@ pub(crate) async fn run_connection(
     let auth_expiry_sleep = sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
     let mut revalidation = tokio::time::interval(websocket_core::revalidation_interval());
+    revalidation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     revalidation.tick().await;
 
     // Handle events from WebSocket actor

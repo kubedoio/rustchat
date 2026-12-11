@@ -262,6 +262,7 @@ async fn handle_socket(
     let auth_expiry_sleep = tokio::time::sleep(token_ttl);
     tokio::pin!(auth_expiry_sleep);
     let mut revalidation = tokio::time::interval(websocket_core::revalidation_interval());
+    revalidation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     revalidation.tick().await;
 
     // Wait for either task to complete, a shutdown command, or the periodic
