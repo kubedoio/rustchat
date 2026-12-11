@@ -103,15 +103,29 @@ pub async fn revoke_session_and_publish(
     Ok(())
 }
 
+pub enum RevokeAllError {
+    /// Nothing was committed, so the revocation did not happen.
+    NotCommitted(AppError),
+    /// The transaction committed; only the post-commit version fence failed.
+    /// The caller must still audit the durable revocation before returning the
+    /// publish error.
+    Committed { revoked: u64, error: AppError },
+}
+
 pub async fn revoke_all_sessions_and_publish(
     state: &AppState,
     user_id: Uuid,
     reason: &str,
-) -> Result<u64, AppError> {
+) -> Result<u64, RevokeAllError> {
     let active_sids = SessionRepository::new(&state.db)
         .list_active_for_user(user_id)
         .await
-        .map_err(|e| revocation_unavailable(e, "list active sessions for revoke-all"))?
+        .map_err(|e| {
+            RevokeAllError::NotCommitted(revocation_unavailable(
+                e,
+                "list active sessions for revoke-all",
+            ))
+        })?
         .into_iter()
         .map(|session| session.id)
         .collect::<Vec<_>>();
@@ -122,13 +136,19 @@ pub async fn revoke_all_sessions_and_publish(
     for sid in &active_sids {
         publish_revoke(&state.redis, *sid, user_id, reason, None)
             .await
-            .map_err(|e| revocation_unavailable(e, "revoke-all tombstone"))?;
+            .map_err(|e| {
+                RevokeAllError::NotCommitted(revocation_unavailable(e, "revoke-all tombstone"))
+            })?;
     }
 
     let (new_version, revoked_sids) = SessionRepository::new(&state.db)
         .revoke_all_and_bump(user_id, reason)
         .await
-        .map_err(|e| revocation_unavailable(e, "revoke-all transaction"))?;
+        .map_err(|e| {
+            RevokeAllError::NotCommitted(revocation_unavailable(e, "revoke-all transaction"))
+        })?;
+
+    let revoked = revoked_sids.len() as u64;
 
     // Move the version fence on every node independently of the per-sid
     // tombstones. This also covers a session created between the pre-fetch and
@@ -141,9 +161,12 @@ pub async fn revoke_all_sessions_and_publish(
         Some(new_version),
     )
     .await
-    .map_err(|e| revocation_unavailable(e, "revoke-all version fence"))?;
+    .map_err(|e| RevokeAllError::Committed {
+        revoked,
+        error: revocation_unavailable(e, "revoke-all version fence"),
+    })?;
 
-    Ok(revoked_sids.len() as u64)
+    Ok(revoked)
 }
 
 /// Map a password-change transaction failure to 503.

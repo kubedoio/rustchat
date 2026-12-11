@@ -123,6 +123,16 @@ impl<'a> SessionRepository<'a> {
         reason: &str,
     ) -> Result<(i64, Vec<Uuid>), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
+        // Lock order is `users` then `user_sessions`, matching
+        // `bump_version_and_revoke_all_tx` used by password changes. Reversing
+        // it lets a concurrent revoke-all and password change deadlock.
+        let token_version: i64 = sqlx::query_scalar(
+            r#"UPDATE users SET token_version = token_version + 1
+               WHERE id = $1 RETURNING token_version"#,
+        )
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
         let sids: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT id FROM user_sessions
                WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
@@ -130,13 +140,6 @@ impl<'a> SessionRepository<'a> {
         )
         .bind(user_id)
         .fetch_all(&mut *tx)
-        .await?;
-        let token_version: i64 = sqlx::query_scalar(
-            r#"UPDATE users SET token_version = token_version + 1
-               WHERE id = $1 RETURNING token_version"#,
-        )
-        .bind(user_id)
-        .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
             r#"UPDATE user_sessions SET revoked_at = NOW(), revoked_reason = $2

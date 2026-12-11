@@ -18,7 +18,7 @@ use crate::repositories::{SessionRepository, UserRepository};
 use crate::services::audit::{audit, AuditAction};
 use crate::services::session_revocation::{
     record_logout_audit, revoke_all_sessions_and_publish, revoke_current_session,
-    revoke_session_and_publish,
+    revoke_session_and_publish, RevokeAllError,
 };
 
 #[derive(Deserialize)]
@@ -374,15 +374,35 @@ async fn revoke_all_for_target(
 ) -> ApiResult<Json<serde_json::Value>> {
     ensure_user_exists(state, target).await?;
 
-    let count = revoke_all_sessions_and_publish(state, target, "revoke_all").await?;
-    record_session_audit(
-        state,
-        auth.user_id,
-        AuditAction::SessionRevokeAll,
-        "user",
-        target,
-        serde_json::json!({ "revoked_sessions": count }),
-    )
-    .await;
-    Ok(super::status_ok())
+    match revoke_all_sessions_and_publish(state, target, "revoke_all").await {
+        Ok(count) => {
+            record_session_audit(
+                state,
+                auth.user_id,
+                AuditAction::SessionRevokeAll,
+                "user",
+                target,
+                serde_json::json!({ "revoked_sessions": count }),
+            )
+            .await;
+            Ok(super::status_ok())
+        }
+        Err(RevokeAllError::Committed { revoked, error }) => {
+            // The transaction committed, so the sessions are durably revoked
+            // even though the cross-node fence failed and the caller gets a
+            // 503. Audit the committed revocation before returning the error;
+            // the audit write itself stays best-effort.
+            record_session_audit(
+                state,
+                auth.user_id,
+                AuditAction::SessionRevokeAll,
+                "user",
+                target,
+                serde_json::json!({ "revoked_sessions": revoked }),
+            )
+            .await;
+            Err(error)
+        }
+        Err(RevokeAllError::NotCommitted(error)) => Err(error),
+    }
 }
