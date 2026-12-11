@@ -143,6 +143,10 @@ pub struct Config {
     #[serde(default)]
     pub retention: RetentionJobConfig,
 
+    /// Durable realtime replay configuration (ADR-009).
+    #[serde(default)]
+    pub realtime_replay: RealtimeReplayConfig,
+
     /// AI agent runtime configuration (LLM providers and tools).
     #[serde(default)]
     pub agents: AgentRuntimeConfig,
@@ -319,6 +323,67 @@ impl Default for RetentionJobConfig {
             orphan_scan_min_age_seconds: default_orphan_scan_min_age_seconds(),
         }
     }
+}
+
+/// Durable realtime replay configuration (ADR-009).
+///
+/// Defaults to disabled so the in-memory path remains the hot path until an
+/// operator flips `REALTIME_REPLAY_ENABLED` after burn-in. Env overrides are
+/// applied by `Config::apply_realtime_replay_env_overrides`, which accepts both
+/// the bare `REALTIME_REPLAY_*` names and `RUSTCHAT_REALTIME_REPLAY_*`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RealtimeReplayConfig {
+    /// Master switch for the durable replay shadow.
+    #[serde(default = "default_realtime_replay_enabled")]
+    pub enabled: bool,
+
+    /// How long durable replay state is retained, in hours.
+    #[serde(default = "default_realtime_replay_retention_hours")]
+    pub retention_hours: u64,
+
+    /// Cap on persisted events per connection.
+    #[serde(default = "default_realtime_replay_max_events_per_connection")]
+    pub max_events_per_connection: i64,
+
+    /// Maximum unflushed tail age before a flush, in milliseconds.
+    #[serde(default = "default_realtime_replay_flush_interval_ms")]
+    pub flush_interval_ms: u64,
+
+    /// Rows per flush batch.
+    #[serde(default = "default_realtime_replay_flush_batch")]
+    pub flush_batch: usize,
+}
+
+impl Default for RealtimeReplayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_realtime_replay_enabled(),
+            retention_hours: default_realtime_replay_retention_hours(),
+            max_events_per_connection: default_realtime_replay_max_events_per_connection(),
+            flush_interval_ms: default_realtime_replay_flush_interval_ms(),
+            flush_batch: default_realtime_replay_flush_batch(),
+        }
+    }
+}
+
+fn default_realtime_replay_enabled() -> bool {
+    false
+}
+
+fn default_realtime_replay_retention_hours() -> u64 {
+    24
+}
+
+fn default_realtime_replay_max_events_per_connection() -> i64 {
+    10_000
+}
+
+fn default_realtime_replay_flush_interval_ms() -> u64 {
+    250
+}
+
+fn default_realtime_replay_flush_batch() -> usize {
+    128
 }
 
 /// Calls plugin configuration
@@ -1013,6 +1078,30 @@ impl Config {
         apply_retention_env_overrides_to(&mut self.retention)
     }
 
+    /// Apply durable replay env overrides.
+    ///
+    /// Accepts both the bare `REALTIME_REPLAY_*` contract names and the
+    /// `RUSTCHAT_REALTIME_REPLAY_*` deployment prefix. The bare name wins when
+    /// both are set, matching the contract documentation.
+    fn apply_realtime_replay_env_overrides(&mut self) -> anyhow::Result<()> {
+        if let Some((name, raw)) = env_prefer_bare("REALTIME_REPLAY_ENABLED") {
+            self.realtime_replay.enabled = parse_bool_env(&name, &raw)?;
+        }
+        if let Some((name, raw)) = env_prefer_bare("REALTIME_REPLAY_RETENTION_HOURS") {
+            self.realtime_replay.retention_hours = parse_u64_env(&name, &raw)?;
+        }
+        if let Some((name, raw)) = env_prefer_bare("REALTIME_REPLAY_MAX_EVENTS_PER_CONNECTION") {
+            self.realtime_replay.max_events_per_connection = parse_i64_env(&name, &raw)?;
+        }
+        if let Some((name, raw)) = env_prefer_bare("REALTIME_REPLAY_FLUSH_INTERVAL_MS") {
+            self.realtime_replay.flush_interval_ms = parse_u64_env(&name, &raw)?;
+        }
+        if let Some((name, raw)) = env_prefer_bare("REALTIME_REPLAY_FLUSH_BATCH") {
+            self.realtime_replay.flush_batch = parse_usize_env(&name, &raw)?;
+        }
+        Ok(())
+    }
+
     /// Read the bare `AUTH_SESSION_ENFORCEMENT` variable.
     ///
     /// The `config` crate handles `RUSTCHAT_AUTH_SESSION_ENFORCEMENT`; this
@@ -1092,6 +1181,7 @@ impl Config {
         settings.apply_messaging_env_overrides()?;
         settings.apply_compatibility_env_overrides()?;
         settings.apply_retention_env_overrides()?;
+        settings.apply_realtime_replay_env_overrides()?;
         settings.apply_auth_env_overrides()?;
         settings.apply_agent_env_overrides()?;
         settings.apply_integrations_env_overrides()?;
@@ -1254,6 +1344,18 @@ fn apply_retention_env_overrides_to(retention: &mut RetentionJobConfig) -> anyho
     Ok(())
 }
 
+/// Read `bare` first, then `RUSTCHAT_<bare>`.
+///
+/// Returns the variable name that supplied the value so parse errors point at
+/// the operator's actual setting.
+fn env_prefer_bare(bare: &str) -> Option<(String, String)> {
+    if let Ok(raw) = std::env::var(bare) {
+        return Some((bare.to_string(), raw));
+    }
+    let prefixed = format!("RUSTCHAT_{bare}");
+    std::env::var(&prefixed).ok().map(|raw| (prefixed, raw))
+}
+
 fn parse_bool_env(name: &str, raw: &str) -> anyhow::Result<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
@@ -1278,6 +1380,18 @@ fn parse_u64_env(name: &str, raw: &str) -> anyhow::Result<u64> {
     raw.trim()
         .parse::<u64>()
         .map_err(|e| anyhow!("invalid u64 for {}: {} ({})", name, raw, e))
+}
+
+fn parse_i64_env(name: &str, raw: &str) -> anyhow::Result<i64> {
+    raw.trim()
+        .parse::<i64>()
+        .map_err(|e| anyhow!("invalid i64 for {}: {} ({})", name, raw, e))
+}
+
+fn parse_usize_env(name: &str, raw: &str) -> anyhow::Result<usize> {
+    raw.trim()
+        .parse::<usize>()
+        .map_err(|e| anyhow!("invalid usize for {}: {} ({})", name, raw, e))
 }
 
 fn parse_csv_list(raw: &str) -> Vec<String> {

@@ -234,6 +234,7 @@ pub fn test_config() -> Config {
             mobile_sso_code_exchange: true,
         },
         retention: RetentionJobConfig::default(),
+        realtime_replay: Default::default(),
         agents: Default::default(),
         integrations: Default::default(),
     }

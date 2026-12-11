@@ -4,9 +4,9 @@
 //! and business-critical operations.
 
 use prometheus::{
-    register_counter, register_gauge, register_gauge_vec, register_histogram,
-    register_int_counter_vec, register_int_gauge, Counter, Gauge, Histogram, IntCounterVec,
-    IntGauge,
+    register_counter, register_gauge, register_gauge_vec, register_histogram, register_int_counter,
+    register_int_counter_vec, register_int_gauge, Counter, Gauge, Histogram, IntCounter,
+    IntCounterVec, IntGauge,
 };
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -266,6 +266,76 @@ pub static RAG_SEARCH_DURATION: LazyLock<Histogram> = LazyLock::new(|| {
     .expect("metric can be created")
 });
 
+// ==================== Realtime Replay Metrics ====================
+// Names come from the E3 realtime-delivery contract (§6) and are deliberately
+// not prefixed with `rustchat_` so dashboards can use the contract names
+// verbatim. No user/connection labels: cardinality stays bounded.
+
+/// Time spent flushing one durable replay batch.
+pub static REALTIME_REPLAY_FLUSH_DURATION: LazyLock<Histogram> = LazyLock::new(|| {
+    register_histogram!(
+        "realtime_replay_flush_duration_seconds",
+        "Durable realtime replay flush duration in seconds",
+        vec![0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
+    )
+    .expect("metric can be created")
+});
+
+/// Events waiting in the per-process replay writer queue.
+pub static REALTIME_REPLAY_QUEUE_DEPTH: LazyLock<IntGauge> = LazyLock::new(|| {
+    register_int_gauge!(
+        "realtime_replay_queue_depth",
+        "Events queued for durable realtime replay"
+    )
+    .expect("metric can be created")
+});
+
+/// Unflushed events dropped by backpressure or a failed flush.
+pub static REALTIME_REPLAY_DROPPED_TAIL: LazyLock<IntCounter> = LazyLock::new(|| {
+    register_int_counter!(
+        "realtime_replay_dropped_tail_total",
+        "Unflushed realtime replay events dropped"
+    )
+    .expect("metric can be created")
+});
+
+/// `resync_required` emissions by reason.
+pub static REALTIME_REPLAY_RESYNC_REQUIRED: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    register_int_counter_vec!(
+        "realtime_replay_resync_required_total",
+        "Realtime resync_required events by reason",
+        &["reason"]
+    )
+    .expect("metric can be created")
+});
+
+/// Assigned-but-not-yet-durable events after the last successful flush.
+pub static REALTIME_REPLAY_DURABLE_LAG: LazyLock<IntGauge> = LazyLock::new(|| {
+    register_int_gauge!(
+        "realtime_replay_durable_lag_events",
+        "Assigned realtime events not yet durably persisted"
+    )
+    .expect("metric can be created")
+});
+
+/// Durable replay sessions removed by the retention job.
+pub static REALTIME_REPLAY_SESSIONS_PRUNED: LazyLock<IntCounter> = LazyLock::new(|| {
+    register_int_counter!(
+        "realtime_replay_sessions_pruned_total",
+        "Expired realtime replay sessions pruned"
+    )
+    .expect("metric can be created")
+});
+
+/// Durable replay events removed by retention trimming.
+pub static REALTIME_REPLAY_EVENTS_PRUNED: LazyLock<IntCounter> = LazyLock::new(|| {
+    register_int_counter!(
+        "realtime_replay_events_pruned_total",
+        "Realtime replay events pruned"
+    )
+    .expect("metric can be created")
+});
+
 // ==================== Helper Functions ====================
 
 /// Record an HTTP request metric
@@ -314,6 +384,45 @@ pub fn record_rate_limit_hit(endpoint: &str, limit_type: &str) {
     RATE_LIMIT_HITS_TOTAL
         .with_label_values(&[endpoint, limit_type])
         .inc();
+}
+
+/// Record one durable replay flush.
+///
+/// `batch_size` is the number of events handed to the flush; empty batches are
+/// not observed so latency quantiles only reflect real work.
+pub fn record_realtime_replay_flush(duration: std::time::Duration, batch_size: usize) {
+    if batch_size == 0 {
+        return;
+    }
+    REALTIME_REPLAY_FLUSH_DURATION.observe(duration.as_secs_f64());
+}
+
+/// Set the durable replay writer queue depth.
+pub fn set_realtime_replay_queue_depth(depth: i64) {
+    REALTIME_REPLAY_QUEUE_DEPTH.set(depth.max(0));
+}
+
+/// Record dropped unflushed replay events.
+pub fn record_realtime_replay_dropped(count: u64) {
+    REALTIME_REPLAY_DROPPED_TAIL.inc_by(count);
+}
+
+/// Record a `resync_required` emission for a fixed reason vocabulary.
+pub fn record_realtime_replay_resync(reason: &str) {
+    REALTIME_REPLAY_RESYNC_REQUIRED
+        .with_label_values(&[reason])
+        .inc();
+}
+
+/// Set the durable-lag gauge.
+pub fn set_realtime_replay_durable_lag(lag: i64) {
+    REALTIME_REPLAY_DURABLE_LAG.set(lag.max(0));
+}
+
+/// Record retention pruning of sessions and their events.
+pub fn record_realtime_replay_pruned(sessions: u64, events: u64) {
+    REALTIME_REPLAY_SESSIONS_PRUNED.inc_by(sessions);
+    REALTIME_REPLAY_EVENTS_PRUNED.inc_by(events);
 }
 
 /// Create a timer for database queries
