@@ -119,7 +119,7 @@ and `realtime_replay_events_pruned_total`.
 
 Every durability failure has an automated test. The authoritative row-to-test
 mapping is the "Automated by" column of
-[contract §7](../plans/production-safe-2026-12/contracts/realtime-delivery.md#7-test-matrix-required).
+`docs/plans/production-safe-2026-12/contracts/realtime-delivery.md` §7.
 The failure-injection suite lives in `backend/tests/realtime_failure_matrix.rs`
 with helpers in `backend/tests/failure_matrix_support/`, alongside the E3 replay
 suites (`realtime_replay_resume.rs`, `realtime_replay_store.rs`,
