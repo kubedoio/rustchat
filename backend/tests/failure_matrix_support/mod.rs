@@ -99,6 +99,83 @@ pub async fn durable_watermarks(app: &TestApp, connection_id: Uuid) -> (i64, i64
     .expect("read durable watermarks")
 }
 
+/// Transaction id currently owning the session row.
+///
+/// Every durable flush runs in its own transaction and updates the session, so
+/// a changed `xmin` proves a later flush committed even when the flush was a
+/// duplicate insert that left every visible column unchanged.
+pub async fn session_xmin(app: &TestApp, connection_id: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT xmin::text::bigint \
+         FROM realtime_connection_sessions WHERE connection_id = $1",
+    )
+    .bind(connection_id)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("read session xmin")
+}
+
+/// Wait until a flush transaction newer than `previous_xmin` has committed.
+pub async fn wait_for_session_flush(app: &TestApp, connection_id: Uuid, previous_xmin: i64) {
+    timeout(EVENTUAL, async {
+        loop {
+            if session_xmin(app, connection_id).await != previous_xmin {
+                return;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for a new flush transaction"));
+}
+
+/// Assert the contract invariant for a replay that raced a compaction.
+///
+/// Either the outcome is a contiguous replay that starts exactly after the
+/// requested sequence, or it is an explicit `durable_gap_truncated` resync with
+/// no partial rows. An interior hole is never acceptable.
+pub fn assert_contiguous_or_resync(
+    outcome: &rustchat::realtime::ResumeOutcome,
+    after_seq: i64,
+    total: i64,
+    retained_min: i64,
+) {
+    let missed: Vec<i64> = outcome.missed.iter().map(|message| message.seq).collect();
+    if outcome.is_resumed {
+        assert_eq!(
+            outcome.source,
+            rustchat::realtime::ResumeSource::Durable,
+            "a resumed stream must come from durable rows"
+        );
+        assert!(
+            outcome.resync.is_none(),
+            "a resumed stream must not also carry a resync notice"
+        );
+        let expected: Vec<i64> = ((after_seq + 1)..=total).collect();
+        assert_eq!(
+            missed, expected,
+            "a resumed replay must be contiguous from requested+1 with no interior hole"
+        );
+    } else {
+        assert!(
+            missed.is_empty(),
+            "a resync must not carry a partial prefix as if it were the tail"
+        );
+        let resync = outcome
+            .resync
+            .as_ref()
+            .expect("a non-resumed replay must carry an explicit resync notice");
+        assert_eq!(
+            resync.reason, "durable_gap_truncated",
+            "compaction that removed needed rows must resync as durable_gap_truncated"
+        );
+        assert!(
+            after_seq.saturating_add(1) < retained_min,
+            "only a request below the retained prefix may resync"
+        );
+    }
+}
+
 /// Poll a synchronous condition within a hard deadline.
 pub async fn wait_until(label: &str, wait: Duration, mut condition: impl FnMut() -> bool) {
     timeout(wait, async {
