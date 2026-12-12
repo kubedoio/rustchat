@@ -187,8 +187,12 @@ pub struct WebSocketActor {
     cmd_tx: mpsc::Sender<WsCommand>,
     /// Non-droppable close signal (see [`CloseSignal`]).
     close_tx: tokio::sync::watch::Sender<Option<CloseSignal>>,
+    /// Coalesced queue-full resync signal (capacity 1).
+    resync_tx: mpsc::Sender<String>,
     /// Channel for receiving events from the actor
     event_rx: Mutex<mpsc::Receiver<WsEvent>>,
+    /// Receiver for queue-full resync signals.
+    resync_rx: Mutex<mpsc::Receiver<String>>,
     /// Last activity timestamp (for pong timeout)
     #[allow(dead_code)]
     last_activity: Arc<std::sync::atomic::AtomicU64>,
@@ -237,6 +241,7 @@ impl WebSocketActor {
         // Create channels for actor communication
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_BUFFER_CAPACITY);
         let (event_tx, event_rx) = mpsc::channel(EVENT_BUFFER_CAPACITY);
+        let (resync_tx, resync_rx) = mpsc::channel(1);
         let (close_tx, close_rx) = tokio::sync::watch::channel(None);
 
         let last_activity = Arc::new(std::sync::atomic::AtomicU64::new(
@@ -257,7 +262,7 @@ impl WebSocketActor {
             store: store.clone(),
             cmd_rx,
             close_rx,
-            event_tx,
+            event_tx: event_tx.clone(),
             last_activity: last_activity.clone(),
             is_closing: is_closing.clone(),
             user_id,
@@ -273,7 +278,9 @@ impl WebSocketActor {
             store,
             cmd_tx,
             close_tx,
+            resync_tx,
             event_rx: Mutex::new(event_rx),
+            resync_rx: Mutex::new(resync_rx),
             last_activity,
             is_closing,
             remote_addr,
@@ -296,6 +303,20 @@ impl WebSocketActor {
         }
     }
 
+    /// Ask the connection loop to reconcile after a full command queue.
+    ///
+    /// Uses a dedicated capacity-1 control channel, not the general event
+    /// queue: that queue can be full of ordinary events, in which case a
+    /// resync enqueued there would be dropped. If the control channel is
+    /// already full, a resync is pending, so the duplicate is coalesced.
+    fn notify_queue_full(&self) {
+        match self.resync_tx.try_send("queue_full".to_string()) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {}   // already pending
+            Err(TrySendError::Closed(_)) => {} // connection going away
+        }
+    }
+
     /// Send a message to the client
     pub fn send(&self, msg: mm::WebSocketMessage) -> Result<(), String> {
         if self.is_closing.load(Ordering::SeqCst) {
@@ -305,7 +326,10 @@ impl WebSocketActor {
         self.cmd_tx
             .try_send(WsCommand::SendMessage(msg))
             .map_err(|e| match e {
-                TrySendError::Full(_) => "Connection command queue is full".to_string(),
+                TrySendError::Full(_) => {
+                    self.notify_queue_full();
+                    "Connection command queue is full".to_string()
+                }
                 TrySendError::Closed(_) => "Connection is closed".to_string(),
             })
     }
@@ -332,12 +356,32 @@ impl WebSocketActor {
             return Err("Connection is closing".to_string());
         }
 
-        self.cmd_tx
-            .try_send(WsCommand::SendRaw(data))
-            .map_err(|e| match e {
-                TrySendError::Full(_) => "Connection command queue is full".to_string(),
-                TrySendError::Closed(_) => "Connection is closed".to_string(),
-            })
+        let result = self.cmd_tx.try_send(WsCommand::SendRaw(data));
+        if matches!(&result, Err(TrySendError::Full(_))) {
+            self.notify_queue_full();
+        }
+        result.map_err(|e| match e {
+            TrySendError::Full(_) => "Connection command queue is full".to_string(),
+            TrySendError::Closed(_) => "Connection is closed".to_string(),
+        })
+    }
+
+    /// Deliver a control message after the command queue drains.
+    ///
+    /// Unlike [`Self::send_raw`], this waits for space instead of emitting
+    /// another resync signal. A saturated queue is exactly the condition a
+    /// resync reports; retrying through `send_raw` here would enqueue a new
+    /// resync for every failed attempt and spin the connection loop.
+    pub async fn send_resync(&self, data: serde_json::Value) -> Result<(), String> {
+        if self.is_closing.load(Ordering::SeqCst) {
+            return Err("Connection is closing".to_string());
+        }
+
+        match timeout(WRITE_WAIT, self.cmd_tx.send(WsCommand::SendRaw(data))).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err("Connection is closed".to_string()),
+            Err(_) => Err("Timed out waiting for command-queue capacity".to_string()),
+        }
     }
 
     /// Close the connection without dropping the command under backpressure.
@@ -359,8 +403,14 @@ impl WebSocketActor {
 
     /// Receive the next event from the actor
     pub async fn recv(&self) -> Option<WsEvent> {
-        let mut rx = self.event_rx.lock().await;
-        rx.recv().await
+        let mut events = self.event_rx.lock().await;
+        let mut resyncs = self.resync_rx.lock().await;
+        tokio::select! {
+            event = events.recv() => event,
+            reason = resyncs.recv() => {
+                reason.map(|reason| WsEvent::ResyncRequired { reason })
+            }
+        }
     }
 
     /// Update last activity (called when any message is received)
@@ -862,6 +912,43 @@ pub fn configure_tcp_keepalive(_socket: &std::net::TcpStream) -> std::io::Result
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn queue_full_resync_is_coalesced_on_the_control_channel() {
+        use tokio_util::sync::CancellationToken;
+
+        let (cmd_tx, _cmd_rx) = mpsc::channel(1);
+        let (close_tx, _close_rx) = tokio::sync::watch::channel(None);
+        let (resync_tx, resync_rx) = mpsc::channel(1);
+        let (event_tx, event_rx) = mpsc::channel(1);
+        let store = ConnectionStore::new(CancellationToken::new());
+        let state = ConnectionState::new("test-conn".to_string(), Uuid::nil(), 1);
+
+        let actor = WebSocketActor {
+            connection_id: "test-conn".to_string(),
+            user_id: Uuid::nil(),
+            state,
+            store,
+            cmd_tx,
+            close_tx,
+            resync_tx,
+            event_rx: Mutex::new(event_rx),
+            resync_rx: Mutex::new(resync_rx),
+            last_activity: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            is_closing: Arc::new(AtomicBool::new(false)),
+            remote_addr: None,
+        };
+
+        // The general event queue stays empty; the resync still arrives. A
+        // second saturation is coalesced while one is pending.
+        actor.notify_queue_full();
+        actor.notify_queue_full();
+        match actor.recv().await {
+            Some(WsEvent::ResyncRequired { reason }) => assert_eq!(reason, "queue_full"),
+            other => panic!("expected queue_full resync, got {other:?}"),
+        }
+        drop(event_tx);
+    }
 
     #[test]
     fn test_close_codes() {
