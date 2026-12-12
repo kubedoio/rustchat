@@ -7,9 +7,13 @@ set -euo pipefail
 # the checker at it, and supplies a fixture allowlist through
 # IGNORED_TESTS_ALLOWLIST_FILE. The cases prove that the guard:
 #   * allows the intentional API-key performance test;
+#   * finds a real ignore after a raw string containing `/*`;
+#   * finds a same-line `#[test] #[ignore] fn ...`;
+#   * distinguishes duplicate function names in different modules;
+#   * detects fail-closed `cfg_attr(..., ignore)`;
 #   * rejects an unlisted ignore in backend/tests and in backend/src;
 #   * rejects a stale allowlist entry and an entry with an empty reason;
-#   * ignores `#[ignore]` text in comments and markdown.
+#   * ignores `#[ignore]` text in comments, markdown, and raw/normal strings.
 #
 # Runnable from any working directory:
 #
@@ -103,8 +107,8 @@ allowlist="${root}/allowlist.txt"
 printf '%s\n' 'backend/tests/test_api_key_auth.rs|test_api_key_auth_performance_with_entities|Performance benchmark; manual command on the attribute' >"${allowlist}"
 run_case "allows the allowlisted performance test" 0 "all 1 ignored test(s) are allowlisted" "${root}" "${allowlist}"
 
-# --- positive: comments and markdown are not ignored tests -----------------
-root="$(new_root comments-only)"
+# --- positive: comments, markdown and string literals are not code ---------
+root="$(new_root comments-and-strings-only)"
 cat >"${root}/backend/src/lib.rs" <<'EOF'
 //! `#[ignore]` in a doc comment is documentation, not an attribute.
 
@@ -113,6 +117,9 @@ cat >"${root}/backend/src/lib.rs" <<'EOF'
 /*
 #[ignore]
 */
+const NORMAL: &str = "#[ignore] fn fake_normal() {}";
+const RAW: &str = r#"#[ignore] fn fake_raw() {}"#;
+const BYTE: &[u8] = b"#[ignore]";
 pub fn ok() {}
 EOF
 cat >"${root}/backend/tests/test_status.md" <<'EOF'
@@ -121,7 +128,64 @@ This markdown mentions #[ignore] for documentation only.
 EOF
 allowlist="${root}/allowlist.txt"
 : >"${allowlist}"
-run_case "does not flag #[ignore] in comments or markdown" 0 "no ignored tests" "${root}" "${allowlist}"
+run_case "does not flag #[ignore] in comments, markdown or strings" 0 "no ignored tests" "${root}" "${allowlist}"
+
+# --- positive: a real ignore after a raw string containing /* is found -----
+# The raw literal must be blanked as a string, not treated as a block comment.
+root="$(new_root raw-block-marker)"
+cat >"${root}/backend/tests/raw_marker.rs" <<'EOF'
+const MARKER: &str = r#"/* not a comment"#;
+
+#[test]
+#[ignore]
+fn test_after_raw_block_marker() {}
+EOF
+allowlist="${root}/allowlist.txt"
+printf '%s\n' 'backend/tests/raw_marker.rs|test_after_raw_block_marker|Regression: raw string containing a block-comment opener' >"${allowlist}"
+run_case "finds an ignore after a raw string containing /*" 0 "all 1 ignored test(s) are allowlisted" "${root}" "${allowlist}"
+
+# --- positive: a same-line #[test] #[ignore] fn is found -------------------
+root="$(new_root same-line)"
+cat >"${root}/backend/tests/same_line.rs" <<'EOF'
+#[test] #[ignore] fn test_same_line_ignore() {}
+EOF
+allowlist="${root}/allowlist.txt"
+printf '%s\n' 'backend/tests/same_line.rs|test_same_line_ignore|Regression: ignore is not the first token on the line' >"${allowlist}"
+run_case "finds a same-line #[test] #[ignore] fn" 0 "all 1 ignored test(s) are allowlisted" "${root}" "${allowlist}"
+
+# --- positive: duplicate names in different modules are distinguished ------
+root="$(new_root modules)"
+cat >"${root}/backend/tests/modules.rs" <<'EOF'
+mod alpha {
+    #[test]
+    #[ignore]
+    fn duplicate() {}
+}
+
+mod beta {
+    #[test]
+    #[ignore]
+    fn duplicate() {}
+}
+EOF
+allowlist="${root}/allowlist.txt"
+printf '%s\n' \
+  'backend/tests/modules.rs|alpha::duplicate|Alpha module placeholder' \
+  'backend/tests/modules.rs|beta::duplicate|Beta module placeholder' >"${allowlist}"
+run_case "distinguishes duplicate names in different modules" 0 "all 2 ignored test(s) are allowlisted" "${root}" "${allowlist}"
+
+# --- negative: cfg_attr(..., ignore) is treated as an ignore ---------------
+root="$(new_root cfg-attr)"
+cat >"${root}/backend/tests/cfg_attr.rs" <<'EOF'
+#[test]
+#[cfg_attr(feature = "slow-tests", ignore)]
+fn test_cfg_attr_ignored() {}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "detects cfg_attr(..., ignore) fail-closed" 1 \
+  "ignored test is not allowlisted: backend/tests/cfg_attr.rs::test_cfg_attr_ignored" \
+  "${root}" "${allowlist}"
 
 # --- negative: an unlisted ignore in backend/tests fails -------------------
 root="$(new_root unlisted-tests)"
@@ -149,7 +213,7 @@ EOF
 allowlist="${root}/allowlist.txt"
 : >"${allowlist}"
 run_case "rejects an unlisted ignore in backend/src" 1 \
-  "ignored test is not allowlisted: backend/src/inline_tests.rs::test_src_ignore" \
+  "ignored test is not allowlisted: backend/src/inline_tests.rs::tests::test_src_ignore" \
   "${root}" "${allowlist}"
 
 # --- negative: a stale allowlist entry fails -------------------------------
