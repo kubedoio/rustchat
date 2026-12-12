@@ -13,8 +13,8 @@ must be configured manually in the GitHub UI (or via the API).
 >
 > The merge gate was re-applied on 2026-09-28 (required contexts
 > `CI Complete`, `Security Complete`, `dco-check`, strict; 1 approving
-> review, CODEOWNERS review, dismiss stale approvals) and
-> `scripts/verify-protection.sh` now passes all checks:
+> review, CODEOWNERS review, dismiss stale approvals) and the verifier in the
+> repository at that time passed all checks:
 >
 > ```text
 > PASS: main requires the merge-gate status contexts
@@ -29,7 +29,11 @@ must be configured manually in the GitHub UI (or via the API).
 > PASS: release-tag ruleset includes refs/tags/v*
 > ```
 >
-> Re-verify at any time by running the script (requires `GITHUB_TOKEN`).
+> `scripts/verify-protection.sh` now encodes the **post-RI-C06** gate set, so a
+> run before the orchestrator applies `Compatibility Complete` is expected to
+> fail only the `main requires the merge-gate status contexts` check. That is
+> the documented pre-apply state, not a regression. Re-run the script after
+> applying the change; it requires `GITHUB_TOKEN`.
 
 The following reflects the **verified, live** configuration (RI-C02).
 Reproduce with:
@@ -39,10 +43,17 @@ gh api repos/kubedoio/rustchat/branches/main/protection
 gh api repos/kubedoio/rustchat/rulesets
 ```
 
+> **Pending gate-set change (RI-C06):** the compatibility gate adds
+> `Compatibility Complete` (from `compat.yml`) to the merge-required contexts.
+> The workflow and docs land first; the orchestrator applies the branch
+> protection update only after the change is approved and merged. Until that is
+> done and re-verified, the live setting remains the 2026-09-28 list above and
+> `Compatibility Complete` must not be described as enforced.
+
 ### `main` branch protection (verified 2026-09-28)
 
 - **Require a pull request before merging** — 1 approving review, CODEOWNERS review for affected paths, dismiss stale approvals on new commits.
-- **Require status checks** — required contexts `CI Complete`, `Security Complete`, `dco-check`; require branches to be up to date (`strict`).
+- **Require status checks** — verified 2026-09-28 contexts `CI Complete`, `Security Complete`, `dco-check`; require branches to be up to date (`strict`). The target merge-gate set adds `Compatibility Complete` once the orchestrator applies it (pending, RI-C06; see the note above).
 - **Require conversation resolution** — enabled.
 - **No bypass** — `enforce_admins` on; force push and deletion blocked for ordinary contributors.
 
@@ -65,10 +76,13 @@ For the `main` branch, enable:
 
 - [ ] **Require status checks to pass before merging**
   - [ ] Require branches to be up to date before merging
-  - Required checks are the stable **merge gate** set defined in
+  - After applying the pending RI-C06 change, the required checks will be the
+    stable **merge gate** set defined in
     [`docs/development/ci-gates.md`](development/ci-gates.md):
     - `CI Complete` (from `ci.yml`)
     - `Security Complete` (from `security.yml`)
+    - `Compatibility Complete` (from `compat.yml`) — **pending application;
+      add only after this gate-set change merges (RI-C06)**
     - `dco-check` (from `dco.yml`)
   - **Note:** These are per-workflow aggregate contexts, not individual jobs.
     Individual CI/Security jobs may be conditional/skipped; the aggregate

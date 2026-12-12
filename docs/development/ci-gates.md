@@ -21,15 +21,64 @@ releases until repaired.
 
 ## Merge gate
 
-Required before a PR may merge into `main`. Enforced by branch protection on
-`main` (required reviews, CODEOWNERS, conversation resolution) plus these
-stable required status-check contexts:
+Once the pending RI-C06 change is applied, a PR may merge into `main` only
+after branch protection on `main` (required reviews, CODEOWNERS, conversation
+resolution) and these stable required status-check contexts pass:
 
 | Context | Workflow | Proven property |
 |---|---|---|
 | `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
 | `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review |
+| `Compatibility Complete` (pending application — RI-C06) | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift, documented mobile paths missing from the router |
 | `dco-check` | `dco.yml` | every commit signed off per DCO |
+
+`Compatibility Complete` will be the stable compatibility-gate context
+(RI-C06). It is always-running and aggregates the `capabilities` and `analyze`
+jobs, so a failed or skipped member cannot be masked. The live branch
+protection does **not** yet require it; the orchestrator applies the context
+only after this gate-set change is approved and merged. See
+[`docs/github-protection.md`](../github-protection.md) for the pending
+application record. Until it is applied live, do not describe the context as
+enforced branch protection. `scripts/verify-protection.sh` also encodes the
+post-RI-C06 set, so its required-context check is expected to fail until the
+orchestrator applies the change.
+
+### Compatibility gate
+
+`compat.yml` runs for every pull request. Once the pending RI-C06 branch
+protection change is applied, `Compatibility Complete` is the single stable
+context that blocks merge. The `capabilities` job validates the manifest and
+documentation (`validate_capabilities.py --check`/`--strict`,
+`check_contract_tests.py`) and the contract schemas
+(`check_contract_schemas.py`). The `analyze` job downloads the Mattermost
+OpenAPI baseline, generates the report, and then runs
+`check_route_drift.py`; it fails on non-allowlisted route-inventory,
+manifest/inventory, OpenAPI, or documented-mobile-path drift, including
+concrete mobile IDs that match a documented `{param}` template.
+`backend/compat/tests/contract_validation.rs` is a real Cargo test target and
+runs in the normal `cargo test --all-targets` integration build.
+
+Known pre-existing mismatches are listed explicitly in
+`tools/mm-compat/route_drift_allowlist.json`; every entry carries a reason and
+becomes a failure once it is no longer needed. There is no prefix or wildcard
+allowlist.
+
+To prove the gate locally, introduce a deliberate drift in a scratch copy (not
+in the commit) and run the matching check:
+
+```bash
+# Drop a required field from a scratch copy of the user schema.
+cp -r backend/compat/contracts /tmp/broken-contracts
+# edit /tmp/broken-contracts/user.schema.json to remove "roles" from required
+python3 tools/mm-compat/check_contract_schemas.py \
+  --contracts-dir /tmp/broken-contracts
+
+# After generating the OpenAPI baseline, point --inventory at a scratch CSV
+# containing an extra implemented=yes row and run check_route_drift.py.
+```
+
+The compat tooling unit tests exercise the same negative cases:
+`python3 -m unittest discover -s tools/mm-compat/tests`.
 
 ## Promotion gate
 
