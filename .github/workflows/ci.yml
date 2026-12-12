@@ -321,6 +321,12 @@ jobs:
       - name: Run migration matrix diagnostics tests
         run: scripts/test-migration-matrix-diagnostics.sh
 
+      - name: Run ignored-test guard self-tests
+        run: scripts/test-check-ignored-tests.sh
+
+      - name: Check ignored tests are allowlisted
+        run: scripts/check-ignored-tests.sh
+
   push-proxy-check:
     name: Push Proxy Check
     needs: detect-changes
