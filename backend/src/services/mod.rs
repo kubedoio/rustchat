@@ -20,6 +20,7 @@ pub mod oauth_token_exchange;
 pub mod oidc_discovery;
 pub mod password_reset;
 pub mod posts;
+pub mod presence;
 pub mod push_notifications;
 pub mod rate_limit;
 pub mod session_issuance;
