@@ -412,6 +412,7 @@ fn test_secret_entropy_validation() {
             mobile_sso_code_exchange: true,
         },
         retention: Default::default(),
+        realtime_replay: Default::default(),
         agents: Default::default(),
         integrations: Default::default(),
     };

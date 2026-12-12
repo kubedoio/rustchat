@@ -7,6 +7,10 @@ use serde::Deserialize;
 
 pub mod security;
 
+mod realtime_replay;
+
+pub use realtime_replay::RealtimeReplayConfig;
+
 /// Application configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -142,6 +146,10 @@ pub struct Config {
     /// Retention job configuration.
     #[serde(default)]
     pub retention: RetentionJobConfig,
+
+    /// Durable realtime replay configuration (ADR-009).
+    #[serde(default)]
+    pub realtime_replay: RealtimeReplayConfig,
 
     /// AI agent runtime configuration (LLM providers and tools).
     #[serde(default)]
@@ -1092,6 +1100,7 @@ impl Config {
         settings.apply_messaging_env_overrides()?;
         settings.apply_compatibility_env_overrides()?;
         settings.apply_retention_env_overrides()?;
+        settings.apply_realtime_replay_env_overrides()?;
         settings.apply_auth_env_overrides()?;
         settings.apply_agent_env_overrides()?;
         settings.apply_integrations_env_overrides()?;
@@ -1254,6 +1263,10 @@ fn apply_retention_env_overrides_to(retention: &mut RetentionJobConfig) -> anyho
     Ok(())
 }
 
+/// Read `bare` first, then `RUSTCHAT_<bare>`.
+///
+/// Returns the variable name that supplied the value so parse errors point at
+/// the operator's actual setting.
 fn parse_bool_env(name: &str, raw: &str) -> anyhow::Result<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
@@ -1278,6 +1291,18 @@ fn parse_u64_env(name: &str, raw: &str) -> anyhow::Result<u64> {
     raw.trim()
         .parse::<u64>()
         .map_err(|e| anyhow!("invalid u64 for {}: {} ({})", name, raw, e))
+}
+
+fn parse_i64_env(name: &str, raw: &str) -> anyhow::Result<i64> {
+    raw.trim()
+        .parse::<i64>()
+        .map_err(|e| anyhow!("invalid i64 for {}: {} ({})", name, raw, e))
+}
+
+fn parse_usize_env(name: &str, raw: &str) -> anyhow::Result<usize> {
+    raw.trim()
+        .parse::<usize>()
+        .map_err(|e| anyhow!("invalid usize for {}: {} ({})", name, raw, e))
 }
 
 fn parse_csv_list(raw: &str) -> Vec<String> {
