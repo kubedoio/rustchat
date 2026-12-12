@@ -52,13 +52,47 @@ This design allows horizontal scaling: add more backend instances behind a
 load balancer, and Redis coordinates real-time delivery across all of them.
 Sticky sessions are still recommended for WebSocket connections.
 
-### Known durability limits
+### Durable replay and reconnect guarantees
 
-Replay for reconnecting clients is currently best-effort and in-memory (a
-bounded per-connection buffer). A server restart or a long gap between
-reconnects can lose realtime events; clients must reconcile state over REST
-after reconnecting. A durable event outbox is tracked as a production-hardening
-item on the roadmap.
+With `REALTIME_REPLAY_ENABLED=true`, every sequenced payload is shadowed into
+the durable replay outbox (`realtime_connection_sessions` /
+`realtime_connection_events`) on a bounded, non-blocking writer. Reconnects
+resolve in this order:
+
+1. in-memory ring (inside the connection TTL);
+2. durable rows (inside `REALTIME_REPLAY_RETENTION_HOURS`);
+3. an explicit `resync_required` followed by a fresh stream.
+
+The hard rule is that no path silently returns a truncated stream. If rows
+needed below `requested_seq` were trimmed or a backpressure hole exists, the
+client receives `resync_required(durable_gap_truncated)`; a lost/unflushed tail,
+a client-ahead watermark, or a session last written by another node yields
+`resync_required(durable_watermark_behind)`; an expired session yields
+`resync_required(session_expired)`. The pre-hello event carries
+`{ reason, connection_id, last_seq? }`; hub lag and a saturated per-connection
+queue use the same additive body with `hub_lagged` / `queue_full`.
+
+Cross-node replay ownership is sticky: a session written by a different node is
+not resumed in place (that node's unflushed assignments are invisible here), so
+the client gets a new connection id plus a resync instead of a possible sequence
+reuse.
+
+The writer flushes at `REALTIME_REPLAY_FLUSH_INTERVAL_MS` (default 250 ms) or
+`REALTIME_REPLAY_FLUSH_BATCH` rows, retains the newest
+`REALTIME_REPLAY_MAX_EVENTS_PER_CONNECTION` events per connection, and a
+cancellation-aware retention job deletes expired sessions and trims over-cap
+connections every ten minutes. Deletions are prefix-only; interior holes are
+never created.
+
+Without the flag, replay remains in-memory and best-effort. A ring that cannot
+bridge the requested sequence now emits `resync_required(replay_window_exceeded)`
+rather than replaying a partial stream.
+
+Relevant metrics: `realtime_replay_flush_duration_seconds`,
+`realtime_replay_queue_depth`, `realtime_replay_dropped_tail_total`,
+`realtime_replay_resync_required_total{reason}`,
+`realtime_replay_durable_lag_events`, `realtime_replay_sessions_pruned_total`,
+and `realtime_replay_events_pruned_total`.
 
 ## Client-side connection state management
 
