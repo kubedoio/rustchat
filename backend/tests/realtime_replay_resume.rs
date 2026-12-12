@@ -140,6 +140,60 @@ async fn durable_exact_replay_keeps_connection_id_and_seeds_above_assigned() {
 }
 
 #[tokio::test]
+async fn restart_at_the_assigned_head_replays_nothing_and_seeds_the_next_seq() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e3t6-head-user").await;
+    let connection_id = Uuid::new_v4();
+    seed_session(&app, connection_id, user.id, 5, 1..=5).await;
+
+    // A new store simulates a process restart: no in-memory state survives.
+    let store = replay_store(&app, None);
+    let outcome = store
+        .resume_or_create(Some(connection_id.to_string()), user.id, Some(5))
+        .await;
+
+    assert!(outcome.is_resumed);
+    assert_eq!(outcome.source, ResumeSource::Durable);
+    assert!(outcome.missed.is_empty());
+    assert_eq!(
+        store.queue_message(&connection_id.to_string(), json!({ "event": "posted" })),
+        Some(6)
+    );
+}
+
+#[tokio::test]
+async fn replayed_rows_are_not_rebuffered_so_repeat_reconnects_use_durable() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e3t6-repeat-user").await;
+    let connection_id = Uuid::new_v4();
+    seed_session(&app, connection_id, user.id, 5, 1..=5).await;
+
+    let store = replay_store(&app, None);
+    let first = store
+        .resume_or_create(Some(connection_id.to_string()), user.id, Some(3))
+        .await;
+    assert_eq!(first.source, ResumeSource::Durable);
+    assert_eq!(
+        first.missed.iter().map(|msg| msg.seq).collect::<Vec<_>>(),
+        vec![4, 5]
+    );
+
+    // Replayed rows are deliberately not re-buffered. A quick second reconnect
+    // must fall back to durable again rather than returning a partial memory
+    // replay or resyncing.
+    let second = store
+        .resume_or_create(Some(connection_id.to_string()), user.id, Some(3))
+        .await;
+    assert!(second.is_resumed);
+    assert_eq!(second.source, ResumeSource::Durable);
+    assert!(second.resync.is_none());
+    assert_eq!(
+        second.missed.iter().map(|msg| msg.seq).collect::<Vec<_>>(),
+        vec![4, 5]
+    );
+}
+
+#[tokio::test]
 async fn seeding_never_reuses_a_persisted_sequence() {
     let app = spawn_app().await;
     let user = create_test_user(&app.db_pool, "e3t3-seed-user").await;
