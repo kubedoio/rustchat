@@ -96,6 +96,9 @@ struct SessionFloor {
     assigned_seq: i64,
     /// Highest `assigned_seq` a successful flush has confirmed durable.
     persisted_seq: i64,
+    /// The connection state was removed while this floor was still dirty.
+    /// Reap it once a successful flush persists the remaining head.
+    abandoned: bool,
 }
 
 /// Per-process durable replay writer.
@@ -174,6 +177,7 @@ impl RealtimeReplayWriter {
                     user_id,
                     assigned_seq: seq,
                     persisted_seq: 0,
+                    abandoned: false,
                 });
         }
 
@@ -223,13 +227,35 @@ impl RealtimeReplayWriter {
             .map(|floor| floor.assigned_seq)
     }
 
-    /// Drop the high-water mark for a connection whose state is gone.
+    /// Retire the high-water mark for a connection whose state is gone.
     ///
-    /// Floors are kept for live/recently-disconnected connections so a resume
-    /// can never seed below a seq still queued or in flight. Cleanup calls
-    /// this only after the connection has aged out of the in-memory store.
+    /// A clean floor (nothing unpersisted) is dropped immediately. A dirty
+    /// floor is retained and marked abandoned so the lost tail still reaches
+    /// durable state; it is reaped after the next successful flush. This keeps
+    /// cleanup from either leaking abandoned entries or discarding evidence of
+    /// unflushed assignments.
     pub fn forget_connection(&self, connection_id: Uuid) {
-        self.lock_floors().remove(&connection_id);
+        let mut floors = self.lock_floors();
+        match floors.get_mut(&connection_id) {
+            Some(floor) if floor.persisted_seq >= floor.assigned_seq => {
+                floors.remove(&connection_id);
+            }
+            Some(floor) => floor.abandoned = true,
+            None => {}
+        }
+    }
+
+    /// The node id this writer stamps on durable sessions, if configured.
+    pub fn node_id(&self) -> Option<&str> {
+        self.node_id.as_deref()
+    }
+
+    /// Whether any connection still has an assigned head above its persisted
+    /// watermark.
+    fn has_dirty_floors(&self) -> bool {
+        self.lock_floors()
+            .values()
+            .any(|floor| floor.assigned_seq > floor.persisted_seq)
     }
 
     fn drain_batch(&self, limit: usize) -> Vec<PendingEvent> {
@@ -283,9 +309,11 @@ impl RealtimeReplayWriter {
 
     async fn flush_available(&self) {
         let batch = self.drain_batch(self.flush_batch());
-        if batch.is_empty() {
+        if batch.is_empty() && !self.has_dirty_floors() {
             return;
         }
+        // Dirty floors are flushed even with an empty event batch: a failed
+        // flush drops its events but must still persist the assigned head.
         self.flush_events(batch).await;
     }
 
@@ -294,6 +322,12 @@ impl RealtimeReplayWriter {
             loop {
                 let batch = self.drain_batch(self.flush_batch());
                 if batch.is_empty() {
+                    // One final attempt for floors left dirty by a failed
+                    // flush; without it a restart could forget the assigned
+                    // head entirely.
+                    if self.has_dirty_floors() {
+                        self.flush_events(Vec::new()).await;
+                    }
                     break;
                 }
                 self.flush_events(batch).await;
@@ -353,6 +387,9 @@ impl RealtimeReplayWriter {
                             floor.persisted_seq = floor
                                 .persisted_seq
                                 .max(group.assigned_seq.min(floor.assigned_seq));
+                            if floor.abandoned && floor.persisted_seq >= floor.assigned_seq {
+                                floors.remove(&group.connection_id);
+                            }
                         }
                     }
 
@@ -602,6 +639,7 @@ mod tests {
             user_id: Uuid::from_u128(10),
             assigned_seq: 9,
             persisted_seq: 4,
+            abandoned: false,
         };
 
         merge_floors(&mut groups, &[(connection, floor)], None);
@@ -619,6 +657,7 @@ mod tests {
             user_id: Uuid::from_u128(10),
             assigned_seq: 5,
             persisted_seq: 1,
+            abandoned: false,
         };
 
         merge_floors(&mut groups, &[(connection, floor)], None);
@@ -632,6 +671,76 @@ mod tests {
                 .map(|event| event.seq)
                 .collect::<Vec<_>>(),
             vec![2]
+        );
+    }
+
+    fn test_writer() -> RealtimeReplayWriter {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/rustchat")
+            .expect("build lazy pool");
+        RealtimeReplayWriter {
+            store: RealtimeReplayStore::new(pool, retention_duration(24)),
+            config: RealtimeReplayConfig::default(),
+            node_id: None,
+            queue: Mutex::new(ReplayQueue::new(4)),
+            floors: Mutex::new(HashMap::new()),
+            notify: Notify::new(),
+            shutdown: CancellationToken::new(),
+        }
+    }
+
+    fn floor(assigned_seq: i64, persisted_seq: i64) -> SessionFloor {
+        SessionFloor {
+            user_id: Uuid::from_u128(1),
+            assigned_seq,
+            persisted_seq,
+            abandoned: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn forget_connection_drops_a_clean_floor() {
+        let writer = test_writer();
+        let connection = Uuid::from_u128(10);
+        writer.lock_floors().insert(connection, floor(5, 5));
+
+        writer.forget_connection(connection);
+
+        assert_eq!(writer.assigned_floor(connection), None);
+    }
+
+    #[tokio::test]
+    async fn forget_connection_retains_a_dirty_floor_until_persisted() {
+        let writer = test_writer();
+        let connection = Uuid::from_u128(10);
+        writer.lock_floors().insert(connection, floor(5, 2));
+
+        writer.forget_connection(connection);
+        assert_eq!(writer.assigned_floor(connection), Some(5));
+        assert!(writer.has_dirty_floors());
+
+        // The next successful flush persists the head; a later cleanup reaps it.
+        writer
+            .lock_floors()
+            .get_mut(&connection)
+            .expect("dirty floor retained")
+            .persisted_seq = 5;
+        writer.forget_connection(connection);
+        assert_eq!(writer.assigned_floor(connection), None);
+        assert!(!writer.has_dirty_floors());
+    }
+
+    #[tokio::test]
+    async fn dirty_floor_is_retried_even_with_an_empty_event_queue() {
+        let writer = test_writer();
+        writer
+            .lock_floors()
+            .insert(Uuid::from_u128(10), floor(9, 4));
+
+        assert_eq!(writer.pending_events(), 0);
+        assert!(
+            writer.has_dirty_floors(),
+            "an empty event queue must not hide an unpersisted assigned head"
         );
     }
 

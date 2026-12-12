@@ -472,10 +472,14 @@ async fn unflushed_writer_floor_above_the_session_resyncs() {
     let writer = RealtimeReplayWriter::spawn(
         unreachable_pool(),
         replay_config(),
-        None,
+        Some("node-test".to_string()),
         CancellationToken::new(),
     );
-    let store = replay_store(&app, Some(writer));
+    let store = replay_store(&app, Some(writer.clone()));
+    // A second store shares the writer but has no in-memory state for the
+    // connection, so the resume must go through the durable path directly
+    // instead of hitting the memory-ring gap rule.
+    let resuming_store = replay_store(&app, Some(writer));
     let created = store.resume_or_create(None, user.id, None).await;
     let connection_id = created.state.connection_id.clone();
     let durable_id = Uuid::parse_str(&connection_id).expect("connection id is a uuid");
@@ -494,7 +498,7 @@ async fn unflushed_writer_floor_above_the_session_resyncs() {
         );
     }
 
-    let outcome = store
+    let outcome = resuming_store
         .resume_or_create(Some(connection_id), user.id, Some(0))
         .await;
 
@@ -502,6 +506,36 @@ async fn unflushed_writer_floor_above_the_session_resyncs() {
     assert!(outcome.missed.is_empty());
     let resync = outcome.resync.expect("expected a resync notice");
     assert_eq!(resync.reason, "durable_watermark_behind");
+}
+
+#[tokio::test]
+async fn session_owned_by_another_node_resyncs_with_a_fresh_id() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e3t3-owner-user").await;
+    let connection_id = Uuid::new_v4();
+    seed_session(&app, connection_id, user.id, 5, 1..=5).await;
+
+    // The session was last written by node-test; this store's writer is a
+    // different node. It cannot see that node's process-local assignments.
+    let writer = RealtimeReplayWriter::spawn(
+        unreachable_pool(),
+        replay_config(),
+        Some("node-other".to_string()),
+        CancellationToken::new(),
+    );
+    let store = replay_store(&app, Some(writer));
+
+    let outcome = store
+        .resume_or_create(Some(connection_id.to_string()), user.id, Some(3))
+        .await;
+
+    assert!(!outcome.is_resumed);
+    assert_eq!(outcome.source, ResumeSource::Fresh);
+    assert_ne!(outcome.state.connection_id, connection_id.to_string());
+    assert!(outcome.missed.is_empty());
+    let resync = outcome.resync.expect("expected a resync notice");
+    assert_eq!(resync.reason, "durable_watermark_behind");
+    assert_eq!(outcome.state.current_sequence(), 1);
 }
 
 #[tokio::test]

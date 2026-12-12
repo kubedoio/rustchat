@@ -62,6 +62,10 @@ pub struct ConnectionState {
     pub last_activity: std::sync::Mutex<Instant>,
     /// Whether this connection is currently active (has a WebSocket attached)
     pub is_active: std::sync::atomic::AtomicBool,
+    /// Serializes sequence assignment with a durable resume that replaces
+    /// this state. Prevents a racing enqueue from assigning after the resume's
+    /// final seed sample.
+    assign_lock: std::sync::Mutex<()>,
 }
 
 impl ConnectionState {
@@ -74,6 +78,7 @@ impl ConnectionState {
             message_buffer: std::sync::Mutex::new(VecDeque::with_capacity(MESSAGE_BUFFER_SIZE)),
             last_activity: std::sync::Mutex::new(Instant::now()),
             is_active: std::sync::atomic::AtomicBool::new(true),
+            assign_lock: std::sync::Mutex::new(()),
         })
     }
 
@@ -105,6 +110,13 @@ impl ConnectionState {
     /// Lock the activity timestamp, recovering a poisoned guard.
     fn lock_last_activity(&self) -> std::sync::MutexGuard<'_, Instant> {
         self.last_activity
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Serialize sequence assignment with durable state replacement.
+    fn lock_assign(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.assign_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -400,10 +412,15 @@ impl ConnectionStore {
             return;
         };
         let store = runtime.store.clone();
+        let node_id = runtime
+            .writer
+            .as_ref()
+            .and_then(|writer| writer.node_id())
+            .map(str::to_string);
         tokio::spawn(async move {
             match tokio::time::timeout(
                 DURABLE_OP_TIMEOUT,
-                store.upsert_session(connection_id, user_id, None, 0),
+                store.upsert_session(connection_id, user_id, node_id.as_deref(), 0),
             )
             .await
             {
@@ -554,6 +571,17 @@ impl ConnectionStore {
                             // Hijack guard: fresh id, no replay, no resync.
                             pending_resync = None;
                         } else {
+                            // Fence sequence assignment for the state we are
+                            // about to replace. queue_message takes the same
+                            // lock and re-checks membership, so no enqueue can
+                            // slip between the writer-floor sample, seed
+                            // computation, and swap.
+                            let old_state = self
+                                .connections
+                                .get(conn_id.as_str())
+                                .map(|entry| entry.value().clone());
+                            let _assign_guard = old_state.as_ref().map(|state| state.lock_assign());
+
                             // Highest seq this node ever assigned to the
                             // connection. Read before the gap rules: a floor
                             // above the snapshot's `assigned_seq` means the
@@ -578,6 +606,14 @@ impl ConnectionStore {
                             });
                             let unflushed_above_session =
                                 writer_floor.is_some_and(|floor| floor > session.assigned_seq);
+                            // A session last written by another node may have
+                            // process-local assignments this node cannot see.
+                            // Replaying it here could reuse those sequence
+                            // numbers, so force a fresh stream (new id) and an
+                            // explicit resync instead.
+                            let foreign_owner = runtime.writer.as_ref().is_some_and(|writer| {
+                                session.node_id.as_deref() != writer.node_id()
+                            });
                             // The stored row set must reach the session's
                             // assigned head; a shorter run means the tail was
                             // lost or is still in flight.
@@ -588,6 +624,10 @@ impl ConnectionStore {
                             // Gap rules; first match wins.
                             let gap_reason = if requested > session.assigned_seq {
                                 // The client claims a seq the server never assigned.
+                                Some("durable_watermark_behind")
+                            } else if foreign_owner {
+                                // Ownership is sticky for replay: another
+                                // node's unflushed floor is not visible here.
                                 Some("durable_watermark_behind")
                             } else if unflushed_above_session {
                                 // Assigned events are not in this snapshot. A
@@ -736,6 +776,7 @@ impl ConnectionStore {
             if let Some(ref conn_id) = connection_id {
                 if let Some((_, old)) = self.connections.remove(conn_id.as_str()) {
                     self.remove_from_user_index(old.user_id, conn_id.as_str());
+                    self.forget_writer_floor(conn_id);
                 }
             }
         }
@@ -832,37 +873,52 @@ impl ConnectionStore {
     /// is enabled every sequenced payload is also handed to the writer, whose
     /// `enqueue` is synchronous and non-blocking (no await on the live path).
     pub fn queue_message(&self, connection_id: &str, event: Value) -> Option<i64> {
-        if let Some(state) = self.connections.get(connection_id) {
-            let seq = state.next_sequence();
+        let state = self
+            .connections
+            .get(connection_id)
+            .map(|entry| entry.value().clone())?;
 
-            if let Some(writer) = self
-                .replay
-                .as_ref()
-                .and_then(|runtime| runtime.writer.as_ref())
-            {
-                let event_name = event
-                    .get("event")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string();
-                match Uuid::parse_str(connection_id) {
-                    Ok(durable_id) => {
-                        writer.enqueue(durable_id, state.user_id, seq, event_name, event.clone());
-                    }
-                    Err(_) => {
-                        debug!(
-                            connection_id = %connection_id,
-                            "Skipping durable replay shadow: connection id is not a UUID"
-                        );
-                    }
+        // Hold the assign lock while checking that this state is still the
+        // installed one. A durable resume takes the same lock before sampling
+        // its seed and swapping the state, so an enqueue cannot land between
+        // the seed sample and the swap. If the state was replaced while this
+        // call waited, drop the event instead of assigning on a dead stream.
+        let _assign = state.lock_assign();
+        let still_current = self
+            .connections
+            .get(connection_id)
+            .is_some_and(|current| Arc::ptr_eq(current.value(), &state));
+        if !still_current {
+            return None;
+        }
+
+        let seq = state.next_sequence();
+
+        if let Some(writer) = self
+            .replay
+            .as_ref()
+            .and_then(|runtime| runtime.writer.as_ref())
+        {
+            let event_name = event
+                .get("event")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            match Uuid::parse_str(connection_id) {
+                Ok(durable_id) => {
+                    writer.enqueue(durable_id, state.user_id, seq, event_name, event.clone());
+                }
+                Err(_) => {
+                    debug!(
+                        connection_id = %connection_id,
+                        "Skipping durable replay shadow: connection id is not a UUID"
+                    );
                 }
             }
-
-            state.buffer_message(seq, event);
-            Some(seq)
-        } else {
-            None
         }
+
+        state.buffer_message(seq, event);
+        Some(seq)
     }
 
     /// Get all connection IDs for a user

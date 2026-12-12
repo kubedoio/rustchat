@@ -583,11 +583,16 @@ mod tests {
 
     #[test]
     fn partial_gap_fill_keeps_the_marker() {
-        // Stored rows are 11-64 plus the old run 65-128 (the SQL read includes
-        // both); the prefix advances through all of them.
-        let mut stored: Vec<i64> = seqs(11..=64);
+        // Stored rows are 11-60 plus a separate run 65-128. The prefix stops at
+        // 60 and the marker must point at the run above the real hole.
+        let mut stored: Vec<i64> = seqs(11..=60);
         stored.extend(seqs(65..=128));
-        assert_eq!(contiguous_tail(10, &stored), (128, 0));
+        assert_eq!(contiguous_tail(10, &stored), (60, 65));
+
+        // Filling the hole makes the whole stored run contiguous again.
+        let mut filled: Vec<i64> = seqs(11..=60);
+        filled.extend(seqs(61..=128));
+        assert_eq!(contiguous_tail(10, &filled), (128, 0));
 
         // Only the partial run is stored: no row above 64 yet, so the caller's
         // gap is derived from the stored head, not assumed filled.

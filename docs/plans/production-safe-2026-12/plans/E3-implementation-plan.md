@@ -114,6 +114,16 @@ Metrics (contract names):
   above the session snapshot forces `durable_watermark_behind` (events are
   queued/in flight and the snapshot cannot describe them), and the floor is
   also included in `max(...) + 1` seeding;
+- dirty floors are flushed even when the event queue is empty (including a
+  final bounded shutdown attempt); `forget_connection` only drops clean
+  floors and marks dirty ones abandoned until a successful flush persists
+  them;
+- sequence assignment and the resume swap share a per-connection assign lock,
+  and `queue_message` re-checks that its state is still installed, so no
+  enqueue can land between the seed sample and the replacement;
+- a session last written by a different node is not resumed in place: its
+  process-local assignments are invisible here, so the client gets a fresh
+  connection id and `resync_required(durable_watermark_behind)`;
 - a stored row run that stops short of `assigned_seq` (lost/unflushed tail) is
   unserviceable and yields `durable_watermark_behind`;
 - replayed rows are not re-buffered into the ring buffer;
