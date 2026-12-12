@@ -59,7 +59,18 @@ impl AppDependencies {
         // connection store that can fall back to PostgreSQL on resume.
         let replay_config = inputs.config.realtime_replay.clone();
         let connection_store = if replay_config.enabled {
-            let node_id = std::env::var("HOSTNAME").ok();
+            // Replay ownership is keyed by process identity. Prefer an
+            // explicit id, then the hostname; if neither exists the writer
+            // fails closed (durable resumes force a resync) rather than
+            // assuming every unidentified process is the same owner.
+            let node_id = std::env::var("RUSTCHAT_NODE_ID")
+                .ok()
+                .or_else(|| std::env::var("HOSTNAME").ok());
+            if node_id.is_none() {
+                tracing::warn!(
+                    "No RUSTCHAT_NODE_ID or HOSTNAME set; durable replay resumes will resync"
+                );
+            }
             let writer = RealtimeReplayWriter::spawn(
                 inputs.db.clone(),
                 replay_config.clone(),

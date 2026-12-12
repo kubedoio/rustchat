@@ -340,9 +340,18 @@ pub(crate) async fn run_connection(
                 "broadcast": mm_msg.broadcast.clone(),
             });
 
-            if let Some(seq) = replay_store.queue_message(&replay_connection_id, replay_payload) {
-                mm_msg.seq = Some(seq);
-            }
+            let Some(seq) = replay_store.queue_message(&replay_connection_id, replay_payload)
+            else {
+                // The connection state was replaced while this hub event was
+                // in flight. Sending it without a sequence would bypass both
+                // replay buffers and silently diverge the client.
+                debug!(
+                    connection_id = %replay_connection_id,
+                    "Dropping hub event because the connection state was replaced"
+                );
+                continue;
+            };
+            mm_msg.seq = Some(seq);
 
             if actor_clone.send(mm_msg).is_err() {
                 // Backpressure, not teardown: stay registered for the close.

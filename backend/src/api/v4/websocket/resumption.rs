@@ -86,12 +86,21 @@ pub(crate) async fn send_reconnect_snapshot_if_needed(
                 "data": message.data.clone(),
                 "broadcast": message.broadcast.clone(),
             });
-            if let Some(seq) = state
+            let Some(seq) = state
                 .connection_store
                 .queue_message(connection_id, replay_payload)
-            {
-                message.seq = Some(seq);
-            }
+            else {
+                // The state was replaced before the snapshot was sequenced.
+                // A seq-less snapshot would bypass replay records; the
+                // replacement connection sends its own initial_load.
+                warn!(
+                    user_id = %user_id,
+                    connection_id = connection_id,
+                    "Dropping reconnect snapshot because the connection state was replaced"
+                );
+                return;
+            };
+            message.seq = Some(seq);
 
             if let Err(err) = actor.send(message) {
                 warn!(

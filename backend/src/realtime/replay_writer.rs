@@ -307,9 +307,17 @@ impl RealtimeReplayWriter {
         }
     }
 
+    /// Whether a drained batch needs a durable flush.
+    ///
+    /// An empty event batch still flushes when a floor is dirty: a failed
+    /// flush drops its events but must persist the assigned high-water mark.
+    fn should_flush(&self, batch_len: usize) -> bool {
+        batch_len > 0 || self.has_dirty_floors()
+    }
+
     async fn flush_available(&self) {
         let batch = self.drain_batch(self.flush_batch());
-        if batch.is_empty() && !self.has_dirty_floors() {
+        if !self.should_flush(batch.len()) {
             return;
         }
         // Dirty floors are flushed even with an empty event batch: a failed
@@ -731,17 +739,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dirty_floor_is_retried_even_with_an_empty_event_queue() {
+    async fn empty_batch_flushes_only_when_a_floor_is_dirty() {
         let writer = test_writer();
+        assert_eq!(writer.pending_events(), 0);
+        assert!(!writer.should_flush(0), "clean empty queue must not flush");
+
         writer
             .lock_floors()
             .insert(Uuid::from_u128(10), floor(9, 4));
-
-        assert_eq!(writer.pending_events(), 0);
         assert!(
-            writer.has_dirty_floors(),
+            writer.should_flush(0),
             "an empty event queue must not hide an unpersisted assigned head"
         );
+        assert!(writer.should_flush(1));
     }
 
     #[test]

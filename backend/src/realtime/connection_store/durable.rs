@@ -154,6 +154,13 @@ impl ConnectionStore {
         user_id: Uuid,
         requested_seq: Option<i64>,
     ) -> ResumeOutcome {
+        // Serialize resumes for the same connection id. Without this, two
+        // reconnects can both snapshot the same state and install competing
+        // successors, allowing one to erase the other's assignment.
+        let _resume_guard = match connection_id.as_deref() {
+            Some(conn_id) => Some(self.resume_lock(conn_id).lock().await),
+            None => None,
+        };
         let requested = requested_seq.unwrap_or(0).max(0);
         let resume_requested = connection_id.is_some();
         let mut rejected_resume = false;
@@ -283,6 +290,38 @@ impl ConnectionStore {
                                 .map(|entry| entry.value().clone());
                             let _assign_guard = old_state.as_ref().map(|state| state.lock_assign());
 
+                            // The state may have been removed by cleanup (or a
+                            // close) while we waited for its assign lock. Do
+                            // not install a successor over a state we no
+                            // longer own; fail closed with an explicit resync.
+                            if let Some(old) = old_state.as_ref() {
+                                let still_current = self
+                                    .connections
+                                    .get(conn_id.as_str())
+                                    .is_some_and(|current| Arc::ptr_eq(current.value(), old));
+                                if !still_current {
+                                    warn!(
+                                        connection_id = %conn_id,
+                                        "Connection state was replaced during durable resume; resyncing"
+                                    );
+                                    let state = self.create_fresh_connection(user_id);
+                                    let new_conn_id = state.connection_id.clone();
+                                    return ResumeOutcome {
+                                        state,
+                                        is_resumed: false,
+                                        missed: Vec::new(),
+                                        source: ResumeSource::Fresh,
+                                        resync: Some(ResyncNotice {
+                                            reason: "durable_watermark_behind".to_string(),
+                                            connection_id: new_conn_id,
+                                            last_seq: Some(
+                                                session.durable_seq.min(session.assigned_seq),
+                                            ),
+                                        }),
+                                    };
+                                }
+                            }
+
                             // Highest seq this node ever assigned to the
                             // connection. Read before the gap rules: a floor
                             // above the snapshot's `assigned_seq` means the
@@ -312,9 +351,17 @@ impl ConnectionStore {
                             // Replaying it here could reuse those sequence
                             // numbers, so force a fresh stream (new id) and an
                             // explicit resync instead.
-                            let foreign_owner = runtime.writer.as_ref().is_some_and(|writer| {
-                                session.node_id.as_deref() != writer.node_id()
-                            });
+                            // Fail closed when this process has no durable
+                            // identity: without one it cannot prove it owns
+                            // the session, so replaying in place could reuse
+                            // another process's unflushed sequences.
+                            let foreign_owner = match runtime.writer.as_ref() {
+                                Some(writer) => match writer.node_id() {
+                                    Some(local) => session.node_id.as_deref() != Some(local),
+                                    None => true,
+                                },
+                                None => false,
+                            };
                             // The stored row set must reach the session's
                             // assigned head; a shorter run means the tail was
                             // lost or is still in flight.

@@ -539,6 +539,34 @@ async fn session_owned_by_another_node_resyncs_with_a_fresh_id() {
 }
 
 #[tokio::test]
+async fn unknown_process_identity_fails_closed_instead_of_replaying() {
+    let app = spawn_app().await;
+    let user = create_test_user(&app.db_pool, "e3t3-noid-user").await;
+    let connection_id = Uuid::new_v4();
+    seed_session(&app, connection_id, user.id, 5, 1..=5).await;
+
+    // The session says node-test wrote it, but this process has no durable
+    // identity and therefore cannot prove it owns those unflushed sequences.
+    let writer = RealtimeReplayWriter::spawn(
+        unreachable_pool(),
+        replay_config(),
+        None,
+        CancellationToken::new(),
+    );
+    let store = replay_store(&app, Some(writer));
+
+    let outcome = store
+        .resume_or_create(Some(connection_id.to_string()), user.id, Some(3))
+        .await;
+
+    assert!(!outcome.is_resumed);
+    assert_eq!(outcome.source, ResumeSource::Fresh);
+    assert_ne!(outcome.state.connection_id, connection_id.to_string());
+    let resync = outcome.resync.expect("expected a resync notice");
+    assert_eq!(resync.reason, "durable_watermark_behind");
+}
+
+#[tokio::test]
 async fn memory_gap_falls_back_to_durable_when_durable_covers_the_head() {
     let app = spawn_app().await;
     let user = create_test_user(&app.db_pool, "e3t3-memgap-ok-user").await;

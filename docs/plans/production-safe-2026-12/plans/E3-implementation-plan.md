@@ -123,7 +123,13 @@ Metrics (contract names):
   enqueue can land between the seed sample and the replacement;
 - a session last written by a different node is not resumed in place: its
   process-local assignments are invisible here, so the client gets a fresh
-  connection id and `resync_required(durable_watermark_behind)`;
+  connection id and `resync_required(durable_watermark_behind)`; the same
+  fail-closed result applies when this process has no durable node identity;
+- resumes for one connection id are serialized by striping, so two reconnect
+  attempts cannot snapshot and replace the same state; a resume whose old
+  state was removed while it waited resyncs instead of installing over it;
+- hub events are dropped (never sent seq-less) when `queue_message` reports
+  that the target state was replaced;
 - a stored row run that stops short of `assigned_seq` (lost/unflushed tail) is
   unserviceable and yields `durable_watermark_behind`;
 - replayed rows are not re-buffered into the ring buffer;

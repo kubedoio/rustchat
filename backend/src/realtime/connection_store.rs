@@ -38,6 +38,11 @@ const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
 /// never stall the websocket handshake (ADR-009: reduce to memory/fresh).
 const DURABLE_OP_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Stripes for the per-connection resume lock. Collisions only serialize
+/// unrelated resumes; a fixed stripe count cannot leak entries for arbitrary
+/// client-supplied connection ids.
+const RESUME_LOCK_STRIPES: usize = 64;
+
 /// A sequenced message for reliable delivery
 #[derive(Debug, Clone)]
 pub struct SequencedMessage {
@@ -226,6 +231,9 @@ pub struct ConnectionStore {
     user_connections: DashMap<Uuid, Vec<String>>,
     /// Optional durable replay shadow (ADR-009).
     replay: Option<ReplayRuntime>,
+    /// Serializes resume/install for the same connection id. Two concurrent
+    /// reconnects must not both snapshot and replace the same state.
+    resume_locks: Vec<tokio::sync::Mutex<()>>,
 }
 
 impl ConnectionStore {
@@ -238,6 +246,7 @@ impl ConnectionStore {
             connections: DashMap::new(),
             user_connections: DashMap::new(),
             replay: None,
+            resume_locks: new_resume_locks(),
         });
         store.spawn_cleanup(shutdown);
         store
@@ -266,6 +275,7 @@ impl ConnectionStore {
             connections: DashMap::new(),
             user_connections: DashMap::new(),
             replay,
+            resume_locks: new_resume_locks(),
         });
         store.spawn_cleanup(shutdown);
         store
@@ -294,6 +304,14 @@ impl ConnectionStore {
     /// Whether the durable replay shadow is active for this store.
     pub fn replay_enabled(&self) -> bool {
         self.replay.is_some()
+    }
+
+    /// Select the resume stripe for a connection id.
+    fn resume_lock(&self, connection_id: &str) -> &tokio::sync::Mutex<()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        connection_id.hash(&mut hasher);
+        &self.resume_locks[(hasher.finish() as usize) % self.resume_locks.len()]
     }
 
     fn remove_from_user_index(&self, user_id: Uuid, connection_id: &str) {
@@ -479,8 +497,15 @@ impl Default for ConnectionStore {
             connections: DashMap::new(),
             user_connections: DashMap::new(),
             replay: None,
+            resume_locks: new_resume_locks(),
         }
     }
+}
+
+fn new_resume_locks() -> Vec<tokio::sync::Mutex<()>> {
+    (0..RESUME_LOCK_STRIPES)
+        .map(|_| tokio::sync::Mutex::new(()))
+        .collect()
 }
 
 /// Statistics for monitoring
