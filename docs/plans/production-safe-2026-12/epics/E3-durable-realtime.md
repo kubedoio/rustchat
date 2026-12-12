@@ -65,8 +65,10 @@
   audience: the subject plus every user sharing at least one team, carried in
   `WsBroadcast.user_ids`. An audience-lookup failure skips the update and never
   falls back to a global broadcast. Unread updates stay per-user and
-  parser-consistent. Profile `user_updated` remains global for now; scoping it
-  needs a separate visibility decision and is an explicit follow-up.
+  parser-consistent. Residual follow-up: status-driven `user_updated`
+  (`api/preferences.rs`) and profile-update `user_updated` (`api/users.rs`) still
+  broadcast globally with presence/status fields, which legacy `/api/ws` clients
+  can observe until profile/presence visibility is decided.
 - **Tests:** `presence_updates_are_scoped_to_shared_team_audience` (teammate
   receives, unrelated user does not); unread counts agree with the parser; load
   sanity (existing benchmark harness or a new micro-benchmark).

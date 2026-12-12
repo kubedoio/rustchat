@@ -62,8 +62,16 @@ in the envelope, so cluster fan-out applies the same filter on every node.
 
 If the audience lookup fails, the update is skipped and logged; it is never
 sent globally. A missed status update is recoverable from the status snapshot,
-while a global leak is not. Profile `user_updated` events remain global for now;
-scoping them needs a separate visibility decision and is an explicit follow-up.
+while a global leak is not.
+
+This scoping is not yet absolute. The status-driven `user_updated` envelopes in
+`api/preferences.rs` and the profile-update `user_updated` in `api/users.rs`
+still broadcast globally, and their payload carries presence/status fields.
+Mattermost v4 clients drop those envelopes when they lack a top-level `status`,
+but the legacy `/api/ws` path forwards the original envelope when MM mapping
+fails, so unrelated legacy clients can still observe presence-bearing profile
+updates. This is a documented residual until profile/presence visibility is
+decided; presence is not yet scoped system-wide.
 
 ### Durable replay and reconnect guarantees
 
