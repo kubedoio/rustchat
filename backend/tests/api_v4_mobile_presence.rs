@@ -318,13 +318,14 @@ async fn custom_status_changes_reach_other_connected_users() {
         "custom_status_ws_a@example.com",
     )
     .await;
-    let (token_b, _user_b) = register_and_login(
+    let (token_b, user_b) = register_and_login(
         &app,
         org_id,
         "custom_status_ws_b",
         "custom_status_ws_b@example.com",
     )
     .await;
+    ensure_team_membership(&app, org_id, &[user_a, user_b]).await;
 
     let mut ws_b = connect_ws_v4(&app.address, &token_b).await;
     let _ = wait_for_event(&mut ws_b, "hello", Duration::from_secs(5)).await;
@@ -568,13 +569,14 @@ async fn expired_custom_status_is_broadcast_without_rest_reads() {
         "custom_status_worker_a@example.com",
     )
     .await;
-    let (token_b, _user_b) = register_and_login(
+    let (token_b, user_b) = register_and_login(
         &app,
         org_id,
         "custom_status_worker_b",
         "custom_status_worker_b@example.com",
     )
     .await;
+    ensure_team_membership(&app, org_id, &[user_a, user_b]).await;
 
     let mut ws_b = connect_ws_v4(&app.address, &token_b).await;
     let _ = wait_for_event(&mut ws_b, "hello", Duration::from_secs(5)).await;
@@ -622,13 +624,14 @@ async fn status_change_event_reaches_other_connected_users() {
         "presence_broadcast_a@example.com",
     )
     .await;
-    let (token_b, _user_b) = register_and_login(
+    let (token_b, user_b) = register_and_login(
         &app,
         org_id,
         "presence_broadcast_b",
         "presence_broadcast_b@example.com",
     )
     .await;
+    ensure_team_membership(&app, org_id, &[user_a, user_b]).await;
 
     let mut ws_b = connect_ws_v4(&app.address, &token_b).await;
     let _ = wait_for_event(&mut ws_b, "hello", Duration::from_secs(5)).await;
