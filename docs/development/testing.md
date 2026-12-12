@@ -198,13 +198,13 @@ Expected: exits 0 with no TypeScript errors.
 | `security.yml` | CodeQL, cargo audit, cargo deny, npm audit, dependency review | Yes | PR + push to `main` + weekly |
 | `compat.yml` | Capability manifest, route inventory, contract tests/docs, contract schemas, and OpenAPI drift (including documented mobile paths missing from the router), aggregated as `Compatibility Complete` | Pending `Compatibility Complete` (RI-C06): the workflow runs on every PR, but live branch protection does not require that context yet | PR + push to `main` |
 | `dco.yml` | DCO sign-off verification | Yes | PR + push to `main` |
-| `integration.yml` | Full backend integration tests with live DB/Redis/S3 | Advisory on PRs; not merge-required | PR (backend paths) + push to `main` + nightly schedule + manual |
+| `integration.yml` | Full backend integration tests with live DB/Redis/S3 behind an always-running `Backend Integration Tests` gate | Yes (pending live application; suite runs only for backend/compose changes) | Every PR + push to `main` + nightly schedule + manual |
 | `docker-publish.yml` | Multi-arch Docker build + push to GHCR | N/A | Push to `main` and tag push |
 | `release.yml` | Changelog generation + GitHub Release + container images | N/A | `v*` tag push only |
 
 RustSec advisory checks in `security.yml` run against a pinned database; see [advisory-refresh.md](./advisory-refresh.md) for the pin, the scheduled drift report, and the refresh procedure.
 
-**Why integration tests are not required on PRs:** The full integration test suite takes several minutes and requires live infrastructure. PRs run `cargo test --lib` (unit tests) for fast feedback. `integration.yml` also starts the live stack for PRs that touch `backend/**` or `docker-compose.integration.yml`, but that check is advisory for merge; it runs after merge to `main` and on the nightly schedule as well.
+**Backend integration merge gate:** the full integration suite takes several minutes and requires live infrastructure, so it stays path-filtered. `integration.yml` starts on every pull request, but the heavy `Backend Integration Suite` runs only when `backend/**`, `docker-compose.integration.yml`, or the integration workflow changed. The always-running `Backend Integration Tests` job is the stable merge context: on a PR it passes a skipped suite only when change detection succeeded and found no relevant changes, and it fails closed when the suite was required but skipped, failed, cancelled, or never produced a result. On `push`, `schedule`, and `workflow_dispatch` the suite is always required. The context is pending live application to branch protection; see [`ci-gates.md`](./ci-gates.md) and [`github-protection.md`](../github-protection.md). PRs still run `cargo test --lib` (unit tests) for fast feedback.
 
 ---
 

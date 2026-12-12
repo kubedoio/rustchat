@@ -8,25 +8,51 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    paths:
-      # PR-gated integration evidence (M5): backend changes must prove the
-      # integration suite before merge. The check stays advisory for merge
-      # (required only for promotion/release); promoting it to a merge-
-      # required context is a deliberate gate-set change (RI-C06) once a
-      # track record exists.
-      - 'backend/**'
-      - 'docker-compose.integration.yml'
-      - '.github/workflows/integration.yml'
 
 permissions:
   contents: read
+  pull-requests: read  # dorny/paths-filter lists changed PR files
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  backend-integration:
-    name: Backend Integration Tests
+  # Always runs on every pull request so the stable `Backend Integration Tests`
+  # context is never absent from a PR (a required context that is filtered out
+  # can never turn green). The outputs decide whether the heavy suite runs.
+  detect-changes:
+    name: Detect Changes
+    # Only PRs need the filter: every non-PR event runs the suite
+    # unconditionally, so avoiding paths-filter on scheduled/dispatch events
+    # also avoids depending on a comparable base ref there.
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      compose: ${{ steps.filter.outputs.compose }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'docker-compose.integration.yml'
+              - '.github/workflows/integration.yml'
+            compose:
+              - 'docker-compose.integration.yml'
+              - '.github/workflows/integration.yml'
+
+  backend-integration-suite:
+    name: Backend Integration Suite
+    needs: detect-changes
+    # Non-PR events keep their unconditional behaviour. On a PR the suite runs
+    # when backend/compose changed, or when change detection itself failed or
+    # was skipped (fail closed rather than silently skipping the evidence).
+    if: ${{ always() && (github.event_name != 'pull_request' || needs.detect-changes.result != 'success' || needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.compose == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -131,3 +157,39 @@ jobs:
       - name: Stop test infrastructure
         if: always()
         run: docker compose -f docker-compose.integration.yml down -v
+
+  # Stable merge context. This job always runs, even when the suite is skipped,
+  # so branch protection never waits on a context that was filtered away. The
+  # decision lives in scripts/integration-gate.sh and is unit-tested without
+  # network access.
+  backend-integration-tests:
+    name: Backend Integration Tests
+    needs: [detect-changes, backend-integration-suite]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Verify integration suite outcome
+        env:
+          SUITE_RESULT: ${{ needs.backend-integration-suite.result }}
+          DETECT_RESULT: ${{ needs.detect-changes.result }}
+          BACKEND_CHANGED: ${{ needs.detect-changes.outputs.backend }}
+          COMPOSE_CHANGED: ${{ needs.detect-changes.outputs.compose }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          required=false
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            required=true
+          elif [[ "${DETECT_RESULT}" != "success" ]]; then
+            required=true
+          elif [[ "${BACKEND_CHANGED}" == "true" || "${COMPOSE_CHANGED}" == "true" ]]; then
+            required=true
+          fi
+          scripts/integration-gate.sh \
+            --result "${SUITE_RESULT}" \
+            --required "${required}" \
+            --detect-result "${DETECT_RESULT}" \
+            --event "${EVENT_NAME}"
