@@ -15,7 +15,10 @@ Every ``backend/compat/contracts/*.schema.json`` file must:
   primitive type in the schema;
 * resolve local ``$ref`` pointers, and enforce union ``type`` declarations,
   ``allOf`` (all branches), ``anyOf`` (at least one branch), and ``oneOf``
-  (exactly one branch) while checking that payload.
+  (exactly one branch) while checking that payload;
+* walk every nested schema node, including ``properties``, ``items``,
+  combinators, ``definitions``/``$defs``, and ``$ref`` targets, so a
+  non-local or missing reference in an unused branch still fails.
 
 An extra schema file without a mapping fails as an *unreferenced schema*; a
 mapping without a file fails as an *unknown schema*. The output is capped so a
@@ -292,11 +295,24 @@ def check_required_list(
     return fields
 
 
-def check_property_shape(
-    label: str, descriptor: object, root: object, errors: list[str]
+def check_schema_node(
+    label: str,
+    descriptor: object,
+    root: object,
+    errors: list[str],
+    seen_refs: set[str] | None = None,
+    require_declaration: bool = True,
 ) -> None:
+    """Validate one schema node, including every nested construct.
+
+    ``seen_refs`` is shared across the document walk so a reference cycle is
+    visited once. A missing or non-local ``$ref`` is always an error, even
+    when no representative payload reaches that node.
+    """
+    if seen_refs is None:
+        seen_refs = set()
     if not isinstance(descriptor, dict):
-        errors.append(f"{label}: property definition must be an object")
+        errors.append(f"{label}: schema must be an object")
         return
     declared_types = check_type_declaration(label, descriptor, errors)
     has_alternative = False
@@ -306,9 +322,19 @@ def check_property_shape(
         if not isinstance(reference, str) or not reference.strip():
             errors.append(f"{label}: $ref must be a non-empty string")
         else:
-            _target, ref_error = resolve_ref(reference, root)
+            target, ref_error = resolve_ref(reference, root)
             if ref_error:
                 errors.append(f"{label}: {ref_error}")
+            elif reference not in seen_refs:
+                seen_refs.add(reference)
+                check_schema_node(
+                    f"{label} -> {reference}",
+                    target,
+                    root,
+                    errors,
+                    seen_refs,
+                    require_declaration=False,
+                )
     for keyword in ("anyOf", "oneOf", "allOf"):
         if keyword not in descriptor:
             continue
@@ -323,10 +349,15 @@ def check_property_shape(
                     f"{label}.{keyword}[{index}]: schema must be an object"
                 )
                 continue
-            check_property_shape(
-                f"{label}.{keyword}[{index}]", alternative, root, errors
+            check_schema_node(
+                f"{label}.{keyword}[{index}]",
+                alternative,
+                root,
+                errors,
+                seen_refs,
+                require_declaration=False,
             )
-    if not declared_types and not has_alternative:
+    if require_declaration and not declared_types and not has_alternative:
         errors.append(
             f"{label}: property must declare type or $ref/anyOf/oneOf/allOf"
         )
@@ -347,8 +378,13 @@ def check_property_shape(
         if not isinstance(descriptor["items"], dict):
             errors.append(f"{label}: array items must be an object")
         else:
-            check_property_shape(
-                f"{label}.items", descriptor["items"], root, errors
+            check_schema_node(
+                f"{label}.items",
+                descriptor["items"],
+                root,
+                errors,
+                seen_refs,
+                require_declaration=True,
             )
     if "properties" in descriptor:
         if declared_types and "object" not in declared_types:
@@ -359,7 +395,30 @@ def check_property_shape(
             errors.append(f"{label}: properties must be an object")
         else:
             for name, child in descriptor["properties"].items():
-                check_property_shape(f"{label}.{name}", child, root, errors)
+                check_schema_node(
+                    f"{label}.{name}",
+                    child,
+                    root,
+                    errors,
+                    seen_refs,
+                    require_declaration=True,
+                )
+    for keyword in ("definitions", "$defs"):
+        if keyword not in descriptor:
+            continue
+        definitions = descriptor[keyword]
+        if not isinstance(definitions, dict):
+            errors.append(f"{label}: {keyword} must be an object")
+            continue
+        for name, definition in definitions.items():
+            check_schema_node(
+                f"{label}:{keyword}/{name}",
+                definition,
+                root,
+                errors,
+                seen_refs,
+                require_declaration=False,
+            )
     if "minLength" in descriptor and (
         not isinstance(descriptor["minLength"], int)
         or isinstance(descriptor["minLength"], bool)
@@ -371,8 +430,12 @@ def check_property_shape(
 def check_schema_shape(
     path: Path, schema: object, errors: list[str]
 ) -> tuple[list[str], dict]:
-    """Validate the JSON-Schema subset used by the compat contracts."""
-    name = path.name
+    """Validate the JSON-Schema subset used by the compat contracts.
+
+    The whole document is walked, not only its top-level ``properties``, so
+    malformed nested combinators, definitions, and references cannot hide
+    behind an unused branch.
+    """
     if not isinstance(schema, dict):
         errors.append(f"{rel(path)}: schema must be a JSON object")
         return [], {}
@@ -385,13 +448,20 @@ def check_schema_shape(
     if not isinstance(properties, dict) or not properties:
         errors.append(f"{rel(path)}: properties must be a non-empty object")
         properties = {}
-    required = check_required_list(
-        rel(path), schema.get("required"), properties, errors
+    required_value = schema.get("required")
+    required = (
+        [item for item in required_value if isinstance(item, str)]
+        if isinstance(required_value, list)
+        else []
     )
-    for field, descriptor in properties.items():
-        check_property_shape(
-            f"{rel(path)}:{field}", descriptor, schema, errors
-        )
+    check_schema_node(
+        rel(path),
+        schema,
+        schema,
+        errors,
+        set(),
+        require_declaration=False,
+    )
     return required, properties
 
 
@@ -580,49 +650,29 @@ def value_errors(
     return errors
 
 
-def check_value(
-    label: str,
-    value: object,
-    descriptor: object,
-    root: object,
-    errors: list[str],
-) -> None:
-    errors.extend(value_errors(label, value, descriptor, root))
-
-
 def check_payload(
     path: Path, schema: dict, payload: object, properties: dict,
     errors: list[str]
 ) -> None:
+    """Enforce the representative payload against the whole top-level schema."""
     if not isinstance(payload, dict):
         errors.append(f"{rel(path)}: representative payload must be a JSON object")
         return
-    required = schema.get("required")
-    required = required if isinstance(required, list) else []
-    missing = [
-        str(field)
-        for field in required
-        if isinstance(field, str) and field not in payload
-    ]
-    if missing:
-        lines = [
-            f"{rel(path)}: representative payload is missing required field(s)"
-        ]
-        lines += [f"  - {field}" for field in bounded(sorted(missing))]
-        errors.append("\n".join(lines))
-    unknown = [key for key in payload if key not in properties]
-    if unknown:
-        lines = [
-            f"{rel(path)}: representative payload has field(s) not in the schema"
-        ]
-        lines += [f"  + {key}" for key in bounded(sorted(unknown))]
-        errors.append("\n".join(lines))
-    for key, value in payload.items():
-        descriptor = properties.get(key)
-        if descriptor is not None:
-            check_value(
-                f"{rel(path)}:{key}", value, descriptor, schema, errors
-            )
+    if properties:
+        unknown = [key for key in payload if key not in properties]
+        if unknown:
+            lines = [
+                f"{rel(path)}: representative payload has field(s) not in the schema"
+            ]
+            lines += [f"  + {key}" for key in bounded(sorted(unknown))]
+            errors.append("\n".join(lines))
+    # Validate the whole top-level schema, not only property descriptors, so
+    # top-level $ref/allOf/anyOf/oneOf constraints also apply to the payload.
+    errors.extend(
+        value_errors(
+            rel(path), payload, schema, schema, top_level=True
+        )
+    )
 
 
 def check_reference(
@@ -688,7 +738,7 @@ def check_contracts(
                 tuple(expected) if isinstance(expected, (tuple, list)) else (),
                 errors,
             )
-        if properties:
+        if properties or spec.get("payload") is not None:
             check_payload(path, schema, spec.get("payload"), properties, errors)
         check_reference(name, spec, reference_root, errors)
     for name in sorted(set(specs) - set(discovered)):

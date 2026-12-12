@@ -113,6 +113,96 @@ class SchemaCheckTest(unittest.TestCase):
             any("unresolved $ref '#/definitions/missing'" in error for error in errors)
         )
 
+    def test_nonlocal_ref_inside_unused_definition_fails(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["definitions"] = {
+                    "external": {
+                        "$ref": "https://example.com/user.schema.json#/user"
+                    }
+                }
+            return schema
+
+        errors = self.run_check(mutate)
+        self.assertTrue(
+            any(
+                "must be a local #/ JSON pointer" in error
+                and "https://example.com/user.schema.json#/user" in error
+                for error in errors
+            )
+        )
+
+    def test_unhashable_ref_inside_definition_fails_cleanly(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["definitions"] = {
+                    "bad": {"$ref": {"unhashable": True}}
+                }
+            return schema
+
+        errors = self.run_check(mutate)
+        self.assertTrue(
+            any("$ref must be a non-empty string" in error for error in errors)
+        )
+
+    def test_missing_ref_inside_nested_unused_definition_fails(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["definitions"] = {
+                    "broken": {
+                        "allOf": [{"$ref": "#/definitions/does-not-exist"}]
+                    }
+                }
+            return schema
+
+        errors = self.run_check(mutate)
+        self.assertTrue(
+            any(
+                "unresolved $ref '#/definitions/does-not-exist'" in error
+                for error in errors
+            )
+        )
+
+    def test_top_level_allof_rejects_mismatched_payload_field(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["allOf"] = [
+                    {"properties": {"id": {"type": "integer"}}}
+                ]
+            return schema
+
+        errors = self.run_check(mutate)
+        text = "\n".join(errors)
+        self.assertIn("expected type 'integer'", text)
+        self.assertIn("id", text)
+
+    def test_valid_top_level_allof_passes(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["allOf"] = [
+                    {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}},
+                    }
+                ]
+            return schema
+
+        self.assertEqual(self.run_check(mutate), [])
+
+    def test_valid_top_level_ref_passes(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["$ref"] = "#/definitions/user"
+                schema["definitions"] = {
+                    "user": {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}},
+                    }
+                }
+            return schema
+
+        self.assertEqual(self.run_check(mutate), [])
+
     def test_ref_payload_is_validated_against_target(self) -> None:
         specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
         specs["user.schema.json"]["payload"]["owner"] = {}
