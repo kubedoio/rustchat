@@ -8,10 +8,11 @@ export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
+  retries: liveRun ? 0 : process.env.CI ? 2 : 0,
   // Live specs mutate channels, uploads and presence, so run them serially.
   workers: liveRun ? 1 : process.env.CI ? 2 : undefined,
-  timeout: liveRun ? 60000 : 30000,
+  // The live WebSocket spec intentionally observes real 5s/30s transitions.
+  timeout: liveRun ? 90000 : 30000,
   reporter: 'html',
   globalSetup: liveRun ? './e2e/global-setup.ts' : undefined,
   use: {

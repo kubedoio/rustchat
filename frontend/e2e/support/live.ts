@@ -28,6 +28,7 @@ export interface LiveState {
   secondUser: LiveUser
   team: { id: string; name: string; display_name: string }
   channels: { general: LiveChannel; random: LiveChannel }
+  dm: LiveChannel
 }
 
 export function liveStatePath(): string {
@@ -212,4 +213,111 @@ export async function selectLiveChannel(page: Page, channel: LiveChannel): Promi
 
 export function uniqueMessage(prefix: string): string {
   return `${prefix} ${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+async function liveApi<T>(
+  user: Pick<LiveUser, 'token'>,
+  path: string,
+  init: { method?: string; body?: unknown } = {}
+): Promise<T> {
+  const state = loadLiveState()
+  const response = await fetch(`${state.apiBase}${path}`, {
+    method: init.method || 'GET',
+    headers: {
+      Authorization: `Bearer ${user.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  })
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => '')
+    throw new Error(
+      `live API ${init.method || 'GET'} ${path} failed: HTTP ${response.status} ${body}`
+    )
+  }
+
+  return (await response.json()) as T
+}
+
+/**
+ * Reset a real user's notification/display/sidebar preferences to a known
+ * baseline. The settings parity snapshots are captured from these values, so
+ * every run starts from the same server-side state instead of whatever a
+ * previous run happened to leave behind.
+ */
+export async function resetLivePreferences(
+  user: Pick<LiveUser, 'token'>,
+  preferences: Record<string, unknown>
+): Promise<void> {
+  await liveApi(user, '/users/me/preferences', { method: 'PUT', body: preferences })
+}
+
+/**
+ * Reset the real Mattermost-compatible appearance preferences
+ * (`rustchat_display`: theme/font/font_size) through the v4 API.
+ */
+export async function resetLiveAppearance(
+  user: Pick<LiveUser, 'token'>,
+  appearance: { theme: string; font: string; fontSize: number }
+): Promise<void> {
+  const state = loadLiveState()
+  const v4Base = state.apiBase.replace(/\/api\/v1\/?$/, '/api/v4')
+  const preferences = [
+    { user_id: 'me', category: 'rustchat_display', name: 'theme', value: appearance.theme },
+    { user_id: 'me', category: 'rustchat_display', name: 'font', value: appearance.font },
+    {
+      user_id: 'me',
+      category: 'rustchat_display',
+      name: 'font_size',
+      value: String(appearance.fontSize),
+    },
+  ]
+  const response = await fetch(`${v4Base}/users/me/preferences`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${user.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(preferences),
+  })
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => '')
+    throw new Error(
+      `live API PUT /users/me/preferences (appearance) failed: HTTP ${response.status} ${body}`
+    )
+  }
+}
+
+/** Update the real presence/custom status of a live user through the public API. */
+export async function setLiveUserStatus(
+  user: Pick<LiveUser, 'token'>,
+  status: { presence: string; text?: string; emoji?: string }
+): Promise<void> {
+  await liveApi(user, '/users/me/status', {
+    method: 'PUT',
+    body: {
+      status: status.presence,
+      text: status.text ?? '',
+      emoji: status.emoji ?? '',
+    },
+  })
+}
+
+/** Mark every channel read for a live user so unread assertions start from zero. */
+export async function markAllLiveRead(user: Pick<LiveUser, 'token'>): Promise<void> {
+  await liveApi(user, '/unreads/mark_all_read', { method: 'POST', body: {} })
+}
+
+/** Create a real post as the given live user (used to simulate another client). */
+export async function sendLiveMessage(
+  user: Pick<LiveUser, 'token'>,
+  channelId: string,
+  message: string
+): Promise<{ id: string; channel_id: string; message: string }> {
+  return await liveApi(user, `/channels/${channelId}/posts`, {
+    method: 'POST',
+    body: { channel_id: channelId, message },
+  })
 }

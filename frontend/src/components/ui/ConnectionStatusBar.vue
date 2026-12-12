@@ -49,6 +49,8 @@ const cfg = computed(() => config.value)
   <Transition name="slide-down">
     <div
       v-if="cfg"
+      data-testid="connection-status-bar"
+      :data-status="status"
       :class="cfg.bg"
       class="fixed top-0 left-0 right-0 z-[100] flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white shadow-lg"
     >
@@ -56,6 +58,7 @@ const cfg = computed(() => config.value)
       <span>{{ cfg.message }}</span>
       <button
         v-if="cfg.showRetry"
+        data-testid="retry-connection-button"
         class="ml-2 rounded bg-white/20 px-2 py-0.5 text-xs font-semibold hover:bg-white/30 transition-colors"
         @click="emit('retry')"
       >

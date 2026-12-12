@@ -119,6 +119,7 @@ function onInsertEmoji(emoji: string) {
 
       <!-- Send Button -->
       <button
+        data-testid="send-button"
         class="flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-r-1 bg-brand px-3 text-brand-foreground shadow-1 transition-standard hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50 sm:px-4"
         :disabled="!canSend"
         :title="sendDisabledReason"

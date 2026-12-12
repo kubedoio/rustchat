@@ -271,6 +271,9 @@ run_suite() {
   export PLAYWRIGHT_BACKEND_URL="$BACKEND_URL"
   export VITE_API_URL="${BACKEND_URL}/api/v1"
   export VITE_WS_URL="ws://127.0.0.1:${BACKEND_PORT}"
+  # Install the E2E-only browser helpers (real WebSocket/store controls).
+  # A normal `npm run build` never sets this, so the helper chunk is omitted.
+  export VITE_E2E=true
   export E2E_API_URL="$BACKEND_URL/api/v1"
   export E2E_REDIS_URL="$REDIS_URL"
   export E2E_SKIP_SERVICES="${E2E_SKIP_SERVICES:-0}"

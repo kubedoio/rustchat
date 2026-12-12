@@ -159,16 +159,20 @@ npm run test:unit
 **Location:** `frontend/e2e/`
 **Framework:** Playwright
 
-The live specs (`auth.spec.ts`, `composer.spec.ts`) run against a real
+The live specs (`auth.spec.ts`, `composer.spec.ts`, `settings_parity.spec.ts`,
+`dm-consistency.spec.ts`, `websocket-disconnection.spec.ts`) run against a real
 PostgreSQL/Redis/RustFS stack, a real backend binary and the real Vite SPA.
 `scripts/e2e-live-stack.sh` starts the infrastructure and backend, seeds the
-admin/second user/team/channels through the API, and runs the requested
-Playwright command twice consecutively.
+admin/second user/team/channels (plus a direct-message channel) through the
+API, and runs the requested Playwright command twice consecutively. The script
+exports `VITE_E2E=true`; the E2E-only browser helpers in
+`frontend/src/e2e/testHelpers.ts` close/open the real WebSocket and are never
+installed by a normal production build.
 
 **Build the backend binary once**, then run the live suite:
 ```bash
 cd backend && cargo build --bin rustchat && cd ..
-scripts/e2e-live-stack.sh run -- e2e/auth.spec.ts e2e/composer.spec.ts --project=chromium
+scripts/e2e-live-stack.sh run -- e2e/auth.spec.ts e2e/composer.spec.ts e2e/settings_parity.spec.ts e2e/dm-consistency.spec.ts e2e/websocket-disconnection.spec.ts --project=chromium
 ```
 
 Set `E2E_SKIP_SERVICES=1` to use an already-running local Postgres/Redis/RustFS
@@ -188,6 +192,27 @@ npx playwright test --update-snapshots
 ```
 
 After updating snapshots, commit the new baseline files in `frontend/e2e/`.
+
+### E2E quarantine policy
+
+Temporarily disabled live tests must be listed in
+`frontend/e2e/quarantine.json`. The file is a JSON array (it may be empty) and
+every entry requires:
+
+| Field | Meaning |
+|---|---|
+| `spec` | Spec file path, e.g. `e2e/dm-consistency.spec.ts` |
+| `test` | Exact test title |
+| `owner` | Person/team accountable for fixing or renewing it |
+| `expires` | ISO date (`YYYY-MM-DD`) after which the entry is invalid |
+| `issue` or `reason` | Link/reference or short explanation |
+
+`node scripts/check-e2e-quarantine.mjs` fails on malformed JSON, a non-array
+document, missing fields, duplicate spec/test pairs, or an entry whose
+`expires` date is before today. The `frontend-e2e-live` CI job runs this check
+before the suite. Live Playwright runs use `retries: 0`; non-live runs keep the
+CI retry policy. Quarantines must be renewed explicitly rather than extended
+implicitly.
 
 ---
 

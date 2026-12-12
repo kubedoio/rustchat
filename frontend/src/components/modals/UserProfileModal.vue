@@ -72,6 +72,7 @@ function handleClose() {
         <!-- Header -->
         <div class="flex items-center justify-end border-b border-border-1 px-4 py-3">
           <button
+            data-testid="profile-modal-close"
             class="rounded-r-2 p-1 transition-standard hover:bg-bg-surface-2"
             @click="handleClose"
           >
