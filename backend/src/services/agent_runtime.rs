@@ -427,6 +427,7 @@ async fn run_agent_response(
                                             team_id: None,
                                             user_id: None,
                                             exclude_user_id: Some(agent_user_id),
+                                            user_ids: None,
                                         }),
                                     };
                                     ws_hub.broadcast(event).await;
@@ -451,6 +452,7 @@ async fn run_agent_response(
                                         team_id: None,
                                         user_id: None,
                                         exclude_user_id: Some(agent_user_id),
+                                        user_ids: None,
                                     }),
                                 };
                                 ws_hub.broadcast(event).await;
@@ -476,6 +478,7 @@ async fn run_agent_response(
                                 team_id: None,
                                 user_id: None,
                                 exclude_user_id: Some(agent_user_id),
+                                user_ids: None,
                             }),
                         };
                         ws_hub.broadcast(event).await;
@@ -498,6 +501,7 @@ async fn run_agent_response(
                             team_id: None,
                             user_id: None,
                             exclude_user_id: Some(agent_user_id),
+                            user_ids: None,
                         }),
                     };
                     ws_hub.broadcast(event).await;
@@ -609,6 +613,7 @@ async fn run_agent_response(
                 team_id: None,
                 user_id: None,
                 exclude_user_id: None,
+                user_ids: None,
             });
 
         ws_hub.broadcast(broadcast).await;
@@ -643,6 +648,7 @@ async fn run_agent_response(
                 team_id: None,
                 user_id: None,
                 exclude_user_id: Some(agent_user_id),
+                user_ids: None,
             }),
         };
         ws_hub.broadcast(event).await;

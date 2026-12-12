@@ -265,6 +265,7 @@ pub async fn update_channel(
         team_id: Some(channel.team_id),
         user_id: None,
         exclude_user_id: Some(auth.user_id),
+        user_ids: None,
     };
     let event = WsEnvelope::event(EventType::ChannelUpdated, &channel, Some(channel_id))
         .with_broadcast(broadcast);
@@ -333,6 +334,7 @@ pub async fn delete_channel(
         team_id: Some(channel.team_id),
         user_id: None,
         exclude_user_id: Some(auth.user_id),
+        user_ids: None,
     };
     let event = WsEnvelope::event(
         EventType::ChannelDeleted,
@@ -393,6 +395,7 @@ pub async fn patch_channel(
         team_id: Some(channel.team_id),
         user_id: None,
         exclude_user_id: Some(auth.user_id),
+        user_ids: None,
     };
     let event = WsEnvelope::event(EventType::ChannelUpdated, &channel, Some(channel_id))
         .with_broadcast(broadcast);
@@ -470,6 +473,7 @@ pub async fn restore_channel(
         team_id: Some(channel.team_id),
         user_id: None,
         exclude_user_id: Some(auth.user_id),
+        user_ids: None,
     };
     let event = WsEnvelope::event(EventType::ChannelRestored, &mm_channel, Some(channel_id))
         .with_broadcast(broadcast);

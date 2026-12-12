@@ -624,6 +624,7 @@ fn saturating_envelope(user_id: Uuid) -> WsEnvelope {
         team_id: None,
         user_id: Some(user_id),
         exclude_user_id: None,
+        user_ids: None,
     })
 }
 

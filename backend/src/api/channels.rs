@@ -226,6 +226,7 @@ async fn create_channel(
                             channel_id: None,
                             team_id: None,
                             exclude_user_id: None,
+                            user_ids: None,
                         });
                 state.ws_hub.broadcast(event).await;
             }
@@ -291,6 +292,7 @@ async fn create_channel(
                         channel_id: None,
                         team_id: None,
                         exclude_user_id: None,
+                        user_ids: None,
                     });
             state.ws_hub.broadcast(event).await;
         }
@@ -347,6 +349,7 @@ async fn create_channel(
             channel_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         }
     } else {
         // Private channel: broadcast only to creator (for now)
@@ -355,6 +358,7 @@ async fn create_channel(
             channel_id: None,
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         }
     };
 
@@ -432,6 +436,7 @@ async fn update_channel(
         team_id: Some(channel.team_id),
         user_id: None,
         exclude_user_id: Some(auth.user_id),
+        user_ids: None,
     };
     let event =
         WsEnvelope::event(EventType::ChannelUpdated, &channel, Some(id)).with_broadcast(broadcast);
@@ -501,6 +506,7 @@ async fn delete_channel(
         team_id: Some(channel.team_id),
         user_id: None,
         exclude_user_id: Some(auth.user_id),
+        user_ids: None,
     };
     let event = WsEnvelope::event(
         EventType::ChannelDeleted,
@@ -715,6 +721,7 @@ async fn mark_channel_member_as_read(
         team_id: None,
         user_id: Some(auth.user_id),
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 

@@ -312,6 +312,7 @@ pub async fn create_admin_channel(
             channel_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         }
     } else {
         // Private channel: broadcast only to creator (admin)
@@ -320,6 +321,7 @@ pub async fn create_admin_channel(
             channel_id: None,
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         }
     };
 

@@ -843,6 +843,7 @@ async fn send_ws_plugin_event(state: &AppState, user_id: Uuid, event: &str, data
             team_id: None,
             user_id: Some(user_id),
             exclude_user_id: None,
+            user_ids: None,
         }),
     };
     state.ws_hub.broadcast(envelope).await;

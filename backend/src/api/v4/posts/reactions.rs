@@ -163,6 +163,7 @@ pub(super) async fn add_reaction(
             team_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -292,6 +293,7 @@ async fn remove_reaction_internal(
                 team_id: None,
                 user_id: None,
                 exclude_user_id: None,
+                user_ids: None,
             });
         state.ws_hub.broadcast(broadcast).await;
     }

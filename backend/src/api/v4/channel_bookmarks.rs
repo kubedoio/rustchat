@@ -288,6 +288,7 @@ async fn broadcast_bookmark_event(state: &AppState, event_type: &str, bookmark: 
             channel_id: Some(bookmark.channel_id),
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         }),
     };
 

@@ -163,6 +163,7 @@ pub async fn create_activity(
             channel_id: None,
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
 
     state.ws_hub.broadcast(broadcast).await;
@@ -298,6 +299,7 @@ pub async fn broadcast_activity(state: &AppState, activity: &Activity) {
             channel_id: None,
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
 
     state.ws_hub.broadcast(broadcast).await;
@@ -462,6 +464,7 @@ pub async fn mark_activities_read(
             channel_id: None,
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
         state.ws_hub.broadcast(broadcast).await;
     }
@@ -488,6 +491,7 @@ pub async fn mark_all_read(state: &AppState, user_id: Uuid) -> ApiResult<usize> 
             channel_id: None,
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
         state.ws_hub.broadcast(broadcast).await;
     }

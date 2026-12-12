@@ -116,6 +116,7 @@ pub async fn mark_channel_as_read(
         team_id: None,
         user_id: Some(auth.user_id),
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -187,6 +188,7 @@ pub async fn mark_channel_as_unread(
         team_id: None,
         user_id: Some(auth.user_id),
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
