@@ -115,6 +115,7 @@ async fn view_channel_internal(
             team_id: None,
             user_id: Some(user_id),
             exclude_user_id: None,
+            user_ids: None,
         });
         state.ws_hub.broadcast(broadcast).await;
     }

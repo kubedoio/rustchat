@@ -153,6 +153,7 @@ async fn broadcast_new_post(
             team_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
 
     state.ws_hub.broadcast(broadcast).await;
@@ -173,6 +174,7 @@ async fn broadcast_new_post(
             team_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
         state.ws_hub.broadcast(root_update).await;
     }
@@ -1128,6 +1130,7 @@ pub async fn create_post(
                             channel_id: None,
                             team_id: None,
                             exclude_user_id: None,
+                            user_ids: None,
                         });
                 state.ws_hub.broadcast(event).await;
             }

@@ -531,6 +531,7 @@ async fn execute_call_command(
                         team_id: None,
                         user_id: None,
                         exclude_user_id: None,
+                        user_ids: None,
                     }),
                 };
                 state.ws_hub.broadcast(event).await;
@@ -553,6 +554,7 @@ async fn execute_call_command(
                     team_id: None,
                     user_id: None,
                     exclude_user_id: None,
+                    user_ids: None,
                 }),
             };
             state.ws_hub.broadcast(event).await;
@@ -622,6 +624,7 @@ async fn execute_call_command(
                     team_id: None,
                     user_id: None,
                     exclude_user_id: None,
+                    user_ids: None,
                 }),
             };
             state.ws_hub.broadcast(event).await;
@@ -706,6 +709,7 @@ async fn execute_call_command(
             team_id: None,
             user_id: None,
             exclude_user_id: Some(auth.user_id),
+            user_ids: None,
         }),
     };
     state.ws_hub.broadcast(event).await;
@@ -727,6 +731,7 @@ async fn execute_call_command(
             team_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         }),
     };
     state.ws_hub.broadcast(event).await;
@@ -874,6 +879,7 @@ async fn execute_leave_command(
             team_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
         state.ws_hub.broadcast(event).await;
 

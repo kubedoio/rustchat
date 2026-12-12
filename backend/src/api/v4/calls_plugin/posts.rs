@@ -74,6 +74,7 @@ async fn create_call_thread_post(
             team_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
     state.ws_hub.broadcast(broadcast).await;
 

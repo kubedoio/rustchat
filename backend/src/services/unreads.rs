@@ -887,6 +887,7 @@ pub async fn mark_channel_as_read(
         channel_id: None,
         team_id: None,
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -1197,6 +1198,7 @@ pub async fn increment_unreads_external(
             channel_id: None,
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
         state.ws_hub.broadcast(broadcast).await;
     }

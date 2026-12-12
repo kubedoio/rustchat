@@ -43,6 +43,7 @@ pub async fn user_typing(
         team_id: None,
         user_id: None,
         exclude_user_id: Some(auth.user_id),
+        user_ids: None,
     });
 
     state.ws_hub.broadcast(broadcast).await;

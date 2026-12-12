@@ -174,6 +174,7 @@ pub(crate) async fn broadcast_call_event(
             team_id: None,
             user_id: None,
             exclude_user_id,
+            user_ids: None,
         }),
     };
 
