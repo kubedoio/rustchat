@@ -105,6 +105,7 @@ coverage/
 test-results/
 playwright-report/
 blob-report/
+.e2e/
 frontend/test-results/
 frontend/playwright-report/
 

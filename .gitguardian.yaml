@@ -15,3 +15,13 @@ secret:
       match: "dummy-encryption-key-32-bytes-long"
     - name: "test-jwt-secret"
       match: "test-jwt-secret-min-32-chars-long"
+    # Deterministic, throwaway credentials for the live E2E stack. They are
+    # not used by any deployed environment.
+    - name: "e2e-jwt-secret"
+      match: "e2e-jwt-secret-0123456789-abcdefghijklmnopqrstuvwxyz"
+    - name: "e2e-encryption-key"
+      match: "e2e-encryption-key-0123456789-abcdefghijklmnopqrstuvwxyz"
+    - name: "e2e-admin-password"
+      match: "E2eAdmin!2026"
+    - name: "e2e-user-password"
+      match: "E2eUser!2026"

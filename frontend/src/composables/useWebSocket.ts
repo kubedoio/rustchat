@@ -568,7 +568,13 @@ export function useWebSocket() {
       }
     }
     const query = params.toString() ? `?${params.toString()}` : ''
-    const url = `${protocol}//${host}/api/v4/websocket${query}`
+    const configuredWsUrl = import.meta.env.VITE_WS_URL as string | undefined
+    const websocketUrl = configuredWsUrl
+      ? configuredWsUrl.replace(/\/+$/, '').endsWith('/api/v4/websocket')
+        ? configuredWsUrl.replace(/\/+$/, '')
+        : `${configuredWsUrl.replace(/\/+$/, '')}/api/v4/websocket`
+      : `${protocol}//${host}/api/v4/websocket`
+    const url = `${websocketUrl}${query}`
 
     try {
       // Browsers can't set Authorization headers for WebSocket handshakes.

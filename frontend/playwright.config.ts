@@ -2,14 +2,18 @@ import { defineConfig, devices } from '@playwright/test'
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000'
 const useWebServer = process.env.PLAYWRIGHT_WEB_SERVER === '1'
+const liveRun = process.env.PLAYWRIGHT_LIVE === '1'
 
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 2 : undefined,
+  // Live specs mutate channels, uploads and presence, so run them serially.
+  workers: liveRun ? 1 : process.env.CI ? 2 : undefined,
+  timeout: liveRun ? 60000 : 30000,
   reporter: 'html',
+  globalSetup: liveRun ? './e2e/global-setup.ts' : undefined,
   use: {
     baseURL,
     trace: 'on-first-retry',

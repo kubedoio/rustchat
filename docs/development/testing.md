@@ -112,14 +112,28 @@ npm run test:unit
 ## 5. Frontend E2E Tests
 
 **Location:** `frontend/e2e/`
-**Framework:** Playwright (snapshot-based)
+**Framework:** Playwright
 
-Playwright tests capture visual snapshots and assert against them. They run against a full running stack.
+The live specs (`auth.spec.ts`, `composer.spec.ts`) run against a real
+PostgreSQL/Redis/RustFS stack, a real backend binary and the real Vite SPA.
+`scripts/e2e-live-stack.sh` starts the infrastructure and backend, seeds the
+admin/second user/team/channels through the API, and runs the requested
+Playwright command twice consecutively.
 
-**Run:**
+**Build the backend binary once**, then run the live suite:
+```bash
+cd backend && cargo build --bin rustchat && cd ..
+scripts/e2e-live-stack.sh run -- e2e/auth.spec.ts e2e/composer.spec.ts --project=chromium
+```
+
+Set `E2E_SKIP_SERVICES=1` to use an already-running local Postgres/Redis/RustFS
+(the default URLs are documented at the top of the script). The fast
+`frontend-e2e` CI job runs `e2e/smoke.spec.ts` and needs no backend.
+
+**Run the fast smoke spec only:**
 ```bash
 cd frontend
-npx playwright test
+npm run test:e2e -- e2e/smoke.spec.ts --project=chromium
 ```
 
 **Update snapshots** (when intentional UI changes are made):

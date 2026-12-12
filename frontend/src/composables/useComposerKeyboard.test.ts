@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, type Ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useComposerKeyboard } from './useComposerKeyboard'
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const onOpenCommandMenu = vi.fn()
 
-function createKeyboard() {
+function createKeyboard(content: Ref<string> = ref('')) {
   const textarea = document.createElement('textarea')
   textareaRef.value = textarea
   return useComposerKeyboard({
     textareaRef,
-    content: ref(''),
+    content,
     sendOnCtrlEnter: computed(() => false),
     showMentionMenu: computed(() => false),
     hasMentionSuggestions: computed(() => false),
@@ -84,5 +84,52 @@ describe('useComposerKeyboard Cmd/Ctrl+K', () => {
 
     expect(onOpenCommandMenu).not.toHaveBeenCalled()
     expect(documentListener).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useComposerKeyboard toolbar prefix formats', () => {
+  let textarea: HTMLTextAreaElement
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    textarea?.remove()
+    textareaRef.value = null
+  })
+
+  async function applyPrefix(type: string, value: string, start: number, end: number) {
+    const content = ref(value)
+    const keyboard = createKeyboard(content)
+    textarea = textareaRef.value!
+    textarea.value = value
+    document.body.appendChild(textarea)
+    textarea.setSelectionRange(start, end)
+
+    keyboard.applyFormat(type)
+
+    // Mirrors v-model: Vue copies the ref into the textarea on the next tick.
+    textarea.value = content.value
+    await new Promise(resolve => setTimeout(resolve, 0))
+    return content
+  }
+
+  it('focuses the textarea and keeps the selected text after a quote prefix', async () => {
+    const content = await applyPrefix('quote', 'first\nsecond', 6, 12)
+
+    expect(content.value).toBe('first\n> second')
+    expect(document.activeElement).toBe(textarea)
+    expect(textarea.selectionStart).toBe(8)
+    expect(textarea.selectionEnd).toBe(14)
+  })
+
+  it('focuses the textarea and moves the caret after a bullet prefix', async () => {
+    const content = await applyPrefix('bullet', 'item', 0, 0)
+
+    expect(content.value).toBe('- item')
+    expect(document.activeElement).toBe(textarea)
+    expect(textarea.selectionStart).toBe(2)
+    expect(textarea.selectionEnd).toBe(2)
   })
 })
