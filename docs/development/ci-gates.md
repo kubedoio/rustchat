@@ -89,11 +89,14 @@ exact candidate commit. Enforced by `.github/workflows/release.yml`:
 | restore evidence (P006) | `Restore Evidence (P006)` in `release.yml` runs `scripts/backup-restore-check.sh` on the exact `v*.*.*` tag regardless of changed paths; image publication and the GitHub Release depend on it |
 | Buzz deterministic compatibility (RI-C08, P007) | **Planned — not yet enforced in the release gate.** No Buzz compatibility job exists in `release.yml` or `ci.yml` at this revision. |
 
-Migration evidence (RI-C07) is continuously proven by a job in `ci.yml` that
-feeds the required `CI Complete` check: `Migration Matrix` runs
+Migration/recovery evidence (RI-C07, P006) is continuously proven by jobs in
+`ci.yml` that feed the required `CI Complete` check. The migration matrix
+(RI-C07) is now a required CI job: `Migration Matrix` in `ci.yml` runs
 `scripts/migration-matrix.sh` on every change to `backend/migrations/**`,
 proving empty→HEAD and latest-published-stable→HEAD convergence with
-repository-critical column readiness checks.
+repository-critical column readiness checks. The upgrade base follows the
+repository `VERSION` file (default `v<version>`), so it moves with each
+release; `MIGRATION_MATRIX_TAG` remains an explicit override.
 
 Backup/restore recovery evidence (P006) is proven at two levels. For
 change-level feedback, the path-filtered `Backup Restore` job in `ci.yml` runs
@@ -134,10 +137,13 @@ diagnostics. A fake `pg_dump` serving fixtures proves that schema differences
 exit 1 with a bounded unified diff, `pg_dump` failures are reported explicitly,
 PostgreSQL 18 `\restrict`/`transaction_timeout` dump noise is normalized, and
 the old `diff | head` pipeline would surface its raw SIGPIPE/pipe status
-(141/2) rather than being masked as a generic `fail()` exit 1. Static checks
-cover both `scripts/migration-matrix.sh` and `scripts/lib/schema-diff.sh`, and
-the `migrations` path filter runs the DB-backed `Migration Matrix` job when
-either file changes.
+(141/2) rather than being masked as a generic `fail()` exit 1. Throwaway git
+fixtures also prove that a modified or deleted migration fails the append-only
+guard, and that a stale `VERSION`-derived base tag or a stale pinned fallback
+(belonging to another release) fails before any Postgres call. Static checks
+cover both `scripts/migration-matrix.sh` and
+`scripts/lib/schema-diff.sh`, and the `migrations` path filter runs the
+DB-backed `Migration Matrix` job when either file changes.
 
 ## Change procedure
 
