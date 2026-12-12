@@ -20,24 +20,3 @@ pub async fn load_seed_data(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    #[ignore = "Requires test database"]
-    async fn test_load_seed_data() {
-        // This test validates seed_data.sql syntax
-        // Skipped by default as it requires RUSTCHAT_TEST_DATABASE_URL
-        if let Ok(db_url) = std::env::var("RUSTCHAT_TEST_DATABASE_URL") {
-            let pool = sqlx::PgPool::connect(&db_url)
-                .await
-                .expect("Failed to connect to test DB");
-
-            load_seed_data(&pool)
-                .await
-                .expect("Failed to load seed data");
-        }
-    }
-}

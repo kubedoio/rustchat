@@ -517,8 +517,12 @@ async fn test_api_key_auth_legacy_key_rejected(pool: PgPool) -> anyhow::Result<(
 /// NOTE: This test creates 100 entities (not 1000) to keep test runtime reasonable
 /// while still verifying O(1) behavior. The key is that latency should not
 /// increase significantly with more entities.
+///
+/// Ignored by default because it seeds 100 entities and performs 50 auths.
+/// Run it manually from `backend/` with:
+/// `cargo test --test test_api_key_auth test_api_key_auth_performance_with_entities -- --ignored`
 #[sqlx::test]
-#[ignore] // Performance test - run manually with: cargo test test_api_key_auth_performance_with_entities -- --ignored
+#[ignore = "performance benchmark; run manually: cargo test --test test_api_key_auth test_api_key_auth_performance_with_entities -- --ignored"]
 async fn test_api_key_auth_performance_with_entities(pool: PgPool) -> anyhow::Result<()> {
     let state = common::create_test_state(pool.clone()).await?;
 
