@@ -62,6 +62,11 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let wsConnectionId: string | null = null
 let wsLastSeq = 0
 
+// Coalesce resync requests so a burst of `resync_required` frames (e.g. one per
+// buffered event after a queue overflow) causes a single snapshot refresh.
+const RESYNC_COALESCE_MS = 1000
+let lastResyncRequestAt: number | null = null
+
 // Connection state management
 const connectionStatus = ref<'connected' | 'reconnecting' | 'disconnected' | 'failed'>('connected')
 const disconnectedAt = ref<Date | null>(null)
@@ -495,6 +500,42 @@ export function useWebSocket() {
     }
   }
 
+  /**
+   * Handle the additive `resync_required` control event (see
+   * docs/plans/production-safe-2026-12/contracts/realtime-delivery.md §4).
+   *
+   * The signal means the client may have missed events; it is not replayable
+   * itself. Any reason, known or unknown, means "resync snapshot": refresh the
+   * current channel and ask the server for a fresh `initial_load`.
+   */
+  function handleResyncRequired(data: unknown) {
+    const now = Date.now()
+    if (lastResyncRequestAt !== null && now - lastResyncRequestAt < RESYNC_COALESCE_MS) {
+      log.debug('WebSocket resync_required coalesced')
+      return
+    }
+    lastResyncRequestAt = now
+
+    const payload = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+    const reason =
+      typeof payload.reason === 'string' && payload.reason.length > 0 ? payload.reason : 'unknown'
+    const connectionId =
+      typeof payload.connection_id === 'string' ? payload.connection_id : undefined
+    const lastSeq = typeof payload.last_seq === 'number' ? payload.last_seq : undefined
+
+    log.warn('WebSocket resync_required; requesting a fresh snapshot', {
+      reason,
+      connection_id: connectionId,
+      last_seq: lastSeq,
+    })
+
+    if (channelStore.currentChannelId) {
+      messageStore.fetchMessages(channelStore.currentChannelId)
+    }
+
+    sendAction('reconnect', {})
+  }
+
   function connect() {
     if (!authStore.token) {
       log.debug('No auth token, skipping WebSocket connection')
@@ -566,6 +607,12 @@ export function useWebSocket() {
         if (openedAfterReconnect) {
           // Non-reliable WS clients must explicitly request a reconnect snapshot.
           sendAction('reconnect', {})
+          // `resync_required` is emitted before hello when a resume cannot be
+          // satisfied. This open-time snapshot already covers that pre-hello
+          // resync, so coalesce it instead of asking for a second snapshot.
+          // The hello handler clears this marker: a later (post-hello) resync
+          // signals loss after the snapshot and must trigger its own refresh.
+          lastResyncRequestAt = Date.now()
         }
       }
 
@@ -645,10 +692,26 @@ export function useWebSocket() {
         log.debug('WebSocket hello received', envelope.data)
         const data = envelope.data as Record<string, unknown> | undefined
         if (data && typeof data.connection_id === 'string') {
+          if (data.connection_id !== wsConnectionId) {
+            // The onmessage max-seq tracker runs before handleMessage, so this
+            // hello can inherit a stale high sequence from the previous
+            // connection. Reset it before recording the new connection id, or
+            // the next resume URL would claim a sequence the new connection
+            // never assigned.
+            wsLastSeq = typeof envelope.seq === 'number' ? envelope.seq : 0
+          }
           wsConnectionId = data.connection_id
         }
+        // Hello ends the resume-resolution window. The open-time snapshot
+        // marker only coalesces a pre-hello resync (resume failure); any
+        // resync after hello is a live overflow and must refresh on its own.
+        lastResyncRequestAt = null
         break
       }
+
+      case 'resync_required':
+        handleResyncRequired(envelope.data)
+        break
 
       case 'initial_load':
         applyInitialLoadSnapshot(envelope.data)
@@ -952,6 +1015,7 @@ export function useWebSocket() {
     subscriptions.value.clear()
     wsConnectionId = null
     wsLastSeq = 0
+    lastResyncRequestAt = null
     updateConnectionStatus()
   }
 
