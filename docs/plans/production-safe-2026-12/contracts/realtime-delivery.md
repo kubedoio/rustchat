@@ -61,11 +61,27 @@ hole are never replayed as if contiguous with the prefix.
 
 ## 4. `resync_required` contract
 
-Existing shape (unchanged):
+Existing shape, extended additively:
 
 ```json
-{ "event": "resync_required", "data": { "reason": "hub_lagged" } }
+{
+  "event": "resync_required",
+  "data": {
+    "reason": "hub_lagged",
+    "connection_id": "…",
+    "last_seq": 42
+  }
+}
 ```
+
+`reason` and the event type are unchanged; clients must ignore fields they do
+not know. `connection_id` identifies the stream that must be reset and
+`last_seq` (optional) is the highest sequence the server can account for.
+
+Queue-full resync: a live send that finds the per-connection command queue
+saturated queues one `resync_required(queue_full)` on the separate actor event
+channel. If that channel is also full, a resync is already pending; the
+duplicate is dropped rather than spinning.
 
 Reasons:
 
