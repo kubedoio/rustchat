@@ -113,6 +113,101 @@ class SchemaCheckTest(unittest.TestCase):
             any("unresolved $ref '#/definitions/missing'" in error for error in errors)
         )
 
+    def test_removed_required_list_fails_even_if_payload_omits_fields(
+        self,
+    ) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        del specs["user.schema.json"]["payload"]["roles"]
+
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                del schema["required"]
+            return schema
+
+        errors = self.run_check(mutate, specs=specs)
+        text = "\n".join(errors)
+        self.assertIn("required must be a non-empty list", text)
+        self.assertIn("required fields drifted from the reviewed contract", text)
+        self.assertIn("  - roles", text)
+
+    def test_empty_required_list_fails(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["required"] = []
+            return schema
+
+        errors = self.run_check(mutate)
+        text = "\n".join(errors)
+        self.assertIn("required must be a non-empty list", text)
+        self.assertIn("required fields drifted from the reviewed contract", text)
+
+    def test_allof_branch_only_payload_property_is_not_unknown(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["user.schema.json"]["payload"]["branch_only"] = "value"
+
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["allOf"] = [
+                    {
+                        "type": "object",
+                        "properties": {"branch_only": {"type": "string"}},
+                    }
+                ]
+            return schema
+
+        self.assertEqual(self.run_check(mutate, specs=specs), [])
+
+    def test_ref_branch_only_payload_property_is_not_unknown(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["user.schema.json"]["payload"]["branch_only"] = "value"
+
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["$ref"] = "#/definitions/extra"
+                schema["definitions"] = {
+                    "extra": {
+                        "type": "object",
+                        "properties": {"branch_only": {"type": "string"}},
+                    }
+                }
+            return schema
+
+        self.assertEqual(self.run_check(mutate, specs=specs), [])
+
+    def test_unsupported_json_schema_keyword_fails_closed(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"]["username"]["pattern"] = "^[a-z]+$"
+                schema["definitions"] = {
+                    "unused": {"not": {"type": "null"}}
+                }
+            return schema
+
+        errors = self.run_check(mutate)
+        text = "\n".join(errors)
+        self.assertIn("unsupported JSON Schema keyword 'pattern'", text)
+        self.assertIn("unsupported JSON Schema keyword 'not'", text)
+
+    def test_unsupported_format_value_fails_closed(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"]["id"]["format"] = "uuid"
+            return schema
+
+        errors = self.run_check(mutate)
+        text = "\n".join(errors)
+        self.assertIn("unsupported JSON Schema keyword 'format'", text)
+        self.assertIn("uuid", text)
+
+    def test_invalid_email_payload_fails(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["user.schema.json"]["payload"]["email"] = "not-an-email"
+
+        errors = self.run_check(specs=specs)
+        self.assertTrue(
+            any("is not a valid email address" in error for error in errors)
+        )
+
     def test_nonlocal_ref_inside_unused_definition_fails(self) -> None:
         def mutate(name, schema):
             if name == "user.schema.json":

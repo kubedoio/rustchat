@@ -90,6 +90,17 @@ check response field presence and format. They are also referenced by
 `tools/mm-compat/check_contract_schemas.py`, which validates the JSON schemas
 under `backend/compat/contracts/` and a representative payload for each.
 
+The schema checker supports `$schema`, `$id`, `$comment`, `$ref`, `title`,
+`description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`,
+`type`, `properties`, `required`, `items`, `enum`, `minLength`, `format`
+(`email` only), `definitions`, `$defs`, `allOf`, `anyOf`, and `oneOf`.
+Unsupported keywords — including `pattern`, numeric bounds,
+`additionalProperties`, `not`, `if`/`then`/`else`, and other `format` values —
+fail closed with an `unsupported JSON Schema keyword` error rather than being
+silently ignored. The checker always compares the reviewed `required` set, so
+removing or emptying `required` fails even if the representative payload omits
+the same fields.
+
 **The compat workflow (`compat.yml`)** runs on pull requests and pushes to
 `main` and has three jobs. `Compatibility Complete` will be the merge-blocking
 aggregate once the RI-C06 branch-protection change is applied:

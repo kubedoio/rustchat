@@ -18,7 +18,18 @@ Every ``backend/compat/contracts/*.schema.json`` file must:
   (exactly one branch) while checking that payload;
 * walk every nested schema node, including ``properties``, ``items``,
   combinators, ``definitions``/``$defs``, and ``$ref`` targets, so a
-  non-local or missing reference in an unused branch still fails.
+  non-local or missing reference in an unused branch still fails;
+* reject any keyword outside the documented supported subset instead of
+  silently ignoring it (fail closed).
+
+Supported keywords: ``$schema``, ``$id``, ``$comment``, ``$ref``, ``title``,
+``description``, ``default``, ``examples``, ``deprecated``, ``readOnly``,
+``writeOnly``, ``type``, ``properties``, ``required``, ``items``, ``enum``,
+``minLength``, ``format``, ``definitions``, ``$defs``, ``allOf``, ``anyOf``,
+and ``oneOf``. ``format`` currently supports only ``email``. Keywords such as
+``pattern``, numeric bounds, ``additionalProperties``, ``not``, and
+``if``/``then``/``else`` are unsupported and fail with a bounded
+``unsupported JSON Schema keyword`` error.
 
 An extra schema file without a mapping fails as an *unreferenced schema*; a
 mapping without a file fails as an *unknown schema*. The output is capped so a
@@ -28,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +47,40 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / "backend" / "compat" / "contracts"
 MAX_ERRORS = 20
 MAX_DIFF_ITEMS = 10
+MAX_REPR_LENGTH = 80
+
+ANNOTATION_KEYWORDS = {
+    "$schema",
+    "$id",
+    "$comment",
+    "title",
+    "description",
+    "default",
+    "examples",
+    "deprecated",
+    "readOnly",
+    "writeOnly",
+}
+# Annotation keywords are accepted but not enforced. Every other accepted
+# keyword below is part of the supported constraint subset; anything not in
+# this set is rejected as unsupported.
+SUPPORTED_KEYWORDS = ANNOTATION_KEYWORDS | {
+    "$ref",
+    "type",
+    "properties",
+    "required",
+    "items",
+    "enum",
+    "minLength",
+    "format",
+    "definitions",
+    "$defs",
+    "allOf",
+    "anyOf",
+    "oneOf",
+}
+SUPPORTED_FORMATS = {"email"}
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 JSON_TYPES = {
     "string",
@@ -195,6 +241,34 @@ def bounded(items: list[str]) -> list[str]:
     return shown
 
 
+def bounded_repr(value: object) -> str:
+    """Represent a schema value without dumping an unbounded payload."""
+    text = repr(value)
+    if len(text) <= MAX_REPR_LENGTH:
+        return text
+    return text[:MAX_REPR_LENGTH] + "..."
+
+
+def check_schema_keywords(
+    label: str, descriptor: dict, errors: list[str]
+) -> None:
+    """Fail closed on keywords outside the documented schema subset."""
+    for keyword in descriptor:
+        if keyword not in SUPPORTED_KEYWORDS:
+            errors.append(
+                f"{label}: unsupported JSON Schema keyword "
+                f"{bounded_repr(keyword)}"
+            )
+            continue
+        if keyword == "format":
+            value = descriptor[keyword]
+            if not isinstance(value, str) or value not in SUPPORTED_FORMATS:
+                errors.append(
+                    f"{label}: unsupported JSON Schema keyword 'format' value "
+                    f"{bounded_repr(value)}; supported format: email"
+                )
+
+
 def diff_lines(dropped: list[str], added: list[str]) -> list[str]:
     dropped = sorted(dropped)
     added = sorted(added)
@@ -314,6 +388,7 @@ def check_schema_node(
     if not isinstance(descriptor, dict):
         errors.append(f"{label}: schema must be an object")
         return
+    check_schema_keywords(label, descriptor, errors)
     declared_types = check_type_declaration(label, descriptor, errors)
     has_alternative = False
     if "$ref" in descriptor:
@@ -449,6 +524,8 @@ def check_schema_shape(
         errors.append(f"{rel(path)}: properties must be a non-empty object")
         properties = {}
     required_value = schema.get("required")
+    if not isinstance(required_value, list) or not required_value:
+        errors.append(f"{rel(path)}: required must be a non-empty list")
     required = (
         [item for item in required_value if isinstance(item, str)]
         if isinstance(required_value, list)
@@ -511,6 +588,46 @@ def resolve_ref(reference: object, root: object) -> tuple[dict | None, str | Non
     return current, None
 
 
+def declared_payload_properties(
+    descriptor: object,
+    root: object,
+    seen_refs: set[str] | None = None,
+) -> set[str]:
+    """Collect top-level property names declared by a schema composition.
+
+    The union of ``properties``, resolved ``$ref`` targets, and every
+    ``allOf``/``anyOf``/``oneOf`` branch is used for the unknown-field check.
+    Semantic validation still runs per branch separately.
+    """
+    if seen_refs is None:
+        seen_refs = set()
+    names: set[str] = set()
+    if not isinstance(descriptor, dict):
+        return names
+    properties = descriptor.get("properties")
+    if isinstance(properties, dict):
+        names.update(properties)
+    if "$ref" in descriptor:
+        reference = descriptor["$ref"]
+        if isinstance(reference, str) and reference.strip():
+            target, ref_error = resolve_ref(reference, root)
+            if not ref_error and reference not in seen_refs:
+                seen_refs.add(reference)
+                names |= declared_payload_properties(
+                    target, root, seen_refs
+                )
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        alternatives = descriptor.get(keyword)
+        if not isinstance(alternatives, list):
+            continue
+        for alternative in alternatives:
+            if isinstance(alternative, dict):
+                names |= declared_payload_properties(
+                    alternative, root, seen_refs
+                )
+    return names
+
+
 def value_errors(
     label: str,
     value: object,
@@ -564,6 +681,11 @@ def value_errors(
         if len(value) < descriptor["minLength"]:
             errors.append(
                 f"{label}: shorter than minLength {descriptor['minLength']}"
+            )
+    if isinstance(value, str) and descriptor.get("format") == "email":
+        if not EMAIL_PATTERN.fullmatch(value):
+            errors.append(
+                f"{label}: {bounded_repr(value)} is not a valid email address"
             )
     if isinstance(value, dict):
         required = descriptor.get("required")
@@ -651,21 +773,20 @@ def value_errors(
 
 
 def check_payload(
-    path: Path, schema: dict, payload: object, properties: dict,
-    errors: list[str]
+    path: Path, schema: dict, payload: object, errors: list[str]
 ) -> None:
     """Enforce the representative payload against the whole top-level schema."""
     if not isinstance(payload, dict):
         errors.append(f"{rel(path)}: representative payload must be a JSON object")
         return
-    if properties:
-        unknown = [key for key in payload if key not in properties]
-        if unknown:
-            lines = [
-                f"{rel(path)}: representative payload has field(s) not in the schema"
-            ]
-            lines += [f"  + {key}" for key in bounded(sorted(unknown))]
-            errors.append("\n".join(lines))
+    declared = declared_payload_properties(schema, schema)
+    unknown = [key for key in payload if key not in declared]
+    if unknown:
+        lines = [
+            f"{rel(path)}: representative payload has field(s) not in the schema"
+        ]
+        lines += [f"  + {key}" for key in bounded(sorted(unknown))]
+        errors.append("\n".join(lines))
     # Validate the whole top-level schema, not only property descriptors, so
     # top-level $ref/allOf/anyOf/oneOf constraints also apply to the payload.
     errors.extend(
@@ -730,16 +851,15 @@ def check_contracts(
             errors.append(f"{rel(path)}: cannot parse JSON schema: {exc}")
             continue
         required, properties = check_schema_shape(path, schema, errors)
-        if required:
-            expected = spec.get("required", ())
-            check_required(
-                path,
-                required,
-                tuple(expected) if isinstance(expected, (tuple, list)) else (),
-                errors,
-            )
+        expected = spec.get("required", ())
+        check_required(
+            path,
+            required,
+            tuple(expected) if isinstance(expected, (tuple, list)) else (),
+            errors,
+        )
         if properties or spec.get("payload") is not None:
-            check_payload(path, schema, spec.get("payload"), properties, errors)
+            check_payload(path, schema, spec.get("payload"), errors)
         check_reference(name, spec, reference_root, errors)
     for name in sorted(set(specs) - set(discovered)):
         errors.append(

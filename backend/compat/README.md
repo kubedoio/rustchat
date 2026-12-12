@@ -28,6 +28,20 @@ cargo test --manifest-path backend/Cargo.toml --test contract_validation
 python3 tools/mm-compat/check_contract_schemas.py
 ```
 
+The checker supports only this JSON Schema subset:
+
+`$schema`, `$id`, `$comment`, `$ref`, `title`, `description`, `default`,
+`examples`, `deprecated`, `readOnly`, `writeOnly`, `type`, `properties`,
+`required`, `items`, `enum`, `minLength`, `format` (only `email`),
+`definitions`, `$defs`, `allOf`, `anyOf`, and `oneOf`.
+
+Unsupported constraint keywords — such as `pattern`, numeric bounds,
+`additionalProperties`, `not`, `if`/`then`/`else`, or other `format` values —
+fail closed with a bounded `unsupported JSON Schema keyword` error. The checker
+does not ignore unknown keywords. It also always compares the reviewed
+`required` set, so a missing or empty `required` list fails even when the
+representative payload omits the same fields.
+
 ### Capability manifest
 ```bash
 # Schema, route inventory, stub scan and version checks
