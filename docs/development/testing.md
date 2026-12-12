@@ -101,8 +101,11 @@ aggregate once the RI-C06 branch-protection change is applied:
 - **`analyze`:** downloads the Mattermost OpenAPI baseline, extracts paths,
   generates the report, and runs `check_route_drift.py`, which fails on
   non-allowlisted route-inventory, manifest/inventory, OpenAPI, or
-  documented-mobile-path drift. Known pre-existing mismatches are listed with
-  reasons in `tools/mm-compat/route_drift_allowlist.json`.
+  documented-mobile-path drift. Mobile calls are matched exactly and against
+  single-segment `{param}` templates, so a concrete ID such as
+  `/runs/run123/property_fields` maps to the documented
+  `/runs/{id}/property_fields` template. Known pre-existing mismatches are
+  listed with reasons in `tools/mm-compat/route_drift_allowlist.json`.
 - **`compatibility-complete`:** always-running aggregate; `Compatibility
   Complete` will be the stable required context after RI-C06 is applied. A
   failed or skipped member fails the aggregate.
@@ -182,7 +185,7 @@ Expected: exits 0 with no TypeScript errors.
 |---|---|---|---|
 | `ci.yml` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --lib`, frontend dependency policy/format/lint/unit/build, Docker Compose validation and image dry-runs, frontend E2E | Yes | PR + push to `main` |
 | `security.yml` | CodeQL, cargo audit, cargo deny, npm audit, dependency review | Yes | PR + push to `main` + weekly |
-| `compat.yml` | Capability manifest validation (blocking) + Mattermost v4 path-coverage report artifact (informational) | Yes (capabilities job); path-coverage is informational | PR + push to `main` |
+| `compat.yml` | Capability manifest, route inventory, contract tests/docs, contract schemas, and OpenAPI drift (including documented mobile paths missing from the router), aggregated as `Compatibility Complete` | Pending `Compatibility Complete` (RI-C06): the workflow runs on every PR, but live branch protection does not require that context yet | PR + push to `main` |
 | `dco.yml` | DCO sign-off verification | Yes | PR + push to `main` |
 | `integration.yml` | Full backend integration tests with live DB/Redis/S3 | Advisory on PRs; not merge-required | PR (backend paths) + push to `main` + nightly schedule + manual |
 | `docker-publish.yml` | Multi-arch Docker build + push to GHCR | N/A | Push to `main` and tag push |

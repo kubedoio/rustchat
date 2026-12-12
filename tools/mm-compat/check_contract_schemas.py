@@ -12,7 +12,10 @@ Every ``backend/compat/contracts/*.schema.json`` file must:
 * keep exactly the reviewed ``required`` list (a dropped or newly added field
   fails with a bounded diff);
 * accept the representative payload defined below for every required field and
-  primitive type in the schema.
+  primitive type in the schema;
+* resolve local ``$ref`` pointers, and enforce union ``type`` declarations,
+  ``allOf`` (all branches), ``anyOf`` (at least one branch), and ``oneOf``
+  (exactly one branch) while checking that payload.
 
 An extra schema file without a mapping fails as an *unreferenced schema*; a
 mapping without a file fails as an *unknown schema*. The output is capped so a
@@ -290,7 +293,7 @@ def check_required_list(
 
 
 def check_property_shape(
-    label: str, descriptor: object, errors: list[str]
+    label: str, descriptor: object, root: object, errors: list[str]
 ) -> None:
     if not isinstance(descriptor, dict):
         errors.append(f"{label}: property definition must be an object")
@@ -302,6 +305,10 @@ def check_property_shape(
         reference = descriptor["$ref"]
         if not isinstance(reference, str) or not reference.strip():
             errors.append(f"{label}: $ref must be a non-empty string")
+        else:
+            _target, ref_error = resolve_ref(reference, root)
+            if ref_error:
+                errors.append(f"{label}: {ref_error}")
     for keyword in ("anyOf", "oneOf", "allOf"):
         if keyword not in descriptor:
             continue
@@ -317,7 +324,7 @@ def check_property_shape(
                 )
                 continue
             check_property_shape(
-                f"{label}.{keyword}[{index}]", alternative, errors
+                f"{label}.{keyword}[{index}]", alternative, root, errors
             )
     if not declared_types and not has_alternative:
         errors.append(
@@ -340,7 +347,9 @@ def check_property_shape(
         if not isinstance(descriptor["items"], dict):
             errors.append(f"{label}: array items must be an object")
         else:
-            check_property_shape(f"{label}.items", descriptor["items"], errors)
+            check_property_shape(
+                f"{label}.items", descriptor["items"], root, errors
+            )
     if "properties" in descriptor:
         if declared_types and "object" not in declared_types:
             errors.append(
@@ -350,7 +359,7 @@ def check_property_shape(
             errors.append(f"{label}: properties must be an object")
         else:
             for name, child in descriptor["properties"].items():
-                check_property_shape(f"{label}.{name}", child, errors)
+                check_property_shape(f"{label}.{name}", child, root, errors)
     if "minLength" in descriptor and (
         not isinstance(descriptor["minLength"], int)
         or isinstance(descriptor["minLength"], bool)
@@ -380,7 +389,9 @@ def check_schema_shape(
         rel(path), schema.get("required"), properties, errors
     )
     for field, descriptor in properties.items():
-        check_property_shape(f"{rel(path)}:{field}", descriptor, errors)
+        check_property_shape(
+            f"{rel(path)}:{field}", descriptor, schema, errors
+        )
     return required, properties
 
 
@@ -397,35 +408,186 @@ def check_required(
     errors.append("\n".join(lines))
 
 
-def check_value(
-    label: str, value: object, descriptor: object, errors: list[str]
-) -> None:
+def resolve_ref(reference: object, root: object) -> tuple[dict | None, str | None]:
+    """Resolve a local ``#/...`` JSON pointer against ``root``.
+
+    Returns ``(target, error)``. External references and missing pointers are
+    rejected so a contract schema cannot silently depend on an unresolved
+    definition.
+    """
+    if not isinstance(reference, str) or not reference.strip():
+        return None, "$ref must be a non-empty string"
+    if reference == "#":
+        if isinstance(root, dict):
+            return root, None
+        return None, "$ref '#' does not resolve to an object schema"
+    if not reference.startswith("#/"):
+        return None, f"$ref {reference!r} must be a local #/ JSON pointer"
+    current = root
+    for raw_token in reference[2:].split("/"):
+        token = raw_token.replace("~1", "/").replace("~0", "~")
+        if isinstance(current, dict) and token in current:
+            current = current[token]
+        elif (
+            isinstance(current, list)
+            and token.isdigit()
+            and int(token) < len(current)
+        ):
+            current = current[int(token)]
+        else:
+            return None, f"unresolved $ref {reference!r}"
+    if not isinstance(current, dict):
+        return None, f"$ref {reference!r} does not resolve to an object schema"
+    return current, None
+
+
+def value_errors(
+    label: str,
+    value: object,
+    descriptor: object,
+    root: object,
+    seen_refs: frozenset[str] = frozenset(),
+    top_level: bool = False,
+) -> list[str]:
+    """Validate a payload value against the supported JSON-Schema subset.
+
+    Supports local ``$ref`` resolution, union ``type`` declarations,
+    ``allOf`` (all must pass), ``anyOf`` (at least one must pass), and
+    ``oneOf`` (exactly one must pass). A missing or non-local reference is a
+    hard error rather than an ignored constraint.
+    """
+    errors: list[str] = []
     if not isinstance(descriptor, dict):
-        return
+        return errors
+    if "$ref" in descriptor:
+        reference = descriptor["$ref"]
+        target, ref_error = resolve_ref(reference, root)
+        if ref_error:
+            errors.append(f"{label}: {ref_error}")
+        elif isinstance(reference, str) and reference not in seen_refs:
+            assert target is not None
+            errors.extend(
+                value_errors(
+                    label,
+                    value,
+                    target,
+                    root,
+                    seen_refs | {reference},
+                    top_level,
+                )
+            )
     declared = descriptor.get("type")
     if declared is not None and not matches_type(value, declared):
         errors.append(
             f"{label}: expected type {declared!r}, got "
             f"{type(value).__name__}"
         )
-        return
+        return errors
     if "enum" in descriptor and isinstance(descriptor["enum"], list):
         if value not in descriptor["enum"]:
             errors.append(f"{label}: {value!r} is not one of {descriptor['enum']!r}")
-    if isinstance(value, str) and isinstance(descriptor.get("minLength"), int):
+    if (
+        isinstance(value, str)
+        and isinstance(descriptor.get("minLength"), int)
+        and not isinstance(descriptor.get("minLength"), bool)
+    ):
         if len(value) < descriptor["minLength"]:
             errors.append(
                 f"{label}: shorter than minLength {descriptor['minLength']}"
             )
+    if isinstance(value, dict):
+        required = descriptor.get("required")
+        if isinstance(required, list):
+            missing = [
+                field
+                for field in required
+                if isinstance(field, str) and field not in value
+            ]
+            if missing:
+                prefix = (
+                    "representative payload is missing required field(s)"
+                    if top_level
+                    else "missing required field(s)"
+                )
+                lines = [f"{label}: {prefix}"]
+                lines += [f"  - {field}" for field in bounded(sorted(missing))]
+                errors.append("\n".join(lines))
+        properties = descriptor.get("properties")
+        if isinstance(properties, dict):
+            for key, child in properties.items():
+                if key in value:
+                    errors.extend(
+                        value_errors(
+                            f"{label}.{key}",
+                            value[key],
+                            child,
+                            root,
+                            seen_refs,
+                        )
+                    )
     if isinstance(value, list) and isinstance(descriptor.get("items"), dict):
         for index, item in enumerate(value):
-            check_value(f"{label}[{index}]", item, descriptor["items"], errors)
-    if isinstance(value, dict) and isinstance(
-        descriptor.get("properties"), dict
-    ):
-        for key, child in descriptor["properties"].items():
-            if key in value:
-                check_value(f"{label}.{key}", value[key], child, errors)
+            errors.extend(
+                value_errors(
+                    f"{label}[{index}]",
+                    item,
+                    descriptor["items"],
+                    root,
+                    seen_refs,
+                )
+            )
+    all_of = descriptor.get("allOf")
+    if isinstance(all_of, list):
+        for alternative in all_of:
+            if not isinstance(alternative, dict):
+                errors.append(f"{label}: allOf entries must be schema objects")
+                continue
+            errors.extend(
+                value_errors(
+                    label,
+                    value,
+                    alternative,
+                    root,
+                    seen_refs,
+                    top_level,
+                )
+            )
+    any_of = descriptor.get("anyOf")
+    if isinstance(any_of, list):
+        if not any(
+            isinstance(alternative, dict)
+            and not value_errors(
+                label, value, alternative, root, seen_refs, top_level
+            )
+            for alternative in any_of
+        ):
+            errors.append(f"{label}: does not match any anyOf schema")
+    one_of = descriptor.get("oneOf")
+    if isinstance(one_of, list):
+        matches = sum(
+            1
+            for alternative in one_of
+            if isinstance(alternative, dict)
+            and not value_errors(
+                label, value, alternative, root, seen_refs, top_level
+            )
+        )
+        if matches != 1:
+            errors.append(
+                f"{label}: oneOf matched {matches} schemas; "
+                "expected exactly one"
+            )
+    return errors
+
+
+def check_value(
+    label: str,
+    value: object,
+    descriptor: object,
+    root: object,
+    errors: list[str],
+) -> None:
+    errors.extend(value_errors(label, value, descriptor, root))
 
 
 def check_payload(
@@ -458,7 +620,9 @@ def check_payload(
     for key, value in payload.items():
         descriptor = properties.get(key)
         if descriptor is not None:
-            check_value(f"{rel(path)}:{key}", value, descriptor, errors)
+            check_value(
+                f"{rel(path)}:{key}", value, descriptor, schema, errors
+            )
 
 
 def check_reference(

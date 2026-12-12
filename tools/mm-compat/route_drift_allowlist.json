@@ -38,6 +38,9 @@
   },
   "mobile_paths_not_in_router": {
     "/plugins/playbooks/api/v0/playbooks": "The mobile static scan calls the documented Mattermost Playbooks plugin API. RustChat does not register the Playbooks plugin API on the v4 router and has no 501 manifest override, so this is a reviewed unsupported-surface entry.",
-    "/plugins/playbooks/api/v0/runs": "The mobile static scan calls the documented Mattermost Playbooks plugin API. RustChat does not register the Playbooks plugin API on the v4 router and has no 501 manifest override, so this is a reviewed unsupported-surface entry."
+    "/plugins/playbooks/api/v0/runs": "The mobile static scan calls the documented Mattermost Playbooks plugin API. RustChat does not register the Playbooks plugin API on the v4 router and has no 501 manifest override, so this is a reviewed unsupported-surface entry.",
+    "/plugins/playbooks/api/v0/runs/{id}/property_fields": "The mobile scan reads Playbooks run property fields with a concrete run ID. RustChat has no Playbooks plugin router route and no 501 manifest override, so the documented template is a reviewed unsupported-surface entry.",
+    "/plugins/playbooks/api/v0/runs/{id}/property_fields/{field_id}/value": "The mobile scan writes Playbooks run property-field values with concrete run and field IDs. RustChat has no Playbooks plugin router route and no 501 manifest override, so the documented template is a reviewed unsupported-surface entry.",
+    "/plugins/playbooks/api/v0/runs/{id}/property_values": "The mobile scan reads Playbooks run property values with a concrete run ID. RustChat has no Playbooks plugin router route and no 501 manifest override, so the documented template is a reviewed unsupported-surface entry."
   }
 }

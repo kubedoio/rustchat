@@ -22,11 +22,18 @@ Checks:
    OpenAPI baseline but missing from the v4 router is reported, so a mobile
    call to a documented-but-unimplemented endpoint cannot stay invisible.
 
+Checks 3 and 4 match exact paths first, then compare single path segments
+against ``{param}`` templates in the router and OpenAPI baseline. A concrete
+mobile call such as ``/runs/run123/property_fields`` therefore maps to the
+documented ``/runs/{id}/property_fields`` template; the allowlist stores the
+template, not the concrete ID.
+
 Checks 3 and 4 are restricted to paths that appear in *at least one* of the
 router or the OpenAPI baseline. A static path absent from both is outside this
 gate: ``endpoints_static.json`` also contains Vite/plugin assets and other
-scan noise that are not API routes at all. Every allowlist entry is exact and
-carries a reviewed reason; there are no prefix or wildcard exemptions.
+scan noise that are not API routes at all. Every allowlist entry is an exact
+path or an exact canonical ``{param}`` template with a reviewed reason; there
+are no prefix or wildcard exemptions.
 
 Run after ``openapi/extract_paths.py`` and ``report/merge_and_diff.py`` (the
 ``analyze`` job does this). It consumes the same extracted baseline and the
@@ -101,6 +108,32 @@ def canonical_key(raw: str) -> str:
         method, path = raw.split(" ", 1)
         return f"{method.upper()} {canonical_path(path)}"
     return canonical_path(raw)
+
+
+def template_pattern(template: str) -> re.Pattern[str]:
+    """Compile a canonical path template into a single-segment matcher.
+
+    Every ``{}`` placeholder matches exactly one non-empty path segment, so a
+    concrete mobile call such as ``/runs/run123/property_fields`` matches the
+    documented template ``/runs/{id}/property_fields``.
+    """
+    canonical = canonical_path(template)
+    segments = [
+        "[^/]+" if segment == "{}" else re.escape(segment)
+        for segment in canonical.split("/")
+    ]
+    return re.compile("^" + "/".join(segments) + "$")
+
+
+def matching_templates(
+    path: str, patterns: dict[str, re.Pattern[str]]
+) -> list[str]:
+    """Return the canonical templates that accept ``path``, sorted."""
+    return sorted(
+        template
+        for template, pattern in patterns.items()
+        if pattern.fullmatch(path)
+    )
 
 
 def load_json(path: Path, errors: list[str]) -> object | None:
@@ -178,17 +211,18 @@ def load_inventory(
     return entries
 
 
-def load_openapi_paths(path: Path, errors: list[str]) -> set[str]:
+def load_openapi_paths(path: Path, errors: list[str]) -> dict[str, str]:
+    """Return ``{canonical path: documented template}`` from the baseline."""
     data = load_json(path, errors)
     if data is None:
-        return set()
+        return {}
     if not isinstance(data, list) or not data:
         errors.append(
             f"{rel(path)}: expected a non-empty endpoint list; "
             "run openapi/extract_paths.py first"
         )
-        return set()
-    paths: set[str] = set()
+        return {}
+    paths: dict[str, str] = {}
     for index, item in enumerate(data, start=1):
         if (
             not isinstance(item, dict)
@@ -197,7 +231,8 @@ def load_openapi_paths(path: Path, errors: list[str]) -> set[str]:
         ):
             errors.append(f"{rel(path)}:{index}: expected method/path strings")
             continue
-        paths.add(canonical_path(item["path"]))
+        documented = item["path"].split("?", 1)[0]
+        paths.setdefault(canonical_path(documented), documented)
     if not paths:
         errors.append(f"{rel(path)}: no usable endpoints found")
     return paths
@@ -261,7 +296,7 @@ def collect_drift(
     routes: dict[str, str],
     manifest: object,
     static_paths: list[str],
-    openapi_paths: set[str],
+    openapi_paths: dict[str, str],
 ) -> dict[str, dict[str, str]]:
     index = route_index(routes)
     overrides = {}
@@ -270,6 +305,17 @@ def collect_drift(
     ):
         overrides = manifest["route_overrides"]
     route_paths = {path for _, path in index}
+    route_originals: dict[str, str] = {}
+    for key in routes:
+        _method, raw_path = key.split(" ", 1)
+        route_originals.setdefault(canonical_path(raw_path), raw_path)
+    openapi_originals = dict(openapi_paths)
+    route_patterns = {
+        template: template_pattern(template) for template in route_paths
+    }
+    openapi_patterns = {
+        template: template_pattern(template) for template in openapi_paths
+    }
 
     drift: dict[str, dict[str, str]] = {category: {} for category in CATEGORIES}
     seen_static: set[str] = set()
@@ -290,16 +336,47 @@ def collect_drift(
                 f"{method} {canonical_path(path)}"
             ] = label
 
+    def example(raw: str, template: str) -> str:
+        concrete = raw.split("?", 1)[0]
+        if canonical_path(concrete) == template:
+            return template
+        return f"{template} (mobile call: {concrete})"
+
     for raw in static_paths:
         path = canonical_path(raw)
         if path in seen_static:
             continue
         seen_static.add(path)
-        if path in route_paths and path not in openapi_paths:
+        in_router = path in route_paths
+        in_openapi = path in openapi_paths
+        if in_router and in_openapi:
+            continue
+        if in_router:
             drift["mobile_paths_not_in_openapi"][path] = raw.split("?", 1)[0]
-        elif path not in route_paths and path in openapi_paths:
+            continue
+        if in_openapi:
             drift["mobile_paths_not_in_router"][path] = raw.split("?", 1)[0]
-        # Present in both is healthy; present in neither is static-scan noise
+            continue
+
+        router_templates = matching_templates(path, route_patterns)
+        openapi_templates = matching_templates(path, openapi_patterns)
+        if router_templates and openapi_templates:
+            continue
+        if openapi_templates:
+            for canonical in openapi_templates:
+                template = openapi_originals.get(canonical, canonical)
+                drift["mobile_paths_not_in_router"].setdefault(
+                    template, example(raw, template)
+                )
+            continue
+        if router_templates:
+            for canonical in router_templates:
+                template = route_originals.get(canonical, canonical)
+                drift["mobile_paths_not_in_openapi"].setdefault(
+                    template, example(raw, template)
+                )
+            continue
+        # Present in neither, even as a template match, is static-scan noise
         # (Vite/plugin assets, non-API URLs) and is outside this gate.
     return drift
 
@@ -358,10 +435,23 @@ def check_route_drift(
     for category in CATEGORIES:
         current = drift[category]
         reviewed = allowlist.get(category, {})
-        missing = {
-            key: label for key, label in current.items() if key not in reviewed
+        current_by_canonical = {
+            canonical_key(key): (key, label)
+            for key, label in current.items()
         }
-        stale = sorted(set(reviewed) - set(current))
+        reviewed_by_canonical = {
+            canonical_key(key): key for key in reviewed
+        }
+        missing = {
+            key: label
+            for canonical, (key, label) in current_by_canonical.items()
+            if canonical not in reviewed_by_canonical
+        }
+        stale = sorted(
+            reviewed_by_canonical[canonical]
+            for canonical in reviewed_by_canonical
+            if canonical not in current_by_canonical
+        )
         report_drift(category, missing, allowlist_path, errors)
         if stale:
             lines = [

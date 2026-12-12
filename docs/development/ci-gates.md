@@ -53,7 +53,8 @@ documentation (`validate_capabilities.py --check`/`--strict`,
 (`check_contract_schemas.py`). The `analyze` job downloads the Mattermost
 OpenAPI baseline, generates the report, and then runs
 `check_route_drift.py`; it fails on non-allowlisted route-inventory,
-manifest/inventory, OpenAPI, or documented-mobile-path drift.
+manifest/inventory, OpenAPI, or documented-mobile-path drift, including
+concrete mobile IDs that match a documented `{param}` template.
 `backend/compat/tests/contract_validation.rs` is a real Cargo test target and
 runs in the normal `cargo test --all-targets` integration build.
 

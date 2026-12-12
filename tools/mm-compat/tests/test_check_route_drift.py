@@ -176,6 +176,53 @@ class RouteDriftTest(unittest.TestCase):
         self.assertIn("mobile_paths_not_in_router", text)
         self.assertIn(f"  - {path}", text)
 
+    def test_concrete_id_path_maps_to_documented_template(self) -> None:
+        template = "/plugins/playbooks/api/v0/runs/{id}/property_fields"
+        concrete = "/plugins/playbooks/api/v0/runs/run123/property_fields"
+        errors = self.run_check(
+            static_paths=[concrete],
+            openapi_paths=[template],
+        )
+        text = "\n".join(errors)
+        self.assertIn("mobile_paths_not_in_router", text)
+        self.assertIn(template, text)
+        self.assertIn(concrete, text)
+
+    def test_reviewed_template_allowlist_covers_concrete_id_paths(self) -> None:
+        template = "/plugins/playbooks/api/v0/runs/{id}/property_values"
+        errors = self.run_check(
+            static_paths=[
+                "/plugins/playbooks/api/v0/runs/run123/property_values",
+                "/plugins/playbooks/api/v0/runs/run456/property_values",
+            ],
+            openapi_paths=[template],
+            allowlist_data=allowlist(
+                mobile_paths_not_in_router={
+                    template: "Reviewed unsupported plugin template."
+                }
+            ),
+        )
+        self.assertEqual(errors, [])
+
+    def test_concrete_id_path_maps_to_router_template_missing_from_openapi(
+        self,
+    ) -> None:
+        template = "/teams/{team_id}"
+        errors = self.run_check(
+            static_paths=["/api/v4/teams/team123"],
+            openapi_paths=["/api/v4/users"],
+        )
+        text = "\n".join(errors)
+        self.assertIn("mobile_paths_not_in_openapi", text)
+        self.assertIn(template, text)
+
+    def test_concrete_id_path_matching_both_templates_is_healthy(self) -> None:
+        errors = self.run_check(
+            static_paths=["/api/v4/teams/team123"],
+            openapi_paths=["/api/v4/users", "/api/v4/teams/{team_id}"],
+        )
+        self.assertEqual(errors, [])
+
     def test_reviewed_documented_mobile_path_allowlist_passes(self) -> None:
         path = "/plugins/playbooks/api/v0/playbooks"
         errors = self.run_check(

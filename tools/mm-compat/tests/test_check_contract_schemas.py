@@ -100,6 +100,94 @@ class SchemaCheckTest(unittest.TestCase):
         self.assertIn("type entries must be strings", text)
         self.assertIn("required entries must be non-empty strings", text)
 
+    def test_missing_ref_fails(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"]["owner"] = {
+                    "$ref": "#/definitions/missing"
+                }
+            return schema
+
+        errors = self.run_check(mutate)
+        self.assertTrue(
+            any("unresolved $ref '#/definitions/missing'" in error for error in errors)
+        )
+
+    def test_ref_payload_is_validated_against_target(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["user.schema.json"]["payload"]["owner"] = {}
+
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"]["owner"] = {
+                    "$ref": "#/definitions/owner"
+                }
+                schema["definitions"] = {
+                    "owner": {
+                        "type": "object",
+                        "required": ["id"],
+                        "properties": {"id": {"type": "string"}},
+                    }
+                }
+            return schema
+
+        errors = self.run_check(mutate, specs=specs)
+        text = "\n".join(errors)
+        self.assertIn("missing required field(s)", text)
+        self.assertIn("  - id", text)
+
+    def test_anyof_payload_matching_none_fails(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["user.schema.json"]["payload"]["choice"] = True
+
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"]["choice"] = {
+                    "anyOf": [{"type": "string"}, {"type": "integer"}]
+                }
+            return schema
+
+        errors = self.run_check(mutate, specs=specs)
+        self.assertTrue(
+            any("does not match any anyOf schema" in error for error in errors)
+        )
+
+    def test_oneof_payload_matching_multiple_fails(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["user.schema.json"]["payload"]["either"] = "value"
+
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"]["either"] = {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": ["string", "null"]},
+                    ]
+                }
+            return schema
+
+        errors = self.run_check(mutate, specs=specs)
+        self.assertTrue(
+            any(
+                "oneOf matched 2 schemas; expected exactly one" in error
+                for error in errors
+            )
+        )
+
+    def test_union_type_payload_is_validated(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["user.schema.json"]["payload"]["tags"] = "not-an-array"
+
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"]["tags"] = {"type": ["array", "null"]}
+            return schema
+
+        errors = self.run_check(mutate, specs=specs)
+        self.assertTrue(
+            any("expected type ['array', 'null']" in error for error in errors)
+        )
+
     def test_dropped_required_field_fails_with_diff(self) -> None:
         def mutate(name, schema):
             if name == "user.schema.json":
