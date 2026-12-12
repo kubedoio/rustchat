@@ -11,6 +11,8 @@ and adopts `docs/plans/2026-09-29-tier3-durable-realtime-replay-design.md` §3.
 | Reconnect within memory TTL | Replay from the in-memory ring, ordered by `seq` |
 | Reconnect after memory loss, within durable retention | Replay from durable state, ordered by `seq` |
 | Reconnect after durable retention / with a gap | **Explicit** `resync_required(reason)`; never a truncated stream |
+| Reconnect routed to a different node than the session's last writer | New connection id + `resync_required(durable_watermark_behind)` (sticky replay ownership) |
+| Reconnect on a process with no durable node identity | New connection id + `resync_required(durable_watermark_behind)` (fail closed: ownership cannot be proven) |
 | Node crash with unflushed tail | `resync_required(durable_watermark_behind)` |
 | Redis restart | No loss of durably flushed events; live fan-out may briefly degrade |
 | Duplicate delivery | Possible on replay; clients deduplicate by `(channel_id, post id)` |

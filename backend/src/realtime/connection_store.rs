@@ -4,6 +4,8 @@
 //! - Connection state retention for 5 minutes after disconnect
 //! - Message buffering (last 128 messages per connection)
 //! - Sequence number tracking for reliable delivery
+//! - An optional PostgreSQL-backed durable shadow (ADR-009) used when the
+//!   in-memory ring buffer can no longer satisfy a resume request.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -14,8 +16,17 @@ use dashmap::DashMap;
 use serde_json::Value;
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, trace};
 use uuid::Uuid;
+
+use super::replay_store::RealtimeReplayStore;
+
+mod durable;
+#[cfg(test)]
+mod tests;
+
+use durable::ReplayRuntime;
+pub use durable::{ReplayContext, ResumeOutcome, ResumeSource, ResyncNotice};
 
 /// Time to retain connection state after disconnect (5 minutes)
 const CONNECTION_TTL: Duration = Duration::from_secs(300);
@@ -23,6 +34,14 @@ const CONNECTION_TTL: Duration = Duration::from_secs(300);
 const MESSAGE_BUFFER_SIZE: usize = 128;
 /// Interval for cleaning up expired connections
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+/// Upper bound on any single durable replay lookup so a slow database can
+/// never stall the websocket handshake (ADR-009: reduce to memory/fresh).
+const DURABLE_OP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Stripes for the per-connection resume lock. Collisions only serialize
+/// unrelated resumes; a fixed stripe count cannot leak entries for arbitrary
+/// client-supplied connection ids.
+const RESUME_LOCK_STRIPES: usize = 64;
 
 /// A sequenced message for reliable delivery
 #[derive(Debug, Clone)]
@@ -50,6 +69,10 @@ pub struct ConnectionState {
     pub last_activity: std::sync::Mutex<Instant>,
     /// Whether this connection is currently active (has a WebSocket attached)
     pub is_active: std::sync::atomic::AtomicBool,
+    /// Serializes sequence assignment with a durable resume that replaces
+    /// this state. Prevents a racing enqueue from assigning after the resume's
+    /// final seed sample.
+    assign_lock: std::sync::Mutex<()>,
 }
 
 impl ConnectionState {
@@ -62,6 +85,7 @@ impl ConnectionState {
             message_buffer: std::sync::Mutex::new(VecDeque::with_capacity(MESSAGE_BUFFER_SIZE)),
             last_activity: std::sync::Mutex::new(Instant::now()),
             is_active: std::sync::atomic::AtomicBool::new(true),
+            assign_lock: std::sync::Mutex::new(()),
         })
     }
 
@@ -75,6 +99,54 @@ impl ConnectionState {
         self.sequence.load(Ordering::SeqCst)
     }
 
+    /// Highest sequence ever assigned by this connection (`next - 1`).
+    pub fn highest_assigned_seq(&self) -> i64 {
+        self.current_sequence() - 1
+    }
+
+    /// Lock the ring buffer, recovering a poisoned guard.
+    ///
+    /// A panic elsewhere must not turn the next reconnect into a handshake
+    /// panic; the ring is a plain FIFO and remains readable.
+    fn lock_buffer(&self) -> std::sync::MutexGuard<'_, VecDeque<SequencedMessage>> {
+        self.message_buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Lock the activity timestamp, recovering a poisoned guard.
+    fn lock_last_activity(&self) -> std::sync::MutexGuard<'_, Instant> {
+        self.last_activity
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Serialize sequence assignment with durable state replacement.
+    fn lock_assign(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.assign_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Oldest sequence still held in the ring buffer, if any.
+    pub fn oldest_buffered_seq(&self) -> Option<i64> {
+        self.lock_buffer().front().map(|msg| msg.seq)
+    }
+
+    /// Whether the in-memory ring cannot bridge `requested_seq` to the head.
+    ///
+    /// There is no gap when the client is not ahead of what was assigned
+    /// (`requested_seq <= highest_assigned`) and the next event it needs was
+    /// not evicted from the ring (`requested_seq + 1 >= oldest`). An empty
+    /// buffer is treated as starting at `current_sequence()`, so a brand-new
+    /// connection with `requested_seq = 0` is contiguous.
+    pub fn replay_gap(&self, requested_seq: i64) -> bool {
+        let next = self.current_sequence();
+        let highest = next - 1;
+        let oldest = self.oldest_buffered_seq().unwrap_or(next);
+        requested_seq > highest || requested_seq.saturating_add(1) < oldest
+    }
+
     /// Add a message to the buffer
     pub fn buffer_message(&self, seq: i64, message: Value) {
         let msg = SequencedMessage {
@@ -83,7 +155,7 @@ impl ConnectionState {
             timestamp: Instant::now(),
         };
 
-        let mut buffer = self.message_buffer.lock().expect("mutex poisoned");
+        let mut buffer = self.lock_buffer();
 
         // If buffer is full, remove oldest message (FIFO)
         if buffer.len() >= MESSAGE_BUFFER_SIZE {
@@ -93,7 +165,7 @@ impl ConnectionState {
         buffer.push_back(msg);
 
         // Update last activity
-        *self.last_activity.lock().expect("mutex poisoned") = Instant::now();
+        *self.lock_last_activity() = Instant::now();
 
         trace!(
             connection_id = %self.connection_id,
@@ -105,7 +177,7 @@ impl ConnectionState {
 
     /// Get messages with sequence number greater than `since_seq`
     pub fn get_missed_messages(&self, since_seq: i64) -> Vec<SequencedMessage> {
-        let buffer = self.message_buffer.lock().expect("mutex poisoned");
+        let buffer = self.lock_buffer();
         buffer
             .iter()
             .filter(|msg| msg.seq > since_seq)
@@ -116,7 +188,7 @@ impl ConnectionState {
     /// Mark connection as inactive (disconnected)
     pub fn mark_inactive(&self) {
         self.is_active.store(false, Ordering::SeqCst);
-        *self.last_activity.lock().expect("mutex poisoned") = Instant::now();
+        *self.lock_last_activity() = Instant::now();
         debug!(
             connection_id = %self.connection_id,
             user_id = %self.user_id,
@@ -127,7 +199,7 @@ impl ConnectionState {
     /// Mark connection as active (reconnected)
     pub fn mark_active(&self) {
         self.is_active.store(true, Ordering::SeqCst);
-        *self.last_activity.lock().expect("mutex poisoned") = Instant::now();
+        *self.lock_last_activity() = Instant::now();
         debug!(
             connection_id = %self.connection_id,
             user_id = %self.user_id,
@@ -137,7 +209,7 @@ impl ConnectionState {
 
     /// Update last activity timestamp
     pub fn touch(&self) {
-        *self.last_activity.lock().expect("mutex poisoned") = Instant::now();
+        *self.lock_last_activity() = Instant::now();
     }
 
     /// Check if this connection has expired (inactive for too long)
@@ -145,7 +217,7 @@ impl ConnectionState {
         if self.is_active.load(Ordering::SeqCst) {
             return false;
         }
-        let last_activity = *self.last_activity.lock().expect("mutex poisoned");
+        let last_activity = *self.lock_last_activity();
         Instant::now().duration_since(last_activity) > CONNECTION_TTL
     }
 }
@@ -157,18 +229,65 @@ pub struct ConnectionStore {
     connections: DashMap<String, Arc<ConnectionState>>,
     /// Index: user_id -> connection_ids for quick lookup
     user_connections: DashMap<Uuid, Vec<String>>,
+    /// Optional durable replay shadow (ADR-009).
+    replay: Option<ReplayRuntime>,
+    /// Serializes resume/install for the same connection id. Two concurrent
+    /// reconnects must not both snapshot and replace the same state.
+    resume_locks: Vec<tokio::sync::Mutex<()>>,
 }
 
 impl ConnectionStore {
     /// Create a new connection store and start its background cleanup task.
+    ///
+    /// This constructor is intentionally in-memory only; the durable replay
+    /// shadow is opt-in through [`ConnectionStore::with_replay`].
     pub fn new(shutdown: CancellationToken) -> Arc<Self> {
         let store = Arc::new(Self {
             connections: DashMap::new(),
             user_connections: DashMap::new(),
+            replay: None,
+            resume_locks: new_resume_locks(),
+        });
+        store.spawn_cleanup(shutdown);
+        store
+    }
+
+    /// Create a connection store with an optional durable replay shadow.
+    ///
+    /// When `replay` is `None`, `config.enabled` is false, or the pool is
+    /// already closed, this behaves exactly like [`ConnectionStore::new`].
+    pub fn with_replay(shutdown: CancellationToken, replay: Option<ReplayContext>) -> Arc<Self> {
+        let replay = replay.and_then(|ctx| {
+            if !ctx.config.enabled || ctx.pool.is_closed() {
+                return None;
+            }
+            Some(ReplayRuntime {
+                store: RealtimeReplayStore::new(
+                    ctx.pool,
+                    super::replay_store::retention_duration(ctx.config.retention_hours),
+                ),
+                writer: ctx.writer,
+                max_events_per_connection: ctx.config.max_events_per_connection,
+            })
         });
 
-        // Spawn cleanup task
-        let store_clone = store.clone();
+        let store = Arc::new(Self {
+            connections: DashMap::new(),
+            user_connections: DashMap::new(),
+            replay,
+            resume_locks: new_resume_locks(),
+        });
+        store.spawn_cleanup(shutdown);
+        store
+    }
+
+    /// Spawn the in-memory expiry sweep.
+    ///
+    /// Deliberately does no durable work: the replicated retention job owns
+    /// durable expiry (slice 5), so flag-off and flag-on cleanup behave the
+    /// same in memory.
+    fn spawn_cleanup(self: &Arc<Self>, shutdown: CancellationToken) {
+        let store_clone = self.clone();
         tokio::spawn(async move {
             let mut cleanup_interval = interval(CLEANUP_INTERVAL);
             loop {
@@ -180,99 +299,43 @@ impl ConnectionStore {
                 store_clone.cleanup_expired().await;
             }
         });
-
-        store
     }
 
-    /// Create a new connection or resume an existing one
-    ///
-    /// # Arguments
-    /// * `connection_id` - Optional existing connection ID for resumption
-    /// * `user_id` - The user ID
-    /// * `requested_seq` - Last sequence number received by client (for resumption)
-    ///
-    /// # Returns
-    /// Tuple of (connection_state, is_resumed, missed_messages)
-    pub fn resume_or_create(
-        &self,
-        connection_id: Option<String>,
-        user_id: Uuid,
-        requested_seq: Option<i64>,
-    ) -> (Arc<ConnectionState>, bool, Vec<SequencedMessage>) {
-        let resume_requested = connection_id.is_some();
-        let mut rejected_resume = false;
+    /// Whether the durable replay shadow is active for this store.
+    pub fn replay_enabled(&self) -> bool {
+        self.replay.is_some()
+    }
 
-        // Try to resume existing connection
-        if let Some(ref conn_id) = connection_id {
-            if let Some(existing) = self.connections.get(conn_id) {
-                // Verify user_id matches
-                if existing.user_id == user_id {
-                    // Mark as active again
-                    existing.mark_active();
+    /// Select the resume stripe for a connection id.
+    fn resume_lock(&self, connection_id: &str) -> &tokio::sync::Mutex<()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        connection_id.hash(&mut hasher);
+        &self.resume_locks[(hasher.finish() as usize) % self.resume_locks.len()]
+    }
 
-                    // Get missed messages
-                    let since_seq = requested_seq.unwrap_or(-1);
-                    let missed = existing.get_missed_messages(since_seq);
-
-                    debug!(
-                        connection_id = %conn_id,
-                        user_id = %user_id,
-                        missed_count = missed.len(),
-                        since_seq = since_seq,
-                        "Connection resumed"
-                    );
-
-                    return (existing.clone(), true, missed);
-                } else {
-                    warn!(
-                        connection_id = %conn_id,
-                        expected_user = %existing.user_id,
-                        actual_user = %user_id,
-                        "User mismatch during connection resume"
-                    );
-                    rejected_resume = true;
-                }
-            }
+    fn remove_from_user_index(&self, user_id: Uuid, connection_id: &str) {
+        if let Some(mut conns) = self.user_connections.get_mut(&user_id) {
+            conns.retain(|id| id != connection_id);
         }
+        self.user_connections
+            .remove_if(&user_id, |_, conns| conns.is_empty());
+    }
 
-        // Create new connection
-        // No active resumable state found: force a brand-new connection ID.
-        // Mattermost clients rely on connection_id changes to reset local sequence state.
-        let new_conn_id = Uuid::new_v4().to_string();
-        // New streams always start at seq 1 (hello is seq 0 in the v4 adapter).
-        // Requested sequence applies only to true resumptions above.
-        let initial_seq = 1;
-
-        if resume_requested {
-            info!(
-                requested_connection_id = ?connection_id,
-                assigned_connection_id = %new_conn_id,
-                requested_seq = requested_seq.unwrap_or(-1),
-                rejected_resume = rejected_resume,
-                "Resume request could not be satisfied; creating fresh websocket stream"
-            );
-        }
-
-        let state = ConnectionState::new(new_conn_id.clone(), user_id, initial_seq);
-
-        self.connections.insert(new_conn_id.clone(), state.clone());
-
-        // Add to user index
+    fn add_to_user_index(&self, user_id: Uuid, connection_id: &str) {
         self.user_connections
             .entry(user_id)
-            .and_modify(|conns| conns.push(new_conn_id.clone()))
-            .or_insert_with(|| vec![new_conn_id.clone()]);
+            .and_modify(|conns| conns.push(connection_id.to_string()))
+            .or_insert_with(|| vec![connection_id.to_string()]);
+    }
 
-        debug!(
-            connection_id = %new_conn_id,
-            user_id = %user_id,
-            resume_requested = resume_requested,
-            requested_seq = requested_seq.unwrap_or(-1),
-            rejected_resume = rejected_resume,
-            "New connection created"
-        );
-
-        (state, false, Vec::new())
+    /// Register a brand-new in-memory connection (fresh stream, seq starts at 1).
+    fn create_fresh_connection(&self, user_id: Uuid) -> Arc<ConnectionState> {
+        let new_conn_id = Uuid::new_v4().to_string();
+        let state = ConnectionState::new(new_conn_id.clone(), user_id, 1);
+        self.connections.insert(new_conn_id.clone(), state.clone());
+        self.add_to_user_index(user_id, &new_conn_id);
+        state
     }
 
     /// Get connection state by ID
@@ -287,11 +350,12 @@ impl ConnectionStore {
 
             // Remove from user index and drop the index entry entirely once it
             // is empty, so per-user Vec entries cannot accumulate forever.
-            if let Some(mut conns) = self.user_connections.get_mut(&state.user_id) {
-                conns.retain(|id| id != connection_id);
-            }
-            self.user_connections
-                .remove_if(&state.user_id, |_, conns| conns.is_empty());
+            self.remove_from_user_index(state.user_id, connection_id);
+            self.forget_writer_floor(connection_id);
+
+            // Refresh the durable session's expiry on disconnect (best effort;
+            // never blocks the caller).
+            self.spawn_touch_session(connection_id);
 
             debug!(
                 connection_id = %connection_id,
@@ -305,6 +369,8 @@ impl ConnectionStore {
     pub fn disconnect_connection(&self, connection_id: &str) {
         if let Some(state) = self.connections.get(connection_id) {
             state.mark_inactive();
+            // Refresh expires_at per ADR-009 design §3.3 step 5.
+            self.spawn_touch_session(connection_id);
             debug!(
                 connection_id = %connection_id,
                 user_id = %state.user_id,
@@ -314,14 +380,57 @@ impl ConnectionStore {
     }
 
     /// Queue a message to be sent to a connection (also buffers it)
+    ///
+    /// Signature and in-memory behavior are unchanged. When the durable shadow
+    /// is enabled every sequenced payload is also handed to the writer, whose
+    /// `enqueue` is synchronous and non-blocking (no await on the live path).
     pub fn queue_message(&self, connection_id: &str, event: Value) -> Option<i64> {
-        if let Some(state) = self.connections.get(connection_id) {
-            let seq = state.next_sequence();
-            state.buffer_message(seq, event);
-            Some(seq)
-        } else {
-            None
+        let state = self
+            .connections
+            .get(connection_id)
+            .map(|entry| entry.value().clone())?;
+
+        // Hold the assign lock while checking that this state is still the
+        // installed one. A durable resume takes the same lock before sampling
+        // its seed and swapping the state, so an enqueue cannot land between
+        // the seed sample and the swap. If the state was replaced while this
+        // call waited, drop the event instead of assigning on a dead stream.
+        let _assign = state.lock_assign();
+        let still_current = self
+            .connections
+            .get(connection_id)
+            .is_some_and(|current| Arc::ptr_eq(current.value(), &state));
+        if !still_current {
+            return None;
         }
+
+        let seq = state.next_sequence();
+
+        if let Some(writer) = self
+            .replay
+            .as_ref()
+            .and_then(|runtime| runtime.writer.as_ref())
+        {
+            let event_name = event
+                .get("event")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            match Uuid::parse_str(connection_id) {
+                Ok(durable_id) => {
+                    writer.enqueue(durable_id, state.user_id, seq, event_name, event.clone());
+                }
+                Err(_) => {
+                    debug!(
+                        connection_id = %connection_id,
+                        "Skipping durable replay shadow: connection id is not a UUID"
+                    );
+                }
+            }
+        }
+
+        state.buffer_message(seq, event);
+        Some(seq)
     }
 
     /// Get all connection IDs for a user
@@ -346,11 +455,8 @@ impl ConnectionStore {
             if let Some((_, state)) = self.connections.remove(conn_id) {
                 // Remove from user index and drop the index entry entirely
                 // once it is empty (prevents unbounded index growth).
-                if let Some(mut conns) = self.user_connections.get_mut(&state.user_id) {
-                    conns.retain(|id| id != conn_id);
-                }
-                self.user_connections
-                    .remove_if(&state.user_id, |_, conns| conns.is_empty());
+                self.remove_from_user_index(state.user_id, conn_id);
+                self.forget_writer_floor(conn_id);
 
                 debug!(
                     connection_id = %conn_id,
@@ -390,8 +496,16 @@ impl Default for ConnectionStore {
         Self {
             connections: DashMap::new(),
             user_connections: DashMap::new(),
+            replay: None,
+            resume_locks: new_resume_locks(),
         }
     }
+}
+
+fn new_resume_locks() -> Vec<tokio::sync::Mutex<()>> {
+    (0..RESUME_LOCK_STRIPES)
+        .map(|_| tokio::sync::Mutex::new(()))
+        .collect()
 }
 
 /// Statistics for monitoring
@@ -401,169 +515,4 @@ pub struct ConnectionStoreStats {
     pub active_connections: usize,
     pub inactive_connections: usize,
     pub unique_users: usize,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn test_connection_state_sequence() {
-        let state = ConnectionState::new("test-123".to_string(), Uuid::new_v4(), 0);
-
-        assert_eq!(state.current_sequence(), 0);
-        assert_eq!(state.next_sequence(), 0);
-        assert_eq!(state.current_sequence(), 1);
-        assert_eq!(state.next_sequence(), 1);
-        assert_eq!(state.current_sequence(), 2);
-    }
-
-    #[test]
-    fn test_message_buffering() {
-        let state = ConnectionState::new("test-123".to_string(), Uuid::new_v4(), 0);
-
-        // Add some messages
-        for i in 0..10 {
-            state.buffer_message(i, json!({"test": i}));
-        }
-
-        // Get missed messages
-        let missed = state.get_missed_messages(5);
-        assert_eq!(missed.len(), 4); // seq 6, 7, 8, 9
-        assert_eq!(missed[0].seq, 6);
-        assert_eq!(missed[3].seq, 9);
-    }
-
-    #[test]
-    fn test_buffer_size_limit() {
-        let state = ConnectionState::new("test-123".to_string(), Uuid::new_v4(), 0);
-
-        // Add more messages than buffer size
-        for i in 0..(MESSAGE_BUFFER_SIZE + 10) as i64 {
-            state.buffer_message(i, json!({"test": i}));
-        }
-
-        let buffer = state.message_buffer.lock().expect("mutex poisoned");
-        assert_eq!(buffer.len(), MESSAGE_BUFFER_SIZE);
-    }
-
-    #[tokio::test]
-    async fn test_resume_or_create() {
-        let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
-        let user_id = Uuid::new_v4();
-
-        // Create new connection
-        let (state, is_resumed, missed) = store.resume_or_create(None, user_id, None);
-        assert!(!is_resumed);
-        assert!(missed.is_empty());
-
-        let conn_id = state.connection_id.clone();
-
-        // Add some messages
-        for i in 0..5 {
-            store.queue_message(&conn_id, json!({"msg": i}));
-        }
-
-        // Disconnect
-        store.disconnect_connection(&conn_id);
-
-        // Resume
-        let (resumed_state, is_resumed, missed) =
-            store.resume_or_create(Some(conn_id.clone()), user_id, Some(3));
-
-        assert!(is_resumed);
-        assert_eq!(missed.len(), 2); // seq 4 and 5
-        assert_eq!(missed[0].seq, 4);
-        assert_eq!(missed[1].seq, 5);
-        assert_eq!(resumed_state.connection_id, conn_id);
-    }
-
-    #[tokio::test]
-    async fn test_new_connection_first_queued_sequence_is_one() {
-        let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
-        let user_id = Uuid::new_v4();
-
-        let (state, _, _) = store.resume_or_create(None, user_id, None);
-        let first = store
-            .queue_message(&state.connection_id, json!({"msg":"first"}))
-            .expect("message should be queued");
-
-        assert_eq!(first, 1);
-    }
-
-    #[tokio::test]
-    async fn test_remove_connection_drops_empty_user_index_entry() {
-        let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
-        let user_id = Uuid::new_v4();
-
-        let (state_a, _, _) = store.resume_or_create(None, user_id, None);
-        let (state_b, _, _) = store.resume_or_create(None, user_id, None);
-
-        store.remove_connection(&state_a.connection_id);
-        // Entry survives while another connection for the user remains.
-        assert!(store.user_connections.get(&user_id).is_some());
-        assert_eq!(store.get_user_connections(user_id).len(), 1);
-
-        store.remove_connection(&state_b.connection_id);
-        // The per-user index entry must be removed entirely once empty, so
-        // per-user Vec entries cannot accumulate unboundedly.
-        assert!(store.user_connections.get(&user_id).is_none());
-        assert!(store.get_user_connections(user_id).is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_new_connection_with_requested_sequence_starts_at_one() {
-        let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
-        let user_id = Uuid::new_v4();
-
-        let (state, _, _) = store.resume_or_create(None, user_id, Some(10));
-        let first = store
-            .queue_message(&state.connection_id, json!({"msg":"first"}))
-            .expect("message should be queued");
-
-        assert_eq!(first, 1);
-    }
-
-    #[tokio::test]
-    async fn test_unknown_resume_connection_id_creates_new_connection_id() {
-        let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
-        let user_id = Uuid::new_v4();
-        let requested_connection_id = Uuid::new_v4().to_string();
-
-        let (state, is_resumed, missed) =
-            store.resume_or_create(Some(requested_connection_id.clone()), user_id, Some(10));
-
-        assert!(!is_resumed);
-        assert!(missed.is_empty());
-        assert_ne!(state.connection_id, requested_connection_id);
-
-        let first = store
-            .queue_message(&state.connection_id, json!({"msg":"first"}))
-            .expect("message should be queued");
-        assert_eq!(first, 1);
-    }
-
-    #[tokio::test]
-    async fn test_resume_rejects_connection_hijack() {
-        let store = ConnectionStore::new(tokio_util::sync::CancellationToken::new());
-        let owner_id = Uuid::new_v4();
-        let attacker_id = Uuid::new_v4();
-
-        let (owner_conn, _, _) = store.resume_or_create(None, owner_id, None);
-        let owner_connection_id = owner_conn.connection_id.clone();
-        store.disconnect_connection(&owner_connection_id);
-
-        let (attacker_conn, is_resumed, missed) =
-            store.resume_or_create(Some(owner_connection_id.clone()), attacker_id, Some(0));
-
-        assert!(!is_resumed);
-        assert!(missed.is_empty());
-        assert_ne!(attacker_conn.connection_id, owner_connection_id);
-
-        let original = store
-            .get_connection(&owner_connection_id)
-            .expect("original owner state should remain");
-        assert_eq!(original.user_id, owner_id);
-    }
 }

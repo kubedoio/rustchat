@@ -26,6 +26,10 @@ use crate::telemetry::metrics;
 
 use super::resumption::{send_reconnect_snapshot_if_needed, should_send_reconnect_snapshot};
 
+/// Overall budget for replaying missed messages. Exceeding it closes with
+/// `TRY_AGAIN_LATER` rather than leaving a silently truncated stream.
+const REPLAY_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_connection(
     socket: WebSocket,
@@ -75,10 +79,9 @@ pub(crate) async fn run_connection(
     // Treat empty connection IDs as "not provided" (fresh connection),
     // matching Mattermost reliable websocket semantics.
     let requested_connection_id = connection_id.filter(|id| !id.is_empty());
-    let is_resumption_attempt = requested_connection_id.is_some();
 
     // Create WebSocket actor with session resumption
-    let (actor, missed_messages) = WebSocketActor::new(
+    let startup = WebSocketActor::new(
         socket,
         store,
         user_id,
@@ -88,8 +91,14 @@ pub(crate) async fn run_connection(
     )
     .await;
 
+    let actor = startup.actor;
+    let missed_messages = startup.missed_messages;
+    let resync = startup.resync;
+    // Only a request satisfied by memory or durable state counts as resumed; a
+    // failed resume that becomes a fresh stream must not be logged as resumed.
+    let is_resumed = startup.is_resumed;
+
     let actor_connection_id = actor.connection_id.clone();
-    let is_resumed = !missed_messages.is_empty() || is_resumption_attempt;
     let should_send_reconnect_snapshot =
         should_send_reconnect_snapshot(requested_connection_id.as_deref(), sequence_number);
 
@@ -149,6 +158,30 @@ pub(crate) async fn run_connection(
         }
     });
 
+    // A failed resume must announce itself BEFORE hello so the client knows the
+    // upcoming hello seq 0 / new connection_id means "resync", not a bug.
+    if let Some(notice) = resync {
+        metrics::record_realtime_replay_resync(&notice.reason);
+        let mut data = json!({
+            "reason": notice.reason,
+            "connection_id": notice.connection_id,
+        });
+        if let Some(last_seq) = notice.last_seq {
+            data["last_seq"] = json!(last_seq);
+        }
+        let resync_msg = json!({
+            "event": "resync_required",
+            "data": data,
+        });
+        if let Err(err) = actor.send_raw(resync_msg) {
+            warn!(
+                connection_id = %actor_connection_id,
+                error = %err,
+                "Failed to send resync_required before hello"
+            );
+        }
+    }
+
     // Send hello event. Mattermost reliable websocket clients reset their local sequence
     // to 0 whenever connection_id changes, so hello.seq must also be 0 in that case.
     // Only preserve requested sequence when we truly resumed the same connection_id.
@@ -195,29 +228,57 @@ pub(crate) async fn run_connection(
         return;
     }
 
-    // Replay missed messages if resuming
+    // Replay missed messages if resuming. A replay can exceed the actor command
+    // buffer, so send with awaited, bounded backpressure rather than dropping
+    // the tail silently. A replay that cannot finish within one overall budget
+    // closes with TRY_AGAIN_LATER and falls through to the main loop (cleanup
+    // still runs there).
+    let mut replay_failed = false;
+    let replay_deadline = std::time::Instant::now() + REPLAY_TIMEOUT;
     for msg in missed_messages {
-        if let Err(e) = actor.send(msg) {
-            warn!(
-                connection_id = %actor_connection_id,
-                error = %e,
-                "Failed to send missed message"
-            );
+        let now = std::time::Instant::now();
+        if now >= replay_deadline {
+            replay_failed = true;
             break;
-        } else {
-            metrics::record_ws_message("sent", "replay");
         }
+        let remaining = replay_deadline.saturating_duration_since(now);
+        match tokio::time::timeout(remaining, actor.send_wait(msg)).await {
+            Ok(Ok(())) => metrics::record_ws_message("sent", "replay"),
+            Ok(Err(err)) => {
+                warn!(
+                    connection_id = %actor_connection_id,
+                    error = %err,
+                    "Replay send failed"
+                );
+                replay_failed = true;
+                break;
+            }
+            Err(_) => {
+                replay_failed = true;
+                break;
+            }
+        }
+    }
+    if replay_failed {
+        warn!(
+            connection_id = %actor_connection_id,
+            timeout_secs = REPLAY_TIMEOUT.as_secs(),
+            "Replay backlog exceeded budget; closing with try-again-later"
+        );
+        actor.close(close_codes::TRY_AGAIN_LATER, "replay backlog");
     }
 
     // After hello/replay, proactively push a full state snapshot for reconnects.
-    send_reconnect_snapshot_if_needed(
-        &state,
-        &actor,
-        user_id,
-        &actor_connection_id,
-        should_send_reconnect_snapshot,
-    )
-    .await;
+    if actor.is_alive() {
+        send_reconnect_snapshot_if_needed(
+            &state,
+            &actor,
+            user_id,
+            &actor_connection_id,
+            should_send_reconnect_snapshot,
+        )
+        .await;
+    }
 
     // Main event loop
     let actor_clone = actor.clone();
@@ -279,9 +340,18 @@ pub(crate) async fn run_connection(
                 "broadcast": mm_msg.broadcast.clone(),
             });
 
-            if let Some(seq) = replay_store.queue_message(&replay_connection_id, replay_payload) {
-                mm_msg.seq = Some(seq);
-            }
+            let Some(seq) = replay_store.queue_message(&replay_connection_id, replay_payload)
+            else {
+                // The connection state was replaced while this hub event was
+                // in flight. Sending it without a sequence would bypass both
+                // replay buffers and silently diverge the client.
+                debug!(
+                    connection_id = %replay_connection_id,
+                    "Dropping hub event because the connection state was replaced"
+                );
+                continue;
+            };
+            mm_msg.seq = Some(seq);
 
             if actor_clone.send(mm_msg).is_err() {
                 // Backpressure, not teardown: stay registered for the close.
