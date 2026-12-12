@@ -472,6 +472,9 @@ jobs:
       - name: Validate E2E quarantine policy
         run: node scripts/check-e2e-quarantine.mjs
 
+      - name: Self-test E2E result quarantine matching
+        run: node scripts/test-e2e-results-checker.mjs
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 

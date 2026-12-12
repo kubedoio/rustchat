@@ -236,7 +236,17 @@ fails when executed tests are fewer than `expectedTests` minus the quarantined
 skips, so losing `PLAYWRIGHT_LIVE=1` (which makes every spec skip through
 `test.skip(!isLiveRun())`) cannot pass silently. Any test that actually skips in
 a live run (via `test.skip`, `test.fixme`, or at runtime) must therefore have a
-checked quarantine entry. Per-run reports are kept under
+checked quarantine entry. Matching is exact: a bare test title, the documented
+`describe › test` title, or the legacy file-prefixed full title is accepted,
+while substrings, wildcards, and near misses are not.
+
+`node scripts/test-e2e-results-checker.mjs [playwright-report.json]` is a
+self-test for that matching. With no argument it uses a synthetic report; with
+a live report path it uses the real suite nesting. It marks one described test
+as skipped and verifies that the `describe › test` form is accepted as used and
+that a near miss still fails.
+
+Per-run reports are kept under
 `frontend/test-results/`; Playwright artifacts use the
 `test-results/artifacts` subdirectory so later runs do not delete earlier
 reports.

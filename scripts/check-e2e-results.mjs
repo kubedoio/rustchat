@@ -16,6 +16,7 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { collectReportTests } from './lib/e2e-report.mjs'
 import {
   DEFAULT_POLICY_PATH,
   loadPolicy,
@@ -70,49 +71,7 @@ if (Array.isArray(report.errors)) {
   })
 }
 
-/** Flatten nested suites/specs/tests into one comparable list. */
-function collectTests(suites, inheritedFile, ancestors, out) {
-  if (!Array.isArray(suites)) {
-    return
-  }
-
-  for (const suite of suites) {
-    if (!suite || typeof suite !== 'object') {
-      continue
-    }
-
-    const file = suite.file || inheritedFile
-    const titles = suite.title ? [...ancestors, suite.title] : ancestors
-
-    if (Array.isArray(suite.specs)) {
-      for (const spec of suite.specs) {
-        if (!spec || typeof spec !== 'object') {
-          continue
-        }
-
-        const specFile = spec.file || file
-        const title = spec.title || ''
-        const fullTitle = [...titles, title].filter(Boolean).join(' › ')
-        const tests = Array.isArray(spec.tests) && spec.tests.length > 0 ? spec.tests : [{}]
-
-        for (const test of tests) {
-          out.push({
-            spec: specFile || '<unknown spec>',
-            title,
-            fullTitle: fullTitle || title,
-            status: test.status || 'unknown',
-            results: Array.isArray(test.results) ? test.results : [],
-          })
-        }
-      }
-    }
-
-    collectTests(suite.suites, file, titles, out)
-  }
-}
-
-const tests = []
-collectTests(report.suites, undefined, [], tests)
+const tests = collectReportTests(report)
 
 if (tests.length === 0) {
   errors.push('no tests were reported; the live suite did not execute (is PLAYWRIGHT_LIVE=1 set?)')
@@ -146,7 +105,9 @@ for (const test of tests) {
           : failedResult
             ? `had a ${failedResult.status} result`
             : `reported unexpected status "${test.status}"`
-    errors.push(`${detail}: ${test.spec} :: ${test.fullTitle || test.title}`)
+    errors.push(
+      `${detail}: ${test.spec} :: ${test.describeFullTitle || test.fullTitle || test.title}`
+    )
   }
 }
 
@@ -157,7 +118,7 @@ for (const test of skipped) {
   )
   if (entryIndex === -1) {
     errors.push(
-      `skipped without a quarantine entry: ${test.spec} :: ${test.fullTitle || test.title}`
+      `skipped without a quarantine entry: ${test.spec} :: ${test.describeFullTitle || test.fullTitle || test.title}`
     )
     continue
   }

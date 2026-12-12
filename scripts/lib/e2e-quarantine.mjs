@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { normalizeSpecPath } from './e2e-report.mjs'
+
+export { normalizeSpecPath }
 
 /**
  * Shared loader/validator for the checked live-E2E policy.
@@ -110,13 +113,13 @@ export function validatePolicy(policy, { today = todayIso() } = {}) {
   return errors
 }
 
-export function normalizeSpecPath(spec) {
-  return String(spec).replace(/\\/g, '/').replace(/^\.\//, '')
-}
-
 /**
- * Match a Playwright test (`title` is the test's own title, `fullTitle`
- * includes its describe blocks) against one quarantine entry.
+ * Match a Playwright test against one quarantine entry.
+ *
+ * `test.title` is the bare test title, `test.describeFullTitle` is the
+ * documented `describe › test` form, and `test.fullTitle` is the legacy
+ * file-prefixed full title. Every accepted form is an exact string match:
+ * substrings, wildcards, and near misses are not supported.
  */
 export function quarantineMatches(entry, test) {
   const entrySpec = normalizeSpecPath(entry.spec)
@@ -130,5 +133,7 @@ export function quarantineMatches(entry, test) {
   if (!sameSpec) {
     return false
   }
-  return entry.test === test.title || entry.test === test.fullTitle
+
+  const candidates = [test.title, test.describeFullTitle, test.fullTitle].filter(nonEmptyString)
+  return candidates.includes(entry.test)
 }
