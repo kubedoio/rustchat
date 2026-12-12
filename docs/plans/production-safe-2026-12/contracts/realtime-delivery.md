@@ -144,8 +144,8 @@ control.
 | backpressure drops an interior unflushed range (flush 1-10, drop 11-64, persist 65-128) | reconnect at 10 -> `resync_required(durable_gap_truncated)`; never replays 65-128 | `failure`, `store`, `unit` | `interior_backpressure_gap_resume_resyncs_instead_of_truncating`, `backpressure_gap_keeps_durable_behind_and_old_rows_readable`, `adr_backpressure_example_never_advances_across_the_hole` |
 | duplicate flush | one row per `(connection_id, seq)` | `failure`, `store` | `duplicate_writer_flush_keeps_one_row_per_connection_sequence`, `flush_persists_events_and_duplicate_flush_is_idempotent` |
 | sequence seeding | never reuses a persisted seq | `resume` | `seeding_never_reuses_a_persisted_sequence`, `restart_at_the_assigned_head_replays_nothing_and_seeds_the_next_seq`, `durable_exact_replay_keeps_connection_id_and_seeds_above_assigned` |
-| slow client | `resync_required(queue_full)`, socket stays usable | `failure` (**debug-only**), `unit` | `slow_client_queue_saturation_emits_one_coalesced_queue_full_resync`, `queue_full_resync_is_coalesced_on_the_control_channel` |
-| replay races compaction | aborts with resync, never returns a hole | `resume` | `compaction_gap_resyncs_and_never_replays_rows_above_the_hole`, `durable_rows_short_of_the_assigned_head_resync`, `replay_longer_than_the_fetch_cap_resyncs_instead_of_truncating` |
+| slow client | at least one `resync_required(queue_full)`; socket stays usable (exact-once coalescing is unit-tested) | `failure` (**debug-only**), `unit` | `slow_client_queue_saturation_emits_queue_full_and_socket_remains_usable`, `queue_full_resync_is_coalesced_on_the_control_channel` |
+| replay races compaction | contiguous replay or explicit resync; never returns a hole | `failure`, `resume` | `replay_racing_compaction_never_returns_a_hole`, `replay_held_against_uncommitted_compaction_stays_consistent_then_resyncs`, `compaction_gap_resyncs_and_never_replays_rows_above_the_hole`, `durable_rows_short_of_the_assigned_head_resync`, `replay_longer_than_the_fetch_cap_resyncs_instead_of_truncating` |
 
 **Suite map:** `resume` = `backend/tests/realtime_replay_resume.rs`;
 `store` = `backend/tests/realtime_replay_store.rs`; `writer` =
@@ -159,11 +159,19 @@ tests in `backend/src/realtime/`.
 reconnect path and asserts delivery after resubscription. Flushed-event replay
 itself is the durable-rows path exercised by the memory-loss row.
 
+**Slow client:** the integration test asserts at least one
+`resync_required(queue_full)` and that the same socket still delivers a later
+event. Exact-once coalescing is a control-channel property unit-tested by
+`queue_full_resync_is_coalesced_on_the_control_channel`.
+
 **Race row:** `RealtimeReplayStore::load_session_with_rows` reads the session
 and rows in one `REPEATABLE READ` snapshot and rejects a `LIMIT`-ed prefix via
-`has_more`, so a concurrent trim cannot produce a spliced stream. The named
-tests assert the observable endpoint: a gap or truncation risk becomes an
-explicit resync, never a hole.
+`has_more`. The sequential tests assert the observable endpoint after a trim;
+the race suite additionally starts replay and prefix compaction on a shared
+barrier and joins both, and holds a real prefix deletion uncommitted during the
+replay snapshot. All of them assert the universal invariant: a replay is either
+contiguous from the requested sequence or an explicit `durable_gap_truncated`
+resync, never a hole.
 
 **Determinism:** node kill and Redis restart are simulated in-process (fresh
 writer, forced subscriber disconnect, closed writer pool) instead of restarting
