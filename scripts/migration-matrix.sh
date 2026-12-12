@@ -94,6 +94,14 @@ else
     fail "base tag not found: ${BASE_TAG} (the pinned fallback only covers the default base ${DEFAULT_BASE_TAG}; fetch the tag or use the default)"
   fi
   if git -C "${REPO_ROOT}" cat-file -e "${BASE_TAG_FALLBACK_SHA}^{commit}" 2>/dev/null; then
+    # A stale pin must not silently validate an older release's upgrade path:
+    # VERSION advanced but the tag is not fetched/created yet, so the fallback
+    # would otherwise resolve a different release than the one under test.
+    PIN_VERSION="$(git -C "${REPO_ROOT}" show "${BASE_TAG_FALLBACK_SHA}:VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ -z "${PIN_VERSION}" || "${PIN_VERSION}" != "${REPO_VERSION}" ]]; then
+      PIN_RELEASE="${PIN_VERSION:+v${PIN_VERSION}}"
+      fail "pinned fallback commit ${BASE_TAG_FALLBACK_SHA} belongs to ${PIN_RELEASE:-an unknown release} (VERSION ${PIN_VERSION:-missing}) but current VERSION is ${REPO_VERSION}; update BASE_TAG_FALLBACK_SHA to ${BASE_TAG}"
+    fi
     BASE_REF="${BASE_TAG_FALLBACK_SHA}"
     note "base tag ${BASE_TAG} not found; using pinned commit ${BASE_REF} (same tree)"
   else

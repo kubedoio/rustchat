@@ -136,8 +136,9 @@ PostgreSQL 18 `\restrict`/`transaction_timeout` dump noise is normalized, and
 the old `diff | head` pipeline would surface its raw SIGPIPE/pipe status
 (141/2) rather than being masked as a generic `fail()` exit 1. Throwaway git
 fixtures also prove that a modified or deleted migration fails the append-only
-guard, and that a stale `VERSION`-derived base tag fails before any Postgres
-call. Static checks cover both `scripts/migration-matrix.sh` and
+guard, and that a stale `VERSION`-derived base tag or a stale pinned fallback
+(belonging to another release) fails before any Postgres call. Static checks
+cover both `scripts/migration-matrix.sh` and
 `scripts/lib/schema-diff.sh`, and the `migrations` path filter runs the
 DB-backed `Migration Matrix` job when either file changes.
 

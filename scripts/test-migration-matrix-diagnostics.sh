@@ -33,6 +33,8 @@ set -euo pipefail
 #      fallback is absent) -> exit 1 before any Postgres call
 #   9. mutation control: reintroducing a literal default that disagrees with
 #      VERSION trips the mismatch guard, before any Postgres call
+#  10. a stale pin that exists but belongs to an older release -> exit 1 with
+#      an update instruction, before any Postgres call
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="${SCRIPT_DIR}/lib/schema-diff.sh"
@@ -445,6 +447,36 @@ if grep -Fq 'BASE_TAG="${MIGRATION_MATRIX_TAG:-v0.4.1}"' \
   expect_no_psql "mismatched literal default fails before Postgres"
 else
   bad "mutation control could not reintroduce a literal default"
+fi
+
+# ---------- 10. stale pin exists but belongs to an older release ----------
+# The fixture starts at VERSION 0.5.1 (the base commit), then VERSION advances to
+# 0.5.2 without a v0.5.2 tag. Point the copied script's fallback at the 0.5.1
+# base commit: the pin exists, so without the version binding the script would
+# silently validate the v0.5.1 upgrade path. It must fail before Postgres.
+STALE_PIN_REPO="$(new_matrix_repo stale-pin 0.5.1)"
+STALE_PIN_SHA="$(git_fixture "${STALE_PIN_REPO}" rev-parse HEAD)"
+printf '0.5.2\n' >"${STALE_PIN_REPO}/VERSION"
+git_fixture "${STALE_PIN_REPO}" add VERSION
+git_fixture "${STALE_PIN_REPO}" commit -q -m 'bump VERSION without tagging'
+sed -i \
+  "s|^BASE_TAG_FALLBACK_SHA=\"[0-9a-f]*\"\$|BASE_TAG_FALLBACK_SHA=\"${STALE_PIN_SHA}\"|" \
+  "${STALE_PIN_REPO}/scripts/migration-matrix.sh"
+if grep -Fq "BASE_TAG_FALLBACK_SHA=\"${STALE_PIN_SHA}\"" \
+    "${STALE_PIN_REPO}/scripts/migration-matrix.sh"; then
+  run_matrix_case "${STALE_PIN_REPO}"
+  expect_rc 1 "stale pin exits 1"
+  expect_err_contains "pinned fallback commit ${STALE_PIN_SHA}" \
+    "stale pin names the pinned commit"
+  expect_err_contains "belongs to v0.5.1" \
+    "stale pin names its release"
+  expect_err_contains "current VERSION is 0.5.2" \
+    "stale pin names the current VERSION"
+  expect_err_contains "update BASE_TAG_FALLBACK_SHA to v0.5.2" \
+    "stale pin tells the operator how to fix it"
+  expect_no_psql "stale pin fails before Postgres"
+else
+  bad "stale-pin fixture could not rewrite BASE_TAG_FALLBACK_SHA"
 fi
 
 echo "test-migration-matrix-diagnostics: ${PASS} passed, ${FAIL} failed"
