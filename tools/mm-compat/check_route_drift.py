@@ -17,7 +17,16 @@ Checks:
 2. every such route agrees with ``backend/compat/capabilities.json`` (a route
    the manifest declares ``unsupported`` cannot be advertised as implemented);
 3. every mobile static path that is a real RustChat route exists in the
-   generated Mattermost OpenAPI baseline, unless explicitly allowlisted.
+   generated Mattermost OpenAPI baseline;
+4. every mobile static path that is documented in the generated Mattermost
+   OpenAPI baseline but missing from the v4 router is reported, so a mobile
+   call to a documented-but-unimplemented endpoint cannot stay invisible.
+
+Checks 3 and 4 are restricted to paths that appear in *at least one* of the
+router or the OpenAPI baseline. A static path absent from both is outside this
+gate: ``endpoints_static.json`` also contains Vite/plugin assets and other
+scan noise that are not API routes at all. Every allowlist entry is exact and
+carries a reviewed reason; there are no prefix or wildcard exemptions.
 
 Run after ``openapi/extract_paths.py`` and ``report/merge_and_diff.py`` (the
 ``analyze`` job does this). It consumes the same extracted baseline and the
@@ -55,6 +64,7 @@ CATEGORIES = (
     "inventory_implemented_not_in_router",
     "inventory_manifest_conflict",
     "mobile_paths_not_in_openapi",
+    "mobile_paths_not_in_router",
 )
 PARAM = re.compile(r"\{[^}]+\}|:[A-Za-z_][A-Za-z0-9_]*")
 
@@ -282,11 +292,15 @@ def collect_drift(
 
     for raw in static_paths:
         path = canonical_path(raw)
-        if path not in route_paths or path in seen_static:
+        if path in seen_static:
             continue
         seen_static.add(path)
-        if path not in openapi_paths:
+        if path in route_paths and path not in openapi_paths:
             drift["mobile_paths_not_in_openapi"][path] = raw.split("?", 1)[0]
+        elif path not in route_paths and path in openapi_paths:
+            drift["mobile_paths_not_in_router"][path] = raw.split("?", 1)[0]
+        # Present in both is healthy; present in neither is static-scan noise
+        # (Vite/plugin assets, non-API URLs) and is outside this gate.
     return drift
 
 
@@ -312,6 +326,11 @@ def report_drift(
         hint = (
             "refresh the OpenAPI baseline or record a reviewed RustChat/API "
             f"extension in {rel(allowlist_path)}"
+        )
+    elif category == "mobile_paths_not_in_router":
+        hint = (
+            "add the v4 router route (or an explicit 501 manifest override), "
+            f"or record a reviewed reason in {rel(allowlist_path)}"
         )
     lines = [f"{category}: {len(labels)} non-allowlisted drift item(s)"]
     lines += [f"  - {label}" for label in bounded(labels)]
@@ -383,9 +402,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {message}", file=sys.stderr)
         return 1
     print(
-        "route drift OK: inventory/manifest agree with the v4 router and the "
-        "mobile static routes exist in the OpenAPI baseline "
-        f"({rel(args.allowlist)})"
+        "route drift OK: inventory/manifest agree with the v4 router; mobile "
+        "static API paths are present in both the router and the OpenAPI "
+        f"baseline, or explicitly allowlisted ({rel(args.allowlist)})"
     )
     return 0
 

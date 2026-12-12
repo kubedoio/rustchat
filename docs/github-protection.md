@@ -13,8 +13,8 @@ must be configured manually in the GitHub UI (or via the API).
 >
 > The merge gate was re-applied on 2026-09-28 (required contexts
 > `CI Complete`, `Security Complete`, `dco-check`, strict; 1 approving
-> review, CODEOWNERS review, dismiss stale approvals) and
-> `scripts/verify-protection.sh` now passes all checks:
+> review, CODEOWNERS review, dismiss stale approvals) and the verifier in the
+> repository at that time passed all checks:
 >
 > ```text
 > PASS: main requires the merge-gate status contexts
@@ -29,7 +29,11 @@ must be configured manually in the GitHub UI (or via the API).
 > PASS: release-tag ruleset includes refs/tags/v*
 > ```
 >
-> Re-verify at any time by running the script (requires `GITHUB_TOKEN`).
+> `scripts/verify-protection.sh` now encodes the **post-RI-C06** gate set, so a
+> run before the orchestrator applies `Compatibility Complete` is expected to
+> fail only the `main requires the merge-gate status contexts` check. That is
+> the documented pre-apply state, not a regression. Re-run the script after
+> applying the change; it requires `GITHUB_TOKEN`.
 
 The following reflects the **verified, live** configuration (RI-C02).
 Reproduce with:
@@ -72,7 +76,8 @@ For the `main` branch, enable:
 
 - [ ] **Require status checks to pass before merging**
   - [ ] Require branches to be up to date before merging
-  - Required checks are the stable **merge gate** set defined in
+  - After applying the pending RI-C06 change, the required checks will be the
+    stable **merge gate** set defined in
     [`docs/development/ci-gates.md`](development/ci-gates.md):
     - `CI Complete` (from `ci.yml`)
     - `Security Complete` (from `security.yml`)

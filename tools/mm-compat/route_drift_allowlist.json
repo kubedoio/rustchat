@@ -35,5 +35,9 @@
   },
   "mobile_paths_not_in_openapi": {
     "/users/me": "Mobile clients call /users/me; the upstream Mattermost OpenAPI spec documents /users/{user_id} instead. This is a client alias, not an undocumented RustChat route."
+  },
+  "mobile_paths_not_in_router": {
+    "/plugins/playbooks/api/v0/playbooks": "The mobile static scan calls the documented Mattermost Playbooks plugin API. RustChat does not register the Playbooks plugin API on the v4 router and has no 501 manifest override, so this is a reviewed unsupported-surface entry.",
+    "/plugins/playbooks/api/v0/runs": "The mobile static scan calls the documented Mattermost Playbooks plugin API. RustChat does not register the Playbooks plugin API on the v4 router and has no 501 manifest override, so this is a reviewed unsupported-surface entry."
   }
 }

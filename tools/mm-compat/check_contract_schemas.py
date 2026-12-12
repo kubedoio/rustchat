@@ -222,41 +222,135 @@ def matches_type(value: object, declared: object) -> bool:
     return False
 
 
+def check_type_declaration(
+    label: str, descriptor: dict, errors: list[str]
+) -> list[str]:
+    """Validate ``type`` and return the known JSON types it declares.
+
+    ``type`` may be a string or a non-empty list (a union such as
+    ``["array", "null"]``). Malformed values, including unhashable JSON
+    structures, are reported as bounded errors instead of raising.
+    """
+    declared = descriptor.get("type")
+    if declared is None:
+        return []
+    if isinstance(declared, str):
+        candidates = [declared]
+    elif isinstance(declared, list) and declared:
+        candidates = declared
+    else:
+        errors.append(
+            f"{label}: type must be a string or a non-empty list of strings"
+        )
+        return []
+    types: list[str] = []
+    for item in candidates:
+        if not isinstance(item, str):
+            errors.append(
+                f"{label}: type entries must be strings, got "
+                f"{type(item).__name__}"
+            )
+            continue
+        if item not in JSON_TYPES:
+            errors.append(
+                f"{label}: unknown type {item!r}; expected one of "
+                f"{', '.join(sorted(JSON_TYPES))}"
+            )
+            continue
+        types.append(item)
+    return types
+
+
+def check_required_list(
+    label: str, value: object, properties: object, errors: list[str]
+) -> list[str]:
+    """Validate a ``required`` array safely, including malformed entries.
+
+    Only string entries are returned; unhashable or non-string entries become
+    bounded errors so duplicate detection and diffing never traceback.
+    """
+    if not isinstance(value, list) or not value:
+        errors.append(f"{label}: required must be a non-empty list")
+        return []
+    fields: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            errors.append(f"{label}: required entries must be non-empty strings")
+            continue
+        fields.append(item)
+    if len(set(fields)) != len(fields):
+        errors.append(f"{label}: required contains duplicate fields")
+    if isinstance(properties, dict):
+        for field in fields:
+            if field not in properties:
+                errors.append(
+                    f"{label}: required field `{field}` is missing from properties"
+                )
+    return fields
+
+
 def check_property_shape(
     label: str, descriptor: object, errors: list[str]
 ) -> None:
     if not isinstance(descriptor, dict):
         errors.append(f"{label}: property definition must be an object")
         return
-    declared = descriptor.get("type")
-    declared_types = declared if isinstance(declared, list) else [declared]
-    if (
-        not declared_types
-        or any(item not in JSON_TYPES for item in declared_types)
-    ):
+    declared_types = check_type_declaration(label, descriptor, errors)
+    has_alternative = False
+    if "$ref" in descriptor:
+        has_alternative = True
+        reference = descriptor["$ref"]
+        if not isinstance(reference, str) or not reference.strip():
+            errors.append(f"{label}: $ref must be a non-empty string")
+    for keyword in ("anyOf", "oneOf", "allOf"):
+        if keyword not in descriptor:
+            continue
+        has_alternative = True
+        alternatives = descriptor[keyword]
+        if not isinstance(alternatives, list) or not alternatives:
+            errors.append(f"{label}: {keyword} must be a non-empty list")
+            continue
+        for index, alternative in enumerate(alternatives):
+            if not isinstance(alternative, dict):
+                errors.append(
+                    f"{label}.{keyword}[{index}]: schema must be an object"
+                )
+                continue
+            check_property_shape(
+                f"{label}.{keyword}[{index}]", alternative, errors
+            )
+    if not declared_types and not has_alternative:
         errors.append(
-            f"{label}: property type {declared!r} must be one of "
-            f"{', '.join(sorted(JSON_TYPES))}"
+            f"{label}: property must declare type or $ref/anyOf/oneOf/allOf"
+        )
+    if "required" in descriptor:
+        check_required_list(
+            label,
+            descriptor["required"],
+            descriptor.get("properties"),
+            errors,
         )
     if "enum" in descriptor and not isinstance(descriptor["enum"], list):
         errors.append(f"{label}: enum must be a list")
     if "items" in descriptor:
-        if descriptor.get("type") != "array":
-            errors.append(f"{label}: items is only valid for an array")
-        elif not isinstance(descriptor["items"], dict):
+        if declared_types and "array" not in declared_types:
+            errors.append(
+                f"{label}: items is only valid when type includes array"
+            )
+        if not isinstance(descriptor["items"], dict):
             errors.append(f"{label}: array items must be an object")
         else:
             check_property_shape(f"{label}.items", descriptor["items"], errors)
     if "properties" in descriptor:
-        if descriptor.get("type") != "object":
-            errors.append(f"{label}: properties is only valid for an object")
-        elif not isinstance(descriptor["properties"], dict):
+        if declared_types and "object" not in declared_types:
+            errors.append(
+                f"{label}: properties is only valid when type includes object"
+            )
+        if not isinstance(descriptor["properties"], dict):
             errors.append(f"{label}: properties must be an object")
         else:
             for name, child in descriptor["properties"].items():
-                check_property_shape(
-                    f"{label}.{name}", child, errors
-                )
+                check_property_shape(f"{label}.{name}", child, errors)
     if "minLength" in descriptor and (
         not isinstance(descriptor["minLength"], int)
         or isinstance(descriptor["minLength"], bool)
@@ -278,32 +372,16 @@ def check_schema_shape(
         errors.append(f"{rel(path)}: title must be a non-empty string")
     if schema.get("type") != "object":
         errors.append(f"{rel(path)}: top-level type must be 'object'")
-    required = schema.get("required")
-    if not isinstance(required, list) or not required:
-        errors.append(f"{rel(path)}: required must be a non-empty list")
-        required = []
-    else:
-        bad = [
-            item
-            for item in required
-            if not isinstance(item, str) or not item.strip()
-        ]
-        if bad:
-            errors.append(f"{rel(path)}: required entries must be non-empty strings")
-        if len(set(required)) != len(required):
-            errors.append(f"{rel(path)}: required contains duplicate fields")
     properties = schema.get("properties")
     if not isinstance(properties, dict) or not properties:
         errors.append(f"{rel(path)}: properties must be a non-empty object")
         properties = {}
-    for field in required:
-        if isinstance(field, str) and field not in properties:
-            errors.append(
-                f"{rel(path)}: required field `{field}` is missing from properties"
-            )
+    required = check_required_list(
+        rel(path), schema.get("required"), properties, errors
+    )
     for field, descriptor in properties.items():
         check_property_shape(f"{rel(path)}:{field}", descriptor, errors)
-    return [str(item) for item in required if isinstance(item, str)], properties
+    return required, properties
 
 
 def check_required(

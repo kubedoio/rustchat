@@ -59,10 +59,12 @@ jobs:
         run: python3 tools/mm-compat/check_route_drift.py
 
       - name: Archive artifacts
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: compatibility-reports
           path: tools/mm-compat/output/
+          if-no-files-found: ignore
 
   compatibility-complete:
     name: Compatibility Complete

@@ -34,6 +34,7 @@ def allowlist(**overrides) -> dict:
         "inventory_implemented_not_in_router": {},
         "inventory_manifest_conflict": {},
         "mobile_paths_not_in_openapi": {},
+        "mobile_paths_not_in_router": {},
     }
     data.update(overrides)
     return data
@@ -164,6 +165,45 @@ class RouteDriftTest(unittest.TestCase):
         text = "\n".join(errors)
         self.assertIn("mobile_paths_not_in_openapi", text)
         self.assertIn("  - /api/v4/users", text)
+
+    def test_documented_mobile_path_missing_from_router_fails(self) -> None:
+        path = "/plugins/playbooks/api/v0/playbooks"
+        errors = self.run_check(
+            static_paths=[path],
+            openapi_paths=[path],
+        )
+        text = "\n".join(errors)
+        self.assertIn("mobile_paths_not_in_router", text)
+        self.assertIn(f"  - {path}", text)
+
+    def test_reviewed_documented_mobile_path_allowlist_passes(self) -> None:
+        path = "/plugins/playbooks/api/v0/playbooks"
+        errors = self.run_check(
+            static_paths=[f"/api/v4{path}"],
+            openapi_paths=[f"/api/v4{path}"],
+            allowlist_data=allowlist(
+                mobile_paths_not_in_router={path: "Reviewed unsupported plugin."}
+            ),
+        )
+        self.assertEqual(errors, [])
+
+    def test_stale_documented_mobile_allowlist_entry_fails(self) -> None:
+        path = "/plugins/playbooks/api/v0/playbooks"
+        errors = self.run_check(
+            allowlist_data=allowlist(
+                mobile_paths_not_in_router={path: "No longer applies."}
+            )
+        )
+        text = "\n".join(errors)
+        self.assertIn("stale", text)
+        self.assertIn(f"  - {path}", text)
+
+    def test_static_path_absent_from_router_and_openapi_is_ignored(self) -> None:
+        errors = self.run_check(
+            static_paths=["/assets/index-a1b2c3.js"],
+            openapi_paths=["/api/v4/users", "/api/v4/teams/{team_id}"],
+        )
+        self.assertEqual(errors, [])
 
     def test_allowlist_requires_reason(self) -> None:
         errors = self.run_check(

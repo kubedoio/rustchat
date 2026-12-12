@@ -60,6 +60,46 @@ class SchemaCheckTest(unittest.TestCase):
             any("required must be a non-empty list" in error for error in errors)
         )
 
+    def test_ref_and_union_schema_passes(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"].update(
+                    {
+                        "tags": {
+                            "type": ["array", "null"],
+                            "items": {"type": "string"},
+                        },
+                        "owner": {"$ref": "#/definitions/owner"},
+                        "choice": {
+                            "anyOf": [{"type": "string"}, {"type": "integer"}]
+                        },
+                        "either": {
+                            "oneOf": [{"type": "boolean"}, {"type": "null"}]
+                        },
+                        "combined": {
+                            "allOf": [{"type": "object"}, {"type": "object"}]
+                        },
+                    }
+                )
+                schema["definitions"] = {"owner": {"type": "object"}}
+            return schema
+
+        self.assertEqual(self.run_check(mutate), [])
+
+    def test_unhashable_malformed_type_and_required_fail_cleanly(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["properties"]["id"]["type"] = {"bad": True}
+                schema["properties"]["roles"]["type"] = ["string", {"bad": 1}]
+                schema["required"] = ["id", {"bad": 1}]
+            return schema
+
+        errors = self.run_check(mutate)
+        text = "\n".join(errors)
+        self.assertIn("type must be a string or a non-empty list", text)
+        self.assertIn("type entries must be strings", text)
+        self.assertIn("required entries must be non-empty strings", text)
+
     def test_dropped_required_field_fails_with_diff(self) -> None:
         def mutate(name, schema):
             if name == "user.schema.json":

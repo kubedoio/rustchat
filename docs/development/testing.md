@@ -91,8 +91,8 @@ check response field presence and format. They are also referenced by
 under `backend/compat/contracts/` and a representative payload for each.
 
 **The compat workflow (`compat.yml`)** runs on pull requests and pushes to
-`main` and has three jobs, all blocking through the `Compatibility Complete`
-aggregate:
+`main` and has three jobs. `Compatibility Complete` will be the merge-blocking
+aggregate once the RI-C06 branch-protection change is applied:
 
 - **`capabilities`:** runs `validate_capabilities.py --check`/`--strict`
   (manifest vs. route inventory), `check_contract_tests.py` (contract tests and
@@ -100,12 +100,12 @@ aggregate:
   tooling unit tests.
 - **`analyze`:** downloads the Mattermost OpenAPI baseline, extracts paths,
   generates the report, and runs `check_route_drift.py`, which fails on
-  non-allowlisted route-inventory, manifest/inventory, or OpenAPI drift.
-  Known pre-existing mismatches are listed with reasons in
-  `tools/mm-compat/route_drift_allowlist.json`.
+  non-allowlisted route-inventory, manifest/inventory, OpenAPI, or
+  documented-mobile-path drift. Known pre-existing mismatches are listed with
+  reasons in `tools/mm-compat/route_drift_allowlist.json`.
 - **`compatibility-complete`:** always-running aggregate; `Compatibility
-  Complete` is the stable required context. A failed or skipped member fails
-  the aggregate.
+  Complete` will be the stable required context after RI-C06 is applied. A
+  failed or skipped member fails the aggregate.
 
 ```bash
 cd tools/mm-compat
@@ -114,6 +114,13 @@ python openapi/extract_paths.py
 python report/merge_and_diff.py
 python check_route_drift.py
 ```
+
+`download_openapi.sh` pins the reviewed spec SHA256 and rejects a mismatch, an
+empty download, invalid YAML, or a suspiciously small path set. When the
+upstream spec changes intentionally, download it, review the path/schema diff,
+update `EXPECTED_SHA256` in that script, regenerate the output, and remove only
+the allowlist entries that the reviewed baseline made stale. Never update the
+pin just to make CI green.
 
 Contract schemas: `backend/compat/contracts/` — JSON schema definitions per entity type.
 

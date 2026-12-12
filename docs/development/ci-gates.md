@@ -21,37 +21,41 @@ releases until repaired.
 
 ## Merge gate
 
-Required before a PR may merge into `main`. Enforced by branch protection on
-`main` (required reviews, CODEOWNERS, conversation resolution) plus these
-stable required status-check contexts:
+Once the pending RI-C06 change is applied, a PR may merge into `main` only
+after branch protection on `main` (required reviews, CODEOWNERS, conversation
+resolution) and these stable required status-check contexts pass:
 
 | Context | Workflow | Proven property |
 |---|---|---|
 | `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
 | `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review |
-| `Compatibility Complete` | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift |
+| `Compatibility Complete` (pending application — RI-C06) | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift, documented mobile paths missing from the router |
 | `dco-check` | `dco.yml` | every commit signed off per DCO |
 
-`Compatibility Complete` is the stable compatibility-gate context (RI-C06). It
-is always-running and aggregates the `capabilities` and `analyze` jobs, so a
-failed or skipped member cannot be masked. The required-context setting is
-applied by the orchestrator after this gate lands; see
+`Compatibility Complete` will be the stable compatibility-gate context
+(RI-C06). It is always-running and aggregates the `capabilities` and `analyze`
+jobs, so a failed or skipped member cannot be masked. The live branch
+protection does **not** yet require it; the orchestrator applies the context
+only after this gate-set change is approved and merged. See
 [`docs/github-protection.md`](../github-protection.md) for the pending
 application record. Until it is applied live, do not describe the context as
-enforced branch protection.
+enforced branch protection. `scripts/verify-protection.sh` also encodes the
+post-RI-C06 set, so its required-context check is expected to fail until the
+orchestrator applies the change.
 
 ### Compatibility gate
 
-`compat.yml` is blocking for every pull request; `Compatibility Complete` is
-the single stable context. The `capabilities` job validates the manifest and
+`compat.yml` runs for every pull request. Once the pending RI-C06 branch
+protection change is applied, `Compatibility Complete` is the single stable
+context that blocks merge. The `capabilities` job validates the manifest and
 documentation (`validate_capabilities.py --check`/`--strict`,
 `check_contract_tests.py`) and the contract schemas
 (`check_contract_schemas.py`). The `analyze` job downloads the Mattermost
 OpenAPI baseline, generates the report, and then runs
 `check_route_drift.py`; it fails on non-allowlisted route-inventory,
-manifest/inventory, or OpenAPI drift. `backend/compat/tests/contract_validation.rs`
-is a real Cargo test target and runs in the normal
-`cargo test --all-targets` integration build.
+manifest/inventory, OpenAPI, or documented-mobile-path drift.
+`backend/compat/tests/contract_validation.rs` is a real Cargo test target and
+runs in the normal `cargo test --all-targets` integration build.
 
 Known pre-existing mismatches are listed explicitly in
 `tools/mm-compat/route_drift_allowlist.json`; every entry carries a reason and
