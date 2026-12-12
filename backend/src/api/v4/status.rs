@@ -22,6 +22,7 @@ use crate::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 use crate::mattermost_compat::models as mm;
 use crate::realtime::WsEnvelope;
 use crate::repositories::UserRepository;
+use crate::services::presence::broadcast_presence_to_audience;
 
 /// Build status routes
 pub fn router() -> Router<AppState> {
@@ -753,7 +754,7 @@ pub async fn broadcast_status_change(state: &AppState, user_id: Uuid) -> ApiResu
         broadcast: None,
     };
 
-    state.ws_hub.broadcast(event).await;
+    broadcast_presence_to_audience(state, user_id, event).await;
     Ok(())
 }
 

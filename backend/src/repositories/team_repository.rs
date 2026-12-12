@@ -257,6 +257,28 @@ impl<'a> TeamRepository<'a> {
             .await
     }
 
+    /// List users sharing at least one team with `user_id`, always including
+    /// the subject even when they belong to no team.
+    pub async fn list_presence_audience(&self, user_id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+        let mut audience: Vec<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT DISTINCT tm2.user_id
+            FROM team_members tm1
+            JOIN team_members tm2 ON tm1.team_id = tm2.team_id
+            WHERE tm1.user_id = $1
+            "#,
+        )
+        .bind(user_id)
+        .fetch_all(self.pool)
+        .await?;
+
+        if !audience.contains(&user_id) {
+            audience.push(user_id);
+        }
+
+        Ok(audience)
+    }
+
     /// List team members with user presence data.
     pub async fn list_team_members_with_presence(
         &self,

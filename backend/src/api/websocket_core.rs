@@ -16,6 +16,7 @@ use crate::realtime::{
     ClientEnvelope, EventType, TypingCommandData, TypingEvent, WsBroadcast, WsEnvelope,
 };
 use crate::repositories::{ChannelRepository, SessionRepository};
+use crate::services::presence::broadcast_presence_to_audience;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionLimitExceeded {
@@ -614,16 +615,13 @@ pub async fn persist_presence_and_broadcast(
         }),
         None,
     );
-    // No .with_broadcast(...) filter means it broadcasts to ALL connected users
-    // which is necessary for everyone else to see this user's status change.
-
     tracing::debug!(
         user_id = %user_id,
         status = %status,
         "Broadcasting status change event"
     );
 
-    state.ws_hub.broadcast(evt).await;
+    broadcast_presence_to_audience(state, user_id, evt).await;
 }
 
 pub async fn handle_client_envelope_message(
