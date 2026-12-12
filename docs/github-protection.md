@@ -39,10 +39,17 @@ gh api repos/kubedoio/rustchat/branches/main/protection
 gh api repos/kubedoio/rustchat/rulesets
 ```
 
+> **Pending gate-set change (RI-C06):** the compatibility gate adds
+> `Compatibility Complete` (from `compat.yml`) to the merge-required contexts.
+> The workflow and docs land first; the orchestrator applies the branch
+> protection update only after the change is approved and merged. Until that is
+> done and re-verified, the live setting remains the 2026-09-28 list above and
+> `Compatibility Complete` must not be described as enforced.
+
 ### `main` branch protection (verified 2026-09-28)
 
 - **Require a pull request before merging** — 1 approving review, CODEOWNERS review for affected paths, dismiss stale approvals on new commits.
-- **Require status checks** — required contexts `CI Complete`, `Security Complete`, `dco-check`; require branches to be up to date (`strict`).
+- **Require status checks** — verified 2026-09-28 contexts `CI Complete`, `Security Complete`, `dco-check`; require branches to be up to date (`strict`). The target merge-gate set adds `Compatibility Complete` once the orchestrator applies it (pending, RI-C06; see the note above).
 - **Require conversation resolution** — enabled.
 - **No bypass** — `enforce_admins` on; force push and deletion blocked for ordinary contributors.
 
@@ -69,6 +76,8 @@ For the `main` branch, enable:
     [`docs/development/ci-gates.md`](development/ci-gates.md):
     - `CI Complete` (from `ci.yml`)
     - `Security Complete` (from `security.yml`)
+    - `Compatibility Complete` (from `compat.yml`) — **pending application;
+      add only after this gate-set change merges (RI-C06)**
     - `dco-check` (from `dco.yml`)
   - **Note:** These are per-workflow aggregate contexts, not individual jobs.
     Individual CI/Security jobs may be conditional/skipped; the aggregate

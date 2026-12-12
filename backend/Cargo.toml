@@ -107,3 +107,7 @@ tokio-tungstenite = "0.24"
 [[bin]]
 name = "rustchat"
 path = "src/main.rs"
+
+[[test]]
+name = "contract_validation"
+path = "compat/tests/contract_validation.rs"

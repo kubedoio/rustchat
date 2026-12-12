@@ -25,6 +25,9 @@ jobs:
       - name: Check contract tests and docs against the manifest
         run: python3 tools/mm-compat/check_contract_tests.py
 
+      - name: Validate contract schemas and representative payloads
+        run: python3 tools/mm-compat/check_contract_schemas.py
+
       - name: Test compat tooling
         run: python3 -m unittest discover -s tools/mm-compat/tests
 
@@ -51,9 +54,38 @@ jobs:
       - name: Merge & Diff report
         run: |
           python tools/mm-compat/report/merge_and_diff.py
-          
+
+      - name: Fail on non-allowlisted route drift
+        run: python3 tools/mm-compat/check_route_drift.py
+
       - name: Archive artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: compatibility-reports
           path: tools/mm-compat/output/
+
+  compatibility-complete:
+    name: Compatibility Complete
+    runs-on: ubuntu-latest
+    needs: [capabilities, analyze]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Verify all compatibility aggregate members passed
+        env:
+          CAPABILITIES_RESULT: ${{ needs.capabilities.result }}
+          ANALYZE_RESULT: ${{ needs.analyze.result }}
+        run: |
+          set -euo pipefail
+          scripts/ci-aggregate.sh CAPABILITIES_RESULT ANALYZE_RESULT
+          # ci-aggregate treats `skipped` as acceptable because ci.yml has
+          # path-filtered members. Both compatibility jobs are unconditional,
+          # so a skipped result here is a wiring failure and must not pass.
+          for name in CAPABILITIES_RESULT ANALYZE_RESULT; do
+            if [[ "${!name}" == "skipped" ]]; then
+              echo "::error::${name} was skipped; compatibility jobs are unconditional" >&2
+              exit 1
+            fi
+          done

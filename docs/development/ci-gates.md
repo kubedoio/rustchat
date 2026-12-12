@@ -29,7 +29,51 @@ stable required status-check contexts:
 |---|---|---|
 | `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
 | `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review |
+| `Compatibility Complete` | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift |
 | `dco-check` | `dco.yml` | every commit signed off per DCO |
+
+`Compatibility Complete` is the stable compatibility-gate context (RI-C06). It
+is always-running and aggregates the `capabilities` and `analyze` jobs, so a
+failed or skipped member cannot be masked. The required-context setting is
+applied by the orchestrator after this gate lands; see
+[`docs/github-protection.md`](../github-protection.md) for the pending
+application record. Until it is applied live, do not describe the context as
+enforced branch protection.
+
+### Compatibility gate
+
+`compat.yml` is blocking for every pull request; `Compatibility Complete` is
+the single stable context. The `capabilities` job validates the manifest and
+documentation (`validate_capabilities.py --check`/`--strict`,
+`check_contract_tests.py`) and the contract schemas
+(`check_contract_schemas.py`). The `analyze` job downloads the Mattermost
+OpenAPI baseline, generates the report, and then runs
+`check_route_drift.py`; it fails on non-allowlisted route-inventory,
+manifest/inventory, or OpenAPI drift. `backend/compat/tests/contract_validation.rs`
+is a real Cargo test target and runs in the normal
+`cargo test --all-targets` integration build.
+
+Known pre-existing mismatches are listed explicitly in
+`tools/mm-compat/route_drift_allowlist.json`; every entry carries a reason and
+becomes a failure once it is no longer needed. There is no prefix or wildcard
+allowlist.
+
+To prove the gate locally, introduce a deliberate drift in a scratch copy (not
+in the commit) and run the matching check:
+
+```bash
+# Drop a required field from a scratch copy of the user schema.
+cp -r backend/compat/contracts /tmp/broken-contracts
+# edit /tmp/broken-contracts/user.schema.json to remove "roles" from required
+python3 tools/mm-compat/check_contract_schemas.py \
+  --contracts-dir /tmp/broken-contracts
+
+# After generating the OpenAPI baseline, point --inventory at a scratch CSV
+# containing an extra implemented=yes row and run check_route_drift.py.
+```
+
+The compat tooling unit tests exercise the same negative cases:
+`python3 -m unittest discover -s tools/mm-compat/tests`.
 
 ## Promotion gate
 

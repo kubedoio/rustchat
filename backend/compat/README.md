@@ -14,9 +14,18 @@ compat/
 
 ## Running Tests
 
+Run these from the repository root.
+
 ### Contract Tests (Rust)
 ```bash
-cargo test --lib compat::
+cargo test --manifest-path backend/Cargo.toml --test contract_validation
+```
+
+### Contract schemas
+```bash
+# Validate contracts/*.schema.json against reviewed required fields and
+# representative payloads (stdlib only)
+python3 tools/mm-compat/check_contract_schemas.py
 ```
 
 ### Capability manifest
@@ -28,9 +37,11 @@ python3 tools/mm-compat/validate_capabilities.py --check
 python3 tools/mm-compat/check_contract_tests.py
 
 # Authoritative: the tests are actually built by Cargo (Integration Tests)
-cd backend
-cargo test --all-targets -- --list > /tmp/cargo-test-list.txt
-python3 ../tools/mm-compat/check_contract_tests.py --cargo-test-list /tmp/cargo-test-list.txt
+(cd backend && cargo test --all-targets -- --list > /tmp/cargo-test-list.txt)
+python3 tools/mm-compat/check_contract_tests.py --cargo-test-list /tmp/cargo-test-list.txt
+
+# Route-inventory/OpenAPI drift after generating output/endpoints_baseline.json
+python3 tools/mm-compat/check_route_drift.py
 
 # Tooling unit tests (stdlib only)
 python3 -m unittest discover -s tools/mm-compat/tests
@@ -70,4 +81,7 @@ mitmproxy --mode reverse:http://rustchat:8080 \
 ## Schema Validation
 
 JSON schemas in `contracts/` define expected response shapes.
+`tools/mm-compat/check_contract_schemas.py` maps each schema to its contract
+test and a representative payload, and fails on a malformed schema, a dropped
+required field, or an unreferenced schema.
 See `contracts/user.schema.json` for examples.

@@ -77,18 +77,42 @@ cargo test -- --nocapture 2>&1 | head -100
 **Location:** `backend/compat/tests/contract_validation.rs`
 **Purpose:** Validation utility functions that check Mattermost v4 JSON response shapes
 
-This file contains helper functions (e.g., `validate_user_response`, `validate_channel_response`) that validate response field presence and format. They are **not** runnable Cargo test binaries and are not currently wired into an integration test target.
+This file is a real Cargo test target (`[[test]] contract_validation` in
+`backend/Cargo.toml`). Run its `#[cfg(test)]` cases with:
 
-**The compat workflow (`compat.yml`)** runs on pull requests and pushes to `main` and has two jobs:
+```bash
+cd backend
+cargo test --test contract_validation
+```
 
-- **`capabilities` (blocking):** runs `python3 tools/mm-compat/validate_capabilities.py --check`, which validates `backend/compat/capabilities.json` against the v4 route inventory and **fails on drift** between the manifest and the implemented routes.
-- **`analyze` (informational):** downloads the Mattermost OpenAPI baseline, extracts paths, and generates a path-coverage report under `tools/mm-compat/output/`. It archives the report as an artifact and **does not fail the build**.
+The functions (e.g. `validate_user_response`, `validate_channel_response`)
+check response field presence and format. They are also referenced by
+`tools/mm-compat/check_contract_schemas.py`, which validates the JSON schemas
+under `backend/compat/contracts/` and a representative payload for each.
+
+**The compat workflow (`compat.yml`)** runs on pull requests and pushes to
+`main` and has three jobs, all blocking through the `Compatibility Complete`
+aggregate:
+
+- **`capabilities`:** runs `validate_capabilities.py --check`/`--strict`
+  (manifest vs. route inventory), `check_contract_tests.py` (contract tests and
+  docs), `check_contract_schemas.py` (schemas and payloads), and the compat
+  tooling unit tests.
+- **`analyze`:** downloads the Mattermost OpenAPI baseline, extracts paths,
+  generates the report, and runs `check_route_drift.py`, which fails on
+  non-allowlisted route-inventory, manifest/inventory, or OpenAPI drift.
+  Known pre-existing mismatches are listed with reasons in
+  `tools/mm-compat/route_drift_allowlist.json`.
+- **`compatibility-complete`:** always-running aggregate; `Compatibility
+  Complete` is the stable required context. A failed or skipped member fails
+  the aggregate.
 
 ```bash
 cd tools/mm-compat
 ./openapi/download_openapi.sh
 python openapi/extract_paths.py
 python report/merge_and_diff.py
+python check_route_drift.py
 ```
 
 Contract schemas: `backend/compat/contracts/` — JSON schema definitions per entity type.

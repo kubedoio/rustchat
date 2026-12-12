@@ -1,0 +1,108 @@
+"""Deliberate-drift tests for tools/mm-compat/check_contract_schemas.py."""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "check_contract_schemas.py"
+SPEC = importlib.util.spec_from_file_location("check_contract_schemas", SCRIPT)
+checker = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(checker)
+
+REAL_CONTRACTS = Path(__file__).resolve().parents[3] / "backend" / "compat" / "contracts"
+
+
+class SchemaCheckTest(unittest.TestCase):
+    def run_check(self, mutate=None, extra=None, specs=None) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            contracts = Path(directory)
+            for name in checker.SCHEMA_CONTRACTS:
+                schema = json.loads((REAL_CONTRACTS / name).read_text())
+                if mutate is not None:
+                    schema = mutate(name, schema)
+                (contracts / name).write_text(
+                    json.dumps(schema), encoding="utf-8"
+                )
+            if extra:
+                for name, schema in extra.items():
+                    (contracts / name).write_text(
+                        json.dumps(schema), encoding="utf-8"
+                    )
+            return checker.check_contracts(
+                contracts, checker.ROOT, specs or checker.SCHEMA_CONTRACTS
+            )
+
+    def test_current_contracts_pass(self) -> None:
+        self.assertEqual(self.run_check(), [])
+
+    def test_malformed_json_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            contracts = Path(directory)
+            for name in checker.SCHEMA_CONTRACTS:
+                (contracts / name).write_text("{not json", encoding="utf-8")
+            errors = checker.check_contracts(contracts, checker.ROOT)
+        self.assertTrue(any("cannot parse JSON schema" in error for error in errors))
+
+    def test_malformed_schema_shape_fails(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["required"] = "id"
+            return schema
+
+        errors = self.run_check(mutate)
+        self.assertTrue(
+            any("required must be a non-empty list" in error for error in errors)
+        )
+
+    def test_dropped_required_field_fails_with_diff(self) -> None:
+        def mutate(name, schema):
+            if name == "user.schema.json":
+                schema["required"].remove("roles")
+            return schema
+
+        errors = self.run_check(mutate)
+        text = "\n".join(errors)
+        self.assertIn("required fields drifted from the reviewed contract", text)
+        self.assertIn("  - roles", text)
+
+    def test_payload_missing_required_field_fails(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        del specs["user.schema.json"]["payload"]["roles"]
+        errors = self.run_check(specs=specs)
+        text = "\n".join(errors)
+        self.assertIn("representative payload is missing required field", text)
+        self.assertIn("  - roles", text)
+
+    def test_wrong_payload_primitive_fails(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["error.schema.json"]["payload"]["status_code"] = "401"
+        errors = self.run_check(specs=specs)
+        self.assertTrue(
+            any("expected type 'integer'" in error for error in errors)
+        )
+
+    def test_unreferenced_schema_fails(self) -> None:
+        errors = self.run_check(
+            extra={"team.schema.json": {"type": "object", "required": []}}
+        )
+        self.assertTrue(
+            any("unreferenced schema `team.schema.json`" in error for error in errors)
+        )
+
+    def test_unknown_mapped_schema_fails(self) -> None:
+        specs = copy.deepcopy(checker.SCHEMA_CONTRACTS)
+        specs["team.schema.json"] = copy.deepcopy(specs["error.schema.json"])
+        errors = self.run_check(specs=specs)
+        self.assertTrue(
+            any("unknown schema `team.schema.json`" in error for error in errors)
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
