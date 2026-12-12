@@ -3,11 +3,13 @@
 //! Enables multi-node deployments by forwarding WebSocket events
 //! between nodes using Redis as the message backbone.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use deadpool_redis::redis::{AsyncCommands, Msg};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info};
 use uuid::Uuid;
@@ -35,6 +37,32 @@ pub enum ClusterMessage {
     },
 }
 
+/// Observable state of the pub/sub subscriber.
+///
+/// The supervisor reconnects on any subscriber error; this counter lets
+/// failure-injection tests wait for each successful `SUBSCRIBE` instead of
+/// relying on a fixed sleep. `force_disconnect` makes the active loop return an
+/// error, which exercises the exact production reconnect path without
+/// restarting shared Redis.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct ClusterSubscriberControl {
+    subscriptions: AtomicU64,
+    force_disconnect: Notify,
+}
+
+impl ClusterSubscriberControl {
+    /// Number of successful channel subscriptions since process start.
+    pub fn subscription_count(&self) -> u64 {
+        self.subscriptions.load(Ordering::SeqCst)
+    }
+
+    /// Interrupt the active subscriber. The supervisor reconnects with backoff.
+    pub fn force_disconnect(&self) {
+        self.force_disconnect.notify_one();
+    }
+}
+
 /// Cluster broadcast manager
 pub struct ClusterBroadcast {
     /// Unique node identifier
@@ -45,6 +73,8 @@ pub struct ClusterBroadcast {
     redis: deadpool_redis::Pool,
     /// Redis URL for dedicated pub/sub connection
     redis_url: String,
+    /// Subscribe/reconnect observability and test control.
+    subscriber_control: Arc<ClusterSubscriberControl>,
 }
 
 impl ClusterBroadcast {
@@ -64,12 +94,22 @@ impl ClusterBroadcast {
             hub,
             redis,
             redis_url,
+            subscriber_control: Arc::new(ClusterSubscriberControl::default()),
         })
     }
 
     /// Get the node ID
     pub fn node_id(&self) -> &str {
         &self.node_id
+    }
+
+    /// Subscribe/reconnect counters and the test-only disconnect trigger.
+    ///
+    /// Only exposed in debug builds, where failure-injection tests use it to
+    /// make a subscriber drop deterministically.
+    #[cfg(debug_assertions)]
+    pub fn subscriber_control(&self) -> Arc<ClusterSubscriberControl> {
+        self.subscriber_control.clone()
     }
 
     /// Start the cluster broadcast subscriber
@@ -80,6 +120,7 @@ impl ClusterBroadcast {
         let redis_url = self.redis_url.clone();
         let hub = self.hub.clone();
         let node_id = self.node_id.clone();
+        let subscriber_control = self.subscriber_control.clone();
 
         info!(
             node_id = %node_id,
@@ -96,7 +137,12 @@ impl ClusterBroadcast {
                         info!("Cluster broadcast subscriber shutting down");
                         break;
                     }
-                    result = Self::run_subscriber(&redis_url, &hub, &node_id) => {
+                    result = Self::run_subscriber(
+                        &redis_url,
+                        &hub,
+                        &node_id,
+                        &subscriber_control,
+                    ) => {
                         match result {
                             Ok(_) => {
                                 info!("Cluster subscriber ended normally");
@@ -117,7 +163,12 @@ impl ClusterBroadcast {
     }
 
     /// Run the subscriber loop (reconnects on failure)
-    async fn run_subscriber(redis_url: &str, hub: &WsHub, node_id: &str) -> anyhow::Result<()> {
+    async fn run_subscriber(
+        redis_url: &str,
+        hub: &WsHub,
+        node_id: &str,
+        subscriber_control: &ClusterSubscriberControl,
+    ) -> anyhow::Result<()> {
         // Create a dedicated connection for pub/sub
         // Note: deadpool_redis doesn't have native pub/sub support in the pool
         // We use a separate connection that we manage ourselves
@@ -125,13 +176,24 @@ impl ClusterBroadcast {
         let mut pubsub = client.get_async_pubsub().await?;
 
         pubsub.subscribe(WS_CLUSTER_CHANNEL).await?;
+        subscriber_control
+            .subscriptions
+            .fetch_add(1, Ordering::SeqCst);
 
         info!("Subscribed to cluster channel");
 
         let mut msg_stream = pubsub.on_message();
 
         loop {
-            match msg_stream.next().await {
+            let next = tokio::select! {
+                biased;
+                _ = subscriber_control.force_disconnect.notified() => {
+                    return Err(anyhow::anyhow!("cluster subscriber interrupted"));
+                }
+                next = msg_stream.next() => next,
+            };
+
+            match next {
                 Some(msg) => {
                     if let Err(e) = Self::handle_cluster_message(hub, node_id, msg).await {
                         error!(error = %e, "Failed to handle cluster message");
