@@ -167,7 +167,9 @@ admin/second user/team/channels (plus a direct-message channel) through the
 API, and runs the requested Playwright command twice consecutively. The script
 exports `VITE_E2E=true`; the E2E-only browser helpers in
 `frontend/src/e2e/testHelpers.ts` close/open the real WebSocket and are never
-installed by a normal production build.
+installed by a normal production build. The shared `openLiveApp` setup waits
+for `window.__RUSTCHAT_E2E__` (bounded) before a spec uses it, so the unawaited
+bootstrap import cannot race the tests.
 
 **Build the backend binary once**, then run the live suite:
 ```bash
@@ -193,26 +195,54 @@ npx playwright test --update-snapshots
 
 After updating snapshots, commit the new baseline files in `frontend/e2e/`.
 
-### E2E quarantine policy
+### E2E quarantine and result policy
 
-Temporarily disabled live tests must be listed in
-`frontend/e2e/quarantine.json`. The file is a JSON array (it may be empty) and
-every entry requires:
+The checked policy lives in `frontend/e2e/quarantine.json`:
+
+```json
+{
+  "expectedTests": 37,
+  "quarantine": []
+}
+```
+
+`expectedTests` is the deliberate number of tests in the five live specs. Update
+it only when the suite intentionally changes. Every quarantined test must be
+listed in `quarantine` with:
 
 | Field | Meaning |
 |---|---|
 | `spec` | Spec file path, e.g. `e2e/dm-consistency.spec.ts` |
-| `test` | Exact test title |
+| `test` | Exact test title (or full `describe › test` title) |
 | `owner` | Person/team accountable for fixing or renewing it |
 | `expires` | ISO date (`YYYY-MM-DD`) after which the entry is invalid |
 | `issue` or `reason` | Link/reference or short explanation |
 
-`node scripts/check-e2e-quarantine.mjs` fails on malformed JSON, a non-array
-document, missing fields, duplicate spec/test pairs, or an entry whose
-`expires` date is before today. The `frontend-e2e-live` CI job runs this check
-before the suite. Live Playwright runs use `retries: 0`; non-live runs keep the
-CI retry policy. Quarantines must be renewed explicitly rather than extended
-implicitly.
+`node scripts/check-e2e-quarantine.mjs` validates the metadata before the suite
+(malformed JSON, bad `expectedTests`, missing fields, duplicate entries, or an
+expired date).
+
+`scripts/e2e-live-stack.sh` enables the Playwright JSON reporter for live runs
+and, after **each** invocation, runs:
+
+```bash
+node scripts/check-e2e-results.mjs frontend/test-results/live-run-N.json
+```
+
+The checker fails if the report is missing/empty, the test count differs from
+`expectedTests`, any test is `unexpected`/`flaky`, a test is skipped without a
+matching quarantine entry, or an entry is unused/expired/malformed. It also
+fails when executed tests are fewer than `expectedTests` minus the quarantined
+skips, so losing `PLAYWRIGHT_LIVE=1` (which makes every spec skip through
+`test.skip(!isLiveRun())`) cannot pass silently. Any test that actually skips in
+a live run (via `test.skip`, `test.fixme`, or at runtime) must therefore have a
+checked quarantine entry. Per-run reports are kept under
+`frontend/test-results/`; Playwright artifacts use the
+`test-results/artifacts` subdirectory so later runs do not delete earlier
+reports.
+
+Live Playwright runs use `retries: 0`; non-live runs keep the CI retry policy.
+Quarantines must be renewed explicitly rather than extended implicitly.
 
 ---
 

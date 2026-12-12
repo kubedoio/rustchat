@@ -200,19 +200,61 @@ test.describe('WebSocket Connection States against the live backend', () => {
     const indicator = page.locator(CONNECTION_INDICATOR)
 
     await expect(indicator).toHaveAttribute('data-status', 'connected')
+    await expect(indicator).toHaveAttribute('aria-label', 'Connection: connected')
     await expect(indicator).toHaveClass(/bg-green-500/)
 
     await disconnect(page)
     await expect(indicator).toHaveAttribute('data-status', 'reconnecting')
+    await expect(indicator).toHaveAttribute('aria-label', 'Connection: reconnecting')
     await expect(indicator).toHaveClass(/bg-amber-500/)
 
     await page.waitForTimeout(5500)
     await expect(indicator).toHaveAttribute('data-status', 'disconnected', { timeout: 10000 })
+    await expect(indicator).toHaveAttribute('aria-label', 'Connection: disconnected')
     await expect(indicator).toHaveClass(/bg-orange-500/)
 
     await page.waitForTimeout(25000)
     await expect(indicator).toHaveAttribute('data-status', 'failed', { timeout: 10000 })
+    await expect(indicator).toHaveAttribute('aria-label', 'Connection: failed')
     await expect(indicator).toHaveClass(/bg-red-500/)
+  })
+})
+
+test.describe('Accessibility against the live backend', () => {
+  test.skip(!isLiveRun(), 'requires the live stack; run scripts/e2e-live-stack.sh')
+
+  test.beforeEach(async ({ page }) => {
+    clearLiveRateLimits()
+    liveState = loadLiveState()
+    await openLiveApp(page, liveState.admin.token)
+    await selectLiveChannel(page, liveState.channels.general)
+  })
+
+  test('status bar has correct ARIA attributes', async ({ page }) => {
+    await disconnect(page)
+
+    const banner = page.locator(INITIAL_RECONNECT_BANNER)
+    await expect(banner).toBeVisible()
+    await expect(banner).toHaveAttribute('role', 'status')
+    await expect(banner).toHaveAttribute('aria-live', 'polite')
+  })
+
+  test('modal has correct ARIA attributes', async ({ page }) => {
+    await disconnect(page)
+    await page.waitForTimeout(30500)
+
+    const modal = page.locator('[data-testid="connection-lost-modal"]')
+    await expect(modal).toBeVisible()
+    await expect(modal).toHaveAttribute('role', 'dialog')
+    await expect(modal).toHaveAttribute('aria-modal', 'true')
+  })
+
+  test('status indicator has aria-label', async ({ page }) => {
+    const indicator = page.locator(CONNECTION_INDICATOR)
+    await expect(indicator).toHaveAttribute(
+      'aria-label',
+      /Connection: (connected|reconnecting|disconnected|failed)/
+    )
   })
 })
 

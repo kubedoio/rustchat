@@ -50,6 +50,8 @@ const cfg = computed(() => config.value)
     <div
       v-if="cfg"
       data-testid="connection-status-bar"
+      role="status"
+      aria-live="polite"
       :data-status="status"
       :class="cfg.bg"
       class="fixed top-0 left-0 right-0 z-[100] flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white shadow-lg"

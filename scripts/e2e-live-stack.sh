@@ -288,11 +288,27 @@ run_suite() {
 
   local runs="${E2E_RUNS:-2}"
   local run
+  local result_file
   log "running Playwright ${runs} time(s): ${*:-<default args>}"
+  mkdir -p "$ROOT_DIR/frontend/test-results"
+  rm -f "$ROOT_DIR/frontend/test-results"/live-run-*.json
   for ((run = 1; run <= runs; run++)); do
     log "Playwright run ${run}/${runs}"
     reset_rate_limits
-    (cd "$ROOT_DIR/frontend" && npm run test:e2e -- "$@")
+    result_file="$ROOT_DIR/frontend/test-results/live-run-${run}.json"
+    rm -f "$result_file"
+    export PLAYWRIGHT_JSON_OUTPUT_FILE="$result_file"
+
+    local playwright_status=0
+    local results_status=0
+    (cd "$ROOT_DIR/frontend" && npm run test:e2e -- "$@") || playwright_status=$?
+    # Check every invocation, including failed ones, so a skipped or flaky
+    # result cannot be hidden by a green exit code or a later run.
+    node "$ROOT_DIR/scripts/check-e2e-results.mjs" "$result_file" || results_status=$?
+    if ((playwright_status != 0 || results_status != 0)); then
+      log "run ${run}/${runs} failed (playwright=${playwright_status}, result-check=${results_status})"
+      exit 1
+    fi
   done
 
   log "all ${runs} Playwright run(s) passed"

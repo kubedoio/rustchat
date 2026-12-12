@@ -192,11 +192,38 @@ export function clearLiveRateLimits(): void {
   }
 }
 
+const E2E_HELPER_TIMEOUT_MS = 15000
+
+/**
+ * Wait until `main.ts` has installed the VITE_E2E browser helpers.
+ *
+ * The import is intentionally not awaited during app bootstrap to keep the
+ * production entrypoint unchanged. Specs therefore wait here, once, instead
+ * of racing the dynamic import. There are no retries: a missing helper is a
+ * stack configuration error and must fail with a clear message.
+ */
+export async function waitForLiveHelpers(page: Page): Promise<void> {
+  try {
+    await page.waitForFunction(
+      () => typeof window.__RUSTCHAT_E2E__?.disconnectWebSocket === 'function',
+      undefined,
+      { timeout: E2E_HELPER_TIMEOUT_MS }
+    )
+  } catch (error) {
+    throw new Error(
+      `live E2E helpers were not installed within ${E2E_HELPER_TIMEOUT_MS}ms; ` +
+        'the frontend must be served with VITE_E2E=true (start it with scripts/e2e-live-stack.sh): ' +
+        String(error)
+    )
+  }
+}
+
 /** Open the app with a real API-issued session and wait for the shell. */
 export async function openLiveApp(page: Page, token: string): Promise<void> {
   await seedStoredToken(page, token)
   await page.goto('/')
   await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+  await waitForLiveHelpers(page)
   await expect(page.locator('[aria-label="Message composer"]')).toBeVisible({ timeout: 30000 })
   // Fail early if the WebSocket was throttled instead of letting individual
   // send/typing assertions time out for an unrelated reason.
