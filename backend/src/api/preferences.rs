@@ -18,6 +18,7 @@ use crate::models::{
 };
 use crate::realtime::{EventType, PresenceEvent, WsEnvelope};
 use crate::repositories::UserRepository;
+use crate::services::presence::broadcast_presence_to_audience;
 
 /// Build preferences routes
 pub fn router() -> Router<AppState> {
@@ -156,9 +157,11 @@ async fn update_my_status(
         },
         None,
     );
-    state.ws_hub.broadcast(event).await;
+    broadcast_presence_to_audience(&state, auth.user_id, event).await;
 
-    // Broadcast full user update (for status message/emoji)
+    // Broadcast full user update (for status message/emoji).
+    // Profile visibility scoping for user_updated is a separate decision; keep
+    // this global for now (E3-T6b scope).
     let full_user = repo
         .get_by_id(auth.user_id)
         .await
@@ -211,9 +214,11 @@ async fn clear_my_status(
         },
         None,
     );
-    state.ws_hub.broadcast(event).await;
+    broadcast_presence_to_audience(&state, auth.user_id, event).await;
 
-    // Broadcast full user update (for cleared status)
+    // Broadcast full user update (for cleared status).
+    // Profile visibility scoping for user_updated is a separate decision; keep
+    // this global for now (E3-T6b scope).
     let full_user = repo
         .get_by_id(auth.user_id)
         .await
