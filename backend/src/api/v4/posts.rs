@@ -748,6 +748,7 @@ async fn set_post_unread(
                         team_id: Some(team_id),
                         user_id: Some(user_id),
                         exclude_user_id: None,
+                        user_ids: None,
                     });
                     state.ws_hub.broadcast(thread_updated).await;
                 }
@@ -807,6 +808,7 @@ async fn set_post_unread(
             team_id: Some(team_id),
             user_id: Some(user_id),
             exclude_user_id: None,
+            user_ids: None,
         });
         state.ws_hub.broadcast(broadcast).await;
     }
@@ -883,6 +885,7 @@ async fn delete_post(
         team_id: None,
         user_id: None,
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -980,6 +983,7 @@ async fn update_post_message(
         team_id: None,
         user_id: None,
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -1283,6 +1287,7 @@ async fn create_ephemeral_post(
         team_id: None,
         user_id: Some(auth.user_id),
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 

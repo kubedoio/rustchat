@@ -241,6 +241,7 @@ async fn posted_event_carries_real_channel_and_sender_identity() {
                 team_id: None,
                 user_id: None,
                 exclude_user_id: None,
+                user_ids: None,
             });
         let mapped = rustchat::api::v4::websocket::map_envelope_to_mm(&env)
             .expect("posted event should map");

@@ -85,6 +85,7 @@ pub(crate) async fn send_signaling_event(
             team_id: None,
             user_id: Some(user_id),
             exclude_user_id: None,
+            user_ids: None,
         }),
     };
 

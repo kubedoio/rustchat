@@ -738,6 +738,7 @@ pub async fn handle_client_envelope(
                     user_id: None,
                     team_id: None,
                     exclude_user_id: Some(user_id),
+                    user_ids: None,
                 });
                 state.ws_hub.broadcast(event).await;
             }
@@ -769,6 +770,7 @@ pub async fn handle_client_envelope(
                     user_id: None,
                     team_id: None,
                     exclude_user_id: Some(user_id),
+                    user_ids: None,
                 });
                 state.ws_hub.broadcast(event).await;
             }
@@ -804,6 +806,7 @@ async fn send_direct(state: &AppState, user_id: Uuid, envelope: WsEnvelope) {
             channel_id: None,
             team_id: None,
             exclude_user_id: None,
+            user_ids: None,
         }))
         .await;
 }

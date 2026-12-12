@@ -767,6 +767,7 @@ async fn emit_group_member_event(
         team_id: None,
         user_id: Some(user_id),
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(event).await;
 }
@@ -786,6 +787,7 @@ async fn emit_group_syncable_event(
                 team_id: Some(syncable_id),
                 user_id: None,
                 exclude_user_id: None,
+                user_ids: None,
             },
         ),
         (SyncableKind::Team, false) => (
@@ -795,6 +797,7 @@ async fn emit_group_syncable_event(
                 team_id: Some(syncable_id),
                 user_id: None,
                 exclude_user_id: None,
+                user_ids: None,
             },
         ),
         (SyncableKind::Channel, true) => (
@@ -804,6 +807,7 @@ async fn emit_group_syncable_event(
                 team_id: None,
                 user_id: None,
                 exclude_user_id: None,
+                user_ids: None,
             },
         ),
         (SyncableKind::Channel, false) => (
@@ -813,6 +817,7 @@ async fn emit_group_syncable_event(
                 team_id: None,
                 user_id: None,
                 exclude_user_id: None,
+                user_ids: None,
             },
         ),
     };

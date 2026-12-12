@@ -335,4 +335,41 @@ mod tests {
             _ => panic!("Wrong message type"),
         }
     }
+
+    #[test]
+    fn test_cluster_message_preserves_broadcast_user_ids() {
+        let user_ids = vec![Uuid::new_v4(), Uuid::new_v4()];
+        let envelope = WsEnvelope::event(
+            crate::realtime::EventType::UserPresence,
+            serde_json::json!({"status": "online"}),
+            None,
+        )
+        .with_broadcast(crate::realtime::WsBroadcast {
+            channel_id: None,
+            team_id: None,
+            user_id: None,
+            exclude_user_id: None,
+            user_ids: Some(user_ids.clone()),
+        });
+
+        let message = ClusterMessage::Broadcast {
+            envelope,
+            origin_node: "test-node".to_string(),
+        };
+
+        let serialized = serde_json::to_vec(&message).unwrap();
+        let deserialized: ClusterMessage = serde_json::from_slice(&serialized).unwrap();
+
+        match deserialized {
+            ClusterMessage::Broadcast {
+                envelope,
+                origin_node,
+            } => {
+                assert_eq!(origin_node, "test-node");
+                let broadcast = envelope.broadcast.expect("broadcast is preserved");
+                assert_eq!(broadcast.user_ids, Some(user_ids));
+            }
+            _ => panic!("Wrong message type"),
+        }
+    }
 }

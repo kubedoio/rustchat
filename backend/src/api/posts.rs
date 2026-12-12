@@ -291,6 +291,7 @@ async fn update_post(
         team_id: None,
         user_id: None,
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -331,6 +332,7 @@ async fn delete_post(
         team_id: None,
         user_id: None,
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -406,6 +408,7 @@ async fn add_reaction(
         team_id: None,
         user_id: None,
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -440,6 +443,7 @@ async fn remove_reaction(
             team_id: None,
             user_id: None,
             exclude_user_id: None,
+            user_ids: None,
         });
         state.ws_hub.broadcast(broadcast).await;
     }
@@ -481,6 +485,7 @@ async fn pin_post(
         team_id: None,
         user_id: None,
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -521,6 +526,7 @@ async fn unpin_post(
         team_id: None,
         user_id: None,
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 

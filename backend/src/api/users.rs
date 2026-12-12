@@ -227,6 +227,7 @@ async fn update_user(
         channel_id: None,
         user_id: None, // Broadcast to everyone
         exclude_user_id: Some(auth.user_id),
+        user_ids: None,
     });
     state.ws_hub.broadcast(event).await;
 

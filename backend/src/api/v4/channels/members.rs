@@ -133,6 +133,7 @@ pub async fn add_channel_member(
         team_id,
         user_id: Some(user_id),
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 
@@ -220,6 +221,7 @@ async fn remove_channel_member_by_id(
         team_id,
         user_id: Some(user_id),
         exclude_user_id: None,
+        user_ids: None,
     });
     state.ws_hub.broadcast(broadcast).await;
 

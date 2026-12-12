@@ -27,6 +27,11 @@ pub struct WsBroadcast {
     pub team_id: Option<Uuid>,
     pub user_id: Option<Uuid>,
     pub exclude_user_id: Option<Uuid>, // New: to exclude sender (optional)
+    /// Explicit multi-user audience. When set it takes precedence over
+    /// `channel_id`/`team_id`/`user_id`, and travels with the envelope so
+    /// cluster fan-out routes to the same audience on every node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_ids: Option<Vec<Uuid>>,
 }
 
 /// Event types
@@ -250,5 +255,55 @@ impl WsEnvelope {
             }),
             broadcast: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ws_broadcast_user_ids_round_trip() {
+        let user_ids = vec![Uuid::new_v4(), Uuid::new_v4()];
+        let broadcast = WsBroadcast {
+            channel_id: None,
+            team_id: None,
+            user_id: None,
+            exclude_user_id: None,
+            user_ids: Some(user_ids.clone()),
+        };
+
+        let value = serde_json::to_value(&broadcast).expect("serialize broadcast");
+        assert_eq!(value["user_ids"], serde_json::json!(user_ids));
+
+        let decoded: WsBroadcast = serde_json::from_value(value).expect("deserialize broadcast");
+        assert_eq!(decoded.user_ids, Some(user_ids));
+    }
+
+    #[test]
+    fn ws_broadcast_user_ids_omitted_when_none_and_defaulted() {
+        let broadcast = WsBroadcast {
+            channel_id: None,
+            team_id: None,
+            user_id: None,
+            exclude_user_id: None,
+            user_ids: None,
+        };
+
+        let value = serde_json::to_value(&broadcast).expect("serialize broadcast");
+        assert!(
+            value.get("user_ids").is_none(),
+            "None audience must be omitted from the wire format"
+        );
+
+        // Legacy envelopes without the field deserialize to None.
+        let legacy = serde_json::json!({
+            "channel_id": null,
+            "team_id": null,
+            "user_id": null,
+            "exclude_user_id": null
+        });
+        let decoded: WsBroadcast = serde_json::from_value(legacy).expect("deserialize legacy");
+        assert_eq!(decoded.user_ids, None);
     }
 }
