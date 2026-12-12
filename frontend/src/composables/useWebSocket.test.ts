@@ -188,6 +188,10 @@ function sentFrames(sock: FakeWebSocket) {
   return sock.sent.map(frame => JSON.parse(frame))
 }
 
+function reconnectActions(sock: FakeWebSocket) {
+  return sentFrames(sock).filter(frame => frame.action === 'reconnect')
+}
+
 describe('useWebSocket', () => {
   beforeEach(() => {
     // The composable keeps singleton state at module level; every test needs a
@@ -949,6 +953,217 @@ describe('useWebSocket', () => {
 
     expect(mocks.activityStore.markAllActivitiesRead).toHaveBeenCalledTimes(1)
     expect(mocks.activityStore.markActivityRead).not.toHaveBeenCalled()
+  })
+
+  it('refreshes the current channel and requests a snapshot on resync_required', async () => {
+    mocks.channelStore.currentChannelId = 'channel-9'
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    // Opening also refreshes the current channel; isolate the resync call.
+    mocks.messageStore.fetchMessages.mockClear()
+
+    expect(() =>
+      sock.emitServerMessage({
+        type: 'event',
+        event: 'resync_required',
+        data: { reason: 'hub_lagged', connection_id: 'conn-resync', last_seq: 42 },
+      })
+    ).not.toThrow()
+
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(1)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledWith('channel-9')
+    expect(reconnectActions(sock)).toHaveLength(1)
+  })
+
+  it('coalesces resync_required frames that arrive within one second', async () => {
+    mocks.channelStore.currentChannelId = 'channel-9'
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    mocks.messageStore.fetchMessages.mockClear()
+
+    const frame = {
+      type: 'event',
+      event: 'resync_required',
+      data: { reason: 'queue_full' },
+    }
+    sock.emitServerMessage(frame)
+    // A burst (e.g. one signal per dropped buffered event) must not create a
+    // snapshot storm.
+    sock.emitServerMessage(frame)
+    sock.emitServerMessage(frame)
+
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(1)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledWith('channel-9')
+    expect(reconnectActions(sock)).toHaveLength(1)
+  })
+
+  it('allows another resync_required after the coalescing window', async () => {
+    mocks.channelStore.currentChannelId = 'channel-9'
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    mocks.messageStore.fetchMessages.mockClear()
+
+    const frame = {
+      type: 'event',
+      event: 'resync_required',
+      data: { reason: 'durable_watermark_behind' },
+    }
+    sock.emitServerMessage(frame)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(1000)
+    sock.emitServerMessage(frame)
+
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(2)
+    expect(reconnectActions(sock)).toHaveLength(2)
+  })
+
+  it('treats unknown resync reasons as a resync request', async () => {
+    mocks.channelStore.currentChannelId = 'channel-9'
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    mocks.messageStore.fetchMessages.mockClear()
+
+    expect(() =>
+      sock.emitServerMessage({
+        type: 'event',
+        event: 'resync_required',
+        data: { reason: 'some_future_reason' },
+      })
+    ).not.toThrow()
+
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(1)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledWith('channel-9')
+    expect(reconnectActions(sock)).toHaveLength(1)
+  })
+
+  it('resync_required without a selected channel still requests a snapshot', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'resync_required',
+      data: { reason: 'session_expired' },
+    })
+
+    expect(mocks.messageStore.fetchMessages).not.toHaveBeenCalled()
+    expect(reconnectActions(sock)).toHaveLength(1)
+  })
+
+  it('does not request a second snapshot when a pre-hello resync_required follows a reconnect snapshot request', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const first = FakeWebSocket.instances[0]!
+    openSocket(first)
+
+    first.emitClose(1000, '')
+    vi.advanceTimersByTime(reconnectDelay(1))
+    const resumed = FakeWebSocket.instances[1]!
+    // Opening after a reconnect already requests a snapshot.
+    openSocket(resumed)
+    expect(reconnectActions(resumed)).toHaveLength(1)
+
+    // The server could not resume and emits resync_required before hello.
+    // That signal is covered by the open-time snapshot.
+    resumed.emitServerMessage({
+      type: 'event',
+      event: 'resync_required',
+      data: { reason: 'durable_gap_truncated' },
+    })
+
+    expect(reconnectActions(resumed)).toHaveLength(1)
+    expect(mocks.messageStore.fetchMessages).not.toHaveBeenCalled()
+  })
+
+  it('does not suppress a post-hello resync that follows a reconnect snapshot', async () => {
+    mocks.channelStore.currentChannelId = 'channel-9'
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const first = FakeWebSocket.instances[0]!
+    openSocket(first)
+    first.emitServerMessage({
+      type: 'event',
+      event: 'hello',
+      data: { connection_id: 'conn-abc' },
+    })
+    // The first open also refetched the current channel; isolate the reconnect.
+    mocks.messageStore.fetchMessages.mockClear()
+
+    first.emitClose(1000, '')
+    vi.advanceTimersByTime(reconnectDelay(1))
+    const resumed = FakeWebSocket.instances[1]!
+
+    // Reconnect open: one current-channel refetch and one snapshot request.
+    openSocket(resumed)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(1)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledWith('channel-9')
+    expect(reconnectActions(resumed)).toHaveLength(1)
+
+    // hello starts a new connection. A resync from now on is a live overflow,
+    // not a resume failure, and must not be folded into the open-time snapshot.
+    resumed.emitServerMessage({
+      type: 'event',
+      event: 'hello',
+      data: { connection_id: 'conn-new' },
+    })
+    mocks.messageStore.fetchMessages.mockClear()
+
+    resumed.emitServerMessage({
+      type: 'event',
+      event: 'resync_required',
+      data: { reason: 'hub_lagged' },
+    })
+
+    // One additional refetch and one additional reconnect beyond the open ones.
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledTimes(1)
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledWith('channel-9')
+    expect(reconnectActions(resumed)).toHaveLength(2)
+  })
+
+  it('resets the resume sequence when hello announces a new connection id', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const first = FakeWebSocket.instances[0]!
+    openSocket(first)
+
+    first.emitServerMessage({
+      type: 'event',
+      event: 'hello',
+      data: { connection_id: 'conn-abc' },
+    })
+    first.emitServerMessage({ type: 'event', event: 'ack', seq: 9, data: null })
+
+    first.emitClose(1000, '')
+    vi.advanceTimersByTime(reconnectDelay(1))
+    expect(FakeWebSocket.instances).toHaveLength(2)
+
+    const resumed = FakeWebSocket.instances[1]!
+    expect(resumed.url).toBe(`${wsBaseUrl()}?connection_id=conn-abc&sequence_number=9`)
+    openSocket(resumed)
+
+    // The server could not satisfy the resume request and starts a fresh
+    // connection. The stale seq 9 from conn-abc must not be carried over.
+    resumed.emitServerMessage({
+      type: 'event',
+      event: 'hello',
+      data: { connection_id: 'conn-new' },
+    })
+
+    resumed.emitClose(1000, '')
+    vi.advanceTimersByTime(reconnectDelay(1))
+    expect(FakeWebSocket.instances).toHaveLength(3)
+    expect(FakeWebSocket.instances[2]!.url).toBe(`${wsBaseUrl()}?connection_id=conn-new`)
   })
 
   it('sends typing, stop-typing, and presence commands as actions', async () => {
