@@ -12,7 +12,8 @@ set -euo pipefail
 # the embedded allowlist as `path|module::test_name|reason` (top-level tests use
 # `path|test_name|reason`). The check fails on an unlisted ignore, a stale
 # allowlist entry, an empty reason, or a key that resolves to multiple
-# functions.
+# functions. Function-body inner attributes such as `#![ignore]` fail closed
+# because this allowlist cannot name an inner attribute.
 #
 # IGNORED_TESTS_ALLOWLIST_FILE can replace the embedded allowlist for
 # self-tests while preserving the same file format and CLI.

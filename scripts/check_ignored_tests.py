@@ -6,8 +6,11 @@ Scans ``backend/src/**/*.rs`` and ``backend/tests/**/*.rs`` using the shared
 string/char literal forms (including nested block comments, raw strings and
 byte/C strings) before attributes are matched.
 
-Every ``#[ignore]`` and ``#[cfg_attr(..., ignore)]`` must be associated with a
-function and covered by an allowlist entry in this format::
+Every outer ``#[ignore]``/``#[cfg_attr(..., ignore)]`` must be associated with
+a function and covered by an allowlist entry. Raw spellings such as
+``#[r#ignore]`` are treated the same. Inner attributes (``#![ignore]`` and
+``#![cfg_attr(..., ignore)]``) cannot be expressed by this file/test allowlist,
+so they fail closed with an explicit error. Use this format::
 
     path|module::test_name|reason
 
@@ -47,25 +50,34 @@ MOD = re.compile(r"\bmod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 QUALIFIER = re.compile(
     r"(?:async|const|unsafe|default|extern|pub\s*\([^)]*\)|pub)\s*$"
 )
-DIRECT_IGNORE = re.compile(r"#\[\s*ignore\b")
-CFG_ATTR_IGNORE = re.compile(r"#\[\s*cfg_attr\b.*\bignore\b", re.S)
+IGNORE_NAME = r"(?:r#)?ignore\b"
+CFG_ATTR_NAME = r"(?:r#)?cfg_attr\b"
+DIRECT_IGNORE = re.compile(rf"#\[\s*{IGNORE_NAME}")
+CFG_ATTR_IGNORE = re.compile(rf"#\[\s*{CFG_ATTR_NAME}.*\b{IGNORE_NAME}", re.S)
+INNER_DIRECT_IGNORE = re.compile(rf"#!\[\s*{IGNORE_NAME}")
+INNER_CFG_ATTR_IGNORE = re.compile(
+    rf"#!\[\s*{CFG_ATTR_NAME}.*\b{IGNORE_NAME}", re.S
+)
 
 
 def trim(value: str) -> str:
     return value.strip()
 
 
-def attribute_spans(code: str) -> list[tuple[int, int, str]]:
-    """Return ``(start, end, text)`` for every outer ``#[...]`` attribute."""
+def attribute_spans(
+    code: str, opener: str
+) -> list[tuple[int, int, str]]:
+    """Return ``(start, end, text)`` for every ``opener`` attribute."""
     spans: list[tuple[int, int, str]] = []
     index = 0
     length = len(code)
-    while index < length - 1:
-        if not code.startswith("#[", index):
+    offset = opener.index("[")
+    while index < length:
+        if not code.startswith(opener, index):
             index += 1
             continue
         depth = 0
-        cursor = index + 1
+        cursor = index + offset
         while cursor < length:
             char = code[cursor]
             if char == "[":
@@ -126,8 +138,15 @@ def attributes_before(
 
 
 def is_ignore_attribute(text: str) -> bool:
-    """True for ``#[ignore]`` and fail-closed ``cfg_attr(..., ignore)``."""
+    """True for outer ``#[ignore]`` and ``cfg_attr(..., ignore)``."""
     return bool(DIRECT_IGNORE.search(text) or CFG_ATTR_IGNORE.search(text))
+
+
+def is_inner_ignore_attribute(text: str) -> bool:
+    """True for inner ``#![ignore]`` and ``#![cfg_attr(..., ignore)]``."""
+    return bool(
+        INNER_DIRECT_IGNORE.search(text) or INNER_CFG_ATTR_IGNORE.search(text)
+    )
 
 
 def module_ranges(code: str) -> list[tuple[int, int, str]]:
@@ -182,7 +201,8 @@ def scan_file(path: Path, rel: str) -> tuple[list[str], list[str], int]:
         return [], [f"cannot read {rel}: {exc}"], 0
 
     code = blank_noncode(text)
-    spans = attribute_spans(code)
+    spans = attribute_spans(code, "#[")
+    inner_spans = attribute_spans(code, "#![")
     by_end = {span[1]: span for span in spans}
     ranges = module_ranges(code)
 
@@ -211,6 +231,14 @@ def scan_file(path: Path, rel: str) -> tuple[list[str], list[str], int]:
         if is_ignore_attribute(span[2]) and span[0] not in used_spans:
             errors.append(
                 "cannot associate ignored attribute with a function: "
+                f"{rel}:{line_number(code, span[0])}"
+            )
+
+    for span in inner_spans:
+        if is_inner_ignore_attribute(span[2]):
+            errors.append(
+                "inner ignore attribute is not allowlisted; use an outer "
+                "attribute or remove it: "
                 f"{rel}:{line_number(code, span[0])}"
             )
 
@@ -256,9 +284,7 @@ def rust_files(root: Path) -> list[Path]:
     files: list[Path] = []
     for base in (root / "backend" / "src", root / "backend" / "tests"):
         if base.is_dir():
-            files.extend(
-                path for path in base.rglob("*.rs") if "target" not in path.parts
-            )
+            files.extend(base.rglob("*.rs"))
     return sorted(set(files))
 
 

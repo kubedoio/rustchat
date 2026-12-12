@@ -10,8 +10,10 @@ set -euo pipefail
 #   * finds a real ignore after a raw string containing `/*`;
 #   * finds a same-line `#[test] #[ignore] fn ...`;
 #   * distinguishes duplicate function names in different modules;
-#   * detects fail-closed `cfg_attr(..., ignore)`;
-#   * rejects an unlisted ignore in backend/tests and in backend/src;
+#   * detects fail-closed `cfg_attr(..., ignore)` and raw `r#` spellings;
+#   * rejects function-body inner `#![ignore]` / `#![cfg_attr(..., ignore)]`;
+#   * rejects an unlisted ignore in backend/tests, backend/src, and a nested
+#     backend/src/target directory;
 #   * rejects a stale allowlist entry and an entry with an empty reason;
 #   * ignores `#[ignore]` text in comments, markdown, and raw/normal strings.
 #
@@ -185,6 +187,101 @@ allowlist="${root}/allowlist.txt"
 : >"${allowlist}"
 run_case "detects cfg_attr(..., ignore) fail-closed" 1 \
   "ignored test is not allowlisted: backend/tests/cfg_attr.rs::test_cfg_attr_ignored" \
+  "${root}" "${allowlist}"
+
+# --- negative: a function-body inner #![ignore] fails closed ----------------
+root="$(new_root inner-ignore)"
+cat >"${root}/backend/tests/inner_ignore.rs" <<'EOF'
+#[test]
+fn test_inner_ignore() {
+    #![ignore]
+}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "rejects a function-body #![ignore]" 1 \
+  "inner ignore attribute is not allowlisted" \
+  "${root}" "${allowlist}"
+
+# --- negative: an inner #![cfg_attr(..., ignore)] fails closed -------------
+root="$(new_root inner-cfg-attr)"
+cat >"${root}/backend/tests/inner_cfg_attr.rs" <<'EOF'
+#[test]
+fn test_inner_cfg_attr() {
+    #![cfg_attr(feature = "x", ignore)]
+}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "rejects a function-body #![cfg_attr(..., ignore)]" 1 \
+  "inner ignore attribute is not allowlisted" \
+  "${root}" "${allowlist}"
+
+# --- negative: raw inner spellings fail closed -----------------------------
+root="$(new_root inner-raw-ignore)"
+cat >"${root}/backend/tests/inner_raw_ignore.rs" <<'EOF'
+#[test]
+fn test_inner_raw_ignore() {
+    #![r#ignore]
+}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "rejects a function-body #![r#ignore]" 1 \
+  "inner ignore attribute is not allowlisted" \
+  "${root}" "${allowlist}"
+
+root="$(new_root inner-raw-cfg-attr)"
+cat >"${root}/backend/tests/inner_raw_cfg_attr.rs" <<'EOF'
+#[test]
+fn test_inner_raw_cfg_attr() {
+    #![r#cfg_attr(feature = "x", r#ignore)]
+}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "rejects a function-body #![r#cfg_attr(..., r#ignore)]" 1 \
+  "inner ignore attribute is not allowlisted" \
+  "${root}" "${allowlist}"
+
+# --- negative: raw outer #[r#ignore] is detected ---------------------------
+root="$(new_root raw-ignore)"
+cat >"${root}/backend/tests/raw_outer.rs" <<'EOF'
+#[test]
+#[r#ignore]
+fn test_raw_ignore() {}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "detects raw #[r#ignore]" 1 \
+  "ignored test is not allowlisted: backend/tests/raw_outer.rs::test_raw_ignore" \
+  "${root}" "${allowlist}"
+
+# --- negative: raw outer #[r#cfg_attr(..., ignore)] is detected ------------
+root="$(new_root raw-cfg-attr)"
+cat >"${root}/backend/tests/raw_cfg_attr.rs" <<'EOF'
+#[test]
+#[r#cfg_attr(feature = "x", ignore)]
+fn test_raw_cfg_attr() {}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "detects raw #[r#cfg_attr(..., ignore)]" 1 \
+  "ignored test is not allowlisted: backend/tests/raw_cfg_attr.rs::test_raw_cfg_attr" \
+  "${root}" "${allowlist}"
+
+# --- negative: backend/src/target is not filtered out ----------------------
+root="$(new_root hidden-target)"
+mkdir -p "${root}/backend/src/target"
+cat >"${root}/backend/src/target/hidden.rs" <<'EOF'
+#[test]
+#[ignore]
+fn test_hidden_target_ignore() {}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "detects an ignored test under backend/src/target" 1 \
+  "ignored test is not allowlisted: backend/src/target/hidden.rs::test_hidden_target_ignore" \
   "${root}" "${allowlist}"
 
 # --- negative: an unlisted ignore in backend/tests fails -------------------
