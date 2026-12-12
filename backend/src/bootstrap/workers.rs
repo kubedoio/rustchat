@@ -166,6 +166,15 @@ pub fn spawn_application_workers(
     );
     supervisor.track("retention", retention_handle);
 
+    // Durable replay retention/cap backstop (ADR-009). The worker exits
+    // immediately when the feature flag is off.
+    let replay_retention_handle = crate::jobs::spawn_realtime_replay_retention(
+        state.db.clone(),
+        state.config.realtime_replay.clone(),
+        state.shutdown.clone(),
+    );
+    supervisor.track("realtime-replay-retention", replay_retention_handle);
+
     // Upload-session expiry cleanup worker: purges abandoned upload
     // sessions (and their buffered bytes) once past their 24h expiry.
     let upload_cleanup_handle =
