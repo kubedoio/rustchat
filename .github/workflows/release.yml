@@ -152,9 +152,59 @@ jobs:
       - name: Check release alias policy
         run: scripts/check-alias-policy.sh
 
+  # P006 recovery evidence on the exact tagged commit. Unlike ci.yml's
+  # path-filtered `Backup Restore` job, this runs for every release candidate
+  # (`v*.*.*` tag push) even when no schema, script, or workflow path changed.
+  # `docker-release` and `release` depend on it, so a failed restore blocks
+  # both image publication and the GitHub Release.
+  recovery-evidence:
+    name: Restore Evidence (P006)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          # Trust auth for the throwaway release-check database: no
+          # credentials exist to leak (the service is only reachable from the
+          # job runner).
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Pin the evidence to the exact commit the release tag points at
+          # rather than whatever the ref happens to resolve to at checkout.
+          ref: ${{ github.sha }}
+
+      - name: Run backup/restore check (P006 recovery evidence)
+        env:
+          PGPORT: "5433"
+          PGUSER: postgres
+        # Run the check with client tools from the same image as the server,
+        # mirroring ci.yml's Backup Restore job. The runner image ships a newer
+        # psql/pg_dump/pg_restore (currently PG 18), and an 18.x pg_dump emits
+        # session settings such as `SET transaction_timeout` that a PG 16
+        # server rejects, turning this job red regardless of the tagged schema.
+        run: |
+          docker run --rm --network host \
+            -v "$PWD:/src" -w /src \
+            -e PGHOST=127.0.0.1 -e PGPORT -e PGUSER \
+            --entrypoint bash \
+            pgvector/pgvector:pg16 scripts/backup-restore-check.sh
+
   docker-release:
     name: Build and push release images
-    needs: [validate, gate]
+    needs: [validate, gate, recovery-evidence]
     uses: ./.github/workflows/docker-build-push.yml
     with:
       push: true
@@ -258,7 +308,7 @@ jobs:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [validate, gate, docker-release, image-evidence]
+    needs: [validate, gate, recovery-evidence, docker-release, image-evidence]
     permissions:
       contents: write
     steps:

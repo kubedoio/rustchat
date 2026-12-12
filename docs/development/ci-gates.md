@@ -86,27 +86,30 @@ exact candidate commit. Enforced by `.github/workflows/release.yml`:
 | version/changelog validation | VERSION/Cargo.toml/package.json/CHANGELOG agreement |
 | alias policy (`scripts/check-alias-policy.sh`) | prereleases cannot move `X.Y`/`latest`; promotions serialize |
 | migration upgrade matrix (RI-C07, P006) | empty→HEAD and latest-stable→HEAD readiness |
+| restore evidence (P006) | `Restore Evidence (P006)` in `release.yml` runs `scripts/backup-restore-check.sh` on the exact `v*.*.*` tag regardless of changed paths; image publication and the GitHub Release depend on it |
 | Buzz deterministic compatibility (RI-C08, P007) | **Planned — not yet enforced in the release gate.** No Buzz compatibility job exists in `release.yml` or `ci.yml` at this revision. |
 
 Migration/recovery evidence (RI-C07, P006) is continuously proven by jobs in
 `ci.yml` that feed the required `CI Complete` check. The migration matrix
 (RI-C07) is now a required CI job: `Migration Matrix` in `ci.yml` runs
-`scripts/migration-matrix.sh` on every
-change to `backend/migrations/**`, proving empty→HEAD and
-latest-published-stable→HEAD convergence with repository-critical column
-readiness checks. The upgrade base follows the repository `VERSION` file
-(default `v<version>`), so it moves with each release; `MIGRATION_MATRIX_TAG`
-remains an explicit override.
+`scripts/migration-matrix.sh` on every change to `backend/migrations/**`,
+proving empty→HEAD and latest-published-stable→HEAD convergence with
+repository-critical column readiness checks. The upgrade base follows the
+repository `VERSION` file (default `v<version>`), so it moves with each
+release; `MIGRATION_MATRIX_TAG` remains an explicit override.
 
-Backup/restore recovery evidence (P006) is likewise continuously proven: the
-`Backup Restore` job in `ci.yml` runs `scripts/backup-restore-check.sh` on
-every change to `backend/migrations/**`, the script, or the CI workflow. It
-applies all
-migrations, seeds representative data, takes a custom-format `pg_dump`,
-restores it into a fresh database, and asserts that schema objects, sqlx
-migration bookkeeping, row counts, content checksums, and referential
-integrity are identical after the round trip — the same procedure documented
-for operators in `docs/operations/runbook.md`.
+Backup/restore recovery evidence (P006) is proven at two levels. For
+change-level feedback, the path-filtered `Backup Restore` job in `ci.yml` runs
+`scripts/backup-restore-check.sh` on every change to `backend/migrations/**`,
+the script, or the CI workflow. Independently, the `Restore Evidence (P006)`
+job in `release.yml` runs the same check on every `v*.*.*` tag push, against
+the exact tagged commit, regardless of which paths changed; `docker-release`
+and the GitHub Release job depend on it, so a failed restore blocks the
+release. The check applies all migrations, seeds representative data, takes a
+custom-format `pg_dump`, restores it into a fresh database, and asserts that
+schema objects, sqlx migration bookkeeping, row counts, content checksums, and
+referential integrity are identical after the round trip — the same procedure
+documented for operators in `docs/operations/runbook.md`.
 
 Buzz deterministic compatibility (RI-C08, P007) is **planned but not yet
 enforced**: at this revision neither `release.yml` nor `ci.yml` contains a Buzz
