@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Self-tests for scripts/check-ignored-tests.sh.
+#
+# Each case builds a throwaway repository root under a temp directory, points
+# the checker at it, and supplies a fixture allowlist through
+# IGNORED_TESTS_ALLOWLIST_FILE. The cases prove that the guard:
+#   * allows the intentional API-key performance test;
+#   * rejects an unlisted ignore in backend/tests and in backend/src;
+#   * rejects a stale allowlist entry and an entry with an empty reason;
+#   * ignores `#[ignore]` text in comments and markdown.
+#
+# Runnable from any working directory:
+#
+#   scripts/test-check-ignored-tests.sh
+#
+# Exit status: 0 when every case behaves as expected.
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+CHECKER="${SCRIPT_DIR}/check-ignored-tests.sh"
+
+PASS=0
+FAIL=0
+
+ok() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+
+bad() {
+  echo "FAIL: $1" >&2
+  FAIL=$((FAIL + 1))
+}
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+
+new_root() {
+  # new_root <name> -> prints the fixture repository root
+  local name="$1"
+  local root="${WORK}/${name}"
+  mkdir -p "${root}/backend/src" "${root}/backend/tests"
+  printf '%s' "${root}"
+}
+
+run_case() {
+  # run_case <label> <expected-status> <expected-text> <root> [allowlist-file]
+  local label="$1"
+  local expected_status="$2"
+  local expected_text="$3"
+  local root="$4"
+  local allowlist="${5:-}"
+  local output status
+
+  if [[ -n "${allowlist}" ]]; then
+    if output="$(IGNORED_TESTS_ALLOWLIST_FILE="${allowlist}" bash "${CHECKER}" "${root}" 2>&1)"; then
+      status=0
+    else
+      status=$?
+    fi
+  else
+    if output="$(bash "${CHECKER}" "${root}" 2>&1)"; then
+      status=0
+    else
+      status=$?
+    fi
+  fi
+
+  if [[ "${status}" -eq "${expected_status}" ]] &&
+    { [[ -z "${expected_text}" ]] || [[ "${output}" == *"${expected_text}"* ]]; }; then
+    ok "${label}"
+  else
+    bad "${label} (status=${status}, expected=${expected_status}, text='${expected_text}')"
+    printf '%s\n' "${output}" | sed 's/^/    /' >&2
+  fi
+}
+
+# --- the real repository must pass its embedded allowlist ------------------
+run_case "real repository matches the embedded allowlist" 0 "" "$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+
+# --- positive: the intentional performance test is allowlisted -------------
+root="$(new_root performance)"
+cat >"${root}/backend/tests/test_api_key_auth.rs" <<'EOF'
+/// Doc comments may mention #[ignore] without becoming an ignored test.
+// A line comment may mention #[ignore] too.
+
+#[sqlx::test]
+#[ignore = "performance benchmark; run manually"]
+async fn test_api_key_auth_performance_with_entities(_pool: sqlx::PgPool) {}
+EOF
+cat >"${root}/backend/src/lib.rs" <<'EOF'
+//! Crate docs: `#[ignore]` is only allowed for the performance test.
+
+/* A block comment:
+#[ignore]
+*/
+
+pub fn ok() {}
+EOF
+cat >"${root}/backend/tests/test_status.md" <<'EOF'
+# Status
+Ignored tests are marked #[ignore] in Rust source, never in this markdown file.
+EOF
+allowlist="${root}/allowlist.txt"
+printf '%s\n' 'backend/tests/test_api_key_auth.rs|test_api_key_auth_performance_with_entities|Performance benchmark; manual command on the attribute' >"${allowlist}"
+run_case "allows the allowlisted performance test" 0 "all 1 ignored test(s) are allowlisted" "${root}" "${allowlist}"
+
+# --- positive: comments and markdown are not ignored tests -----------------
+root="$(new_root comments-only)"
+cat >"${root}/backend/src/lib.rs" <<'EOF'
+//! `#[ignore]` in a doc comment is documentation, not an attribute.
+
+// #[ignore] in a line comment is ignored as well.
+
+/*
+#[ignore]
+*/
+pub fn ok() {}
+EOF
+cat >"${root}/backend/tests/test_status.md" <<'EOF'
+# Status
+This markdown mentions #[ignore] for documentation only.
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "does not flag #[ignore] in comments or markdown" 0 "no ignored tests" "${root}" "${allowlist}"
+
+# --- negative: an unlisted ignore in backend/tests fails -------------------
+root="$(new_root unlisted-tests)"
+cat >"${root}/backend/tests/unlisted.rs" <<'EOF'
+#[tokio::test]
+#[ignore]
+async fn test_unlisted_ignore() {}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "rejects an unlisted ignore in backend/tests" 1 \
+  "ignored test is not allowlisted: backend/tests/unlisted.rs::test_unlisted_ignore" \
+  "${root}" "${allowlist}"
+
+# --- negative: an unlisted ignore in backend/src fails ---------------------
+root="$(new_root unlisted-src)"
+cat >"${root}/backend/src/inline_tests.rs" <<'EOF'
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    fn test_src_ignore() {}
+}
+EOF
+allowlist="${root}/allowlist.txt"
+: >"${allowlist}"
+run_case "rejects an unlisted ignore in backend/src" 1 \
+  "ignored test is not allowlisted: backend/src/inline_tests.rs::test_src_ignore" \
+  "${root}" "${allowlist}"
+
+# --- negative: a stale allowlist entry fails -------------------------------
+# The file still exists, but the ignored test it referenced was removed.
+root="$(new_root stale)"
+cat >"${root}/backend/tests/present.rs" <<'EOF'
+pub fn test_removed_helper() {}
+EOF
+allowlist="${root}/allowlist.txt"
+printf '%s\n' 'backend/tests/present.rs|test_removed|Removed when the placeholder suite was deleted' >"${allowlist}"
+run_case "rejects a stale allowlist entry" 1 \
+  "stale allowlist entry (no matching ignored test): backend/tests/present.rs::test_removed" \
+  "${root}" "${allowlist}"
+
+# --- negative: an allowlist entry with an empty reason fails ---------------
+root="$(new_root empty-reason)"
+cat >"${root}/backend/tests/empty_reason.rs" <<'EOF'
+#[test]
+#[ignore = "placeholder"]
+fn test_needs_reason() {}
+EOF
+allowlist="${root}/allowlist.txt"
+printf '%s\n' 'backend/tests/empty_reason.rs|test_needs_reason|' >"${allowlist}"
+run_case "rejects an allowlist entry with an empty reason" 1 \
+  "allowlist entry has an empty reason: backend/tests/empty_reason.rs::test_needs_reason" \
+  "${root}" "${allowlist}"
+
+# --- summary ---------------------------------------------------------------
+echo ""
+if ((FAIL == 0)); then
+  echo "All ${PASS} ignored-test guard cases passed."
+  exit 0
+fi
+
+echo "${FAIL} ignored-test guard case(s) failed (${PASS} passed)." >&2
+exit 1
