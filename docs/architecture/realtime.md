@@ -52,6 +52,19 @@ This design allows horizontal scaling: add more backend instances behind a
 load balancer, and Redis coordinates real-time delivery across all of them.
 Sticky sessions are still recommended for WebSocket connections.
 
+### Presence fan-out scoping
+
+Presence and status changes use a shared-team audience instead of a global
+broadcast. `broadcast_presence_to_audience` resolves the audience with
+`TeamRepository::list_presence_audience` — the subject plus every user who
+shares at least one team — and sets `WsBroadcast.user_ids`. The audience travels
+in the envelope, so cluster fan-out applies the same filter on every node.
+
+If the audience lookup fails, the update is skipped and logged; it is never
+sent globally. A missed status update is recoverable from the status snapshot,
+while a global leak is not. Profile `user_updated` events remain global for now;
+scoping them needs a separate visibility decision and is an explicit follow-up.
+
 ### Durable replay and reconnect guarantees
 
 With `REALTIME_REPLAY_ENABLED=true`, every sequenced payload is shadowed into
@@ -93,6 +106,26 @@ Relevant metrics: `realtime_replay_flush_duration_seconds`,
 `realtime_replay_resync_required_total{reason}`,
 `realtime_replay_durable_lag_events`, `realtime_replay_sessions_pruned_total`,
 and `realtime_replay_events_pruned_total`.
+
+### Failure matrix
+
+Every durability failure has an automated test. The authoritative row-to-test
+mapping is the "Automated by" column of
+[contract §7](../plans/production-safe-2026-12/contracts/realtime-delivery.md#7-test-matrix-required).
+The failure-injection suite lives in `backend/tests/realtime_failure_matrix.rs`
+with helpers in `backend/tests/failure_matrix_support/`, alongside the E3 replay
+suites (`realtime_replay_resume.rs`, `realtime_replay_store.rs`,
+`realtime_replay_writer.rs`, `realtime_replay_retention.rs`).
+
+Two seams are debug-only: `ACTOR_GATE_*` parks a connection actor so its command
+queue can be saturated deterministically, and `ClusterSubscriberControl` forces a
+pub/sub disconnect through the production reconnect path. `ACTOR_GATE_*` is
+compiled out of release builds, and the cluster control is only reachable through
+a `#[cfg(debug_assertions)]` accessor, so a release build exposes no usable
+test-only control. The tests still exercise production code paths; the seams only
+make failure timing deterministic. Node kill and Redis restart are simulated
+in-process (fresh writer, forced subscriber disconnect, closed writer pool)
+rather than by restarting shared services.
 
 ## Client-side connection state management
 

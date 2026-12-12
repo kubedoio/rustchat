@@ -127,19 +127,47 @@ Alerts:
 
 ## 7. Test matrix (required)
 
-| Test | Expected |
-|---|---|
-| reconnect inside memory TTL | exact replay, no resync |
-| reconnect after memory loss, inside durable retention | exact replay from DB |
-| disconnect past retention | `resync_required(session_expired)` |
-| node kill with unflushed tail | `resync_required(durable_watermark_behind)` |
-| Redis restart | flushed events replay; no silent gap |
-| compaction trims needed prefix | `resync_required(durable_gap_truncated)` |
-| backpressure drops an interior unflushed range (flush 1-10, drop 11-64, persist 65-128) | reconnect at 10 -> `resync_required(durable_gap_truncated)`; never replays 65-128 |
-| duplicate flush | one row per `(connection_id, seq)` |
-| sequence seeding | never reuses a persisted seq |
-| slow client | `resync_required(queue_full)`, socket stays usable |
-| replay races compaction | aborts with resync, never returns a hole |
+Rows marked **debug-only** rely on seams compiled only with
+`#[cfg(debug_assertions)]` (`ACTOR_GATE_*` and the debug-only
+`ClusterSubscriberControl` accessor); release builds expose no usable test-only
+control.
+
+| Test | Expected | Suite | Automated by |
+|---|---|---|---|
+| reconnect inside memory TTL | exact replay, no resync | `resume` | `contiguous_memory_resume_replays_exactly` |
+| reconnect after memory loss, inside durable retention | exact replay from DB | `resume` | `durable_exact_replay_keeps_connection_id_and_seeds_above_assigned`, `memory_gap_falls_back_to_durable_when_durable_covers_the_head` |
+| disconnect past retention | `resync_required(session_expired)` | `resume`, `retention` | `expired_session_resyncs_session_expired`, `retention_deletes_expired_sessions_and_trims_over_cap_connections` |
+| node kill with unflushed tail | `resync_required(durable_watermark_behind)` | `failure`, `resume`, `writer` | `restarted_writer_with_unflushed_tail_resyncs_at_the_durable_watermark`, `lost_durable_tail_resyncs_durable_watermark_behind`, `unflushed_writer_floor_above_the_session_resyncs`, `abandoned_dirty_floor_persists_its_head_then_is_reaped` |
+| writer flush failure | assigned floor retained; durable watermarks stay at the last successful flush; lost tail counted | `failure` | `writer_flush_failure_retains_assigned_floor_and_records_dropped_tail` |
+| Redis restart | flushed events replay; no silent gap | `failure` (**debug-only**) | `redis_subscriber_resubscribes_after_forced_disconnect_and_delivers` |
+| compaction trims needed prefix | `resync_required(durable_gap_truncated)` | `resume`, `store`, `retention` | `compaction_gap_resyncs_and_never_replays_rows_above_the_hole`, `trim_connection_events_deletes_oldest_first`, `trim_connection_events_with_holes_keeps_exact_cap`, `retention_deletes_expired_sessions_and_trims_over_cap_connections` |
+| backpressure drops an interior unflushed range (flush 1-10, drop 11-64, persist 65-128) | reconnect at 10 -> `resync_required(durable_gap_truncated)`; never replays 65-128 | `failure`, `store`, `unit` | `interior_backpressure_gap_resume_resyncs_instead_of_truncating`, `backpressure_gap_keeps_durable_behind_and_old_rows_readable`, `adr_backpressure_example_never_advances_across_the_hole` |
+| duplicate flush | one row per `(connection_id, seq)` | `failure`, `store` | `duplicate_writer_flush_keeps_one_row_per_connection_sequence`, `flush_persists_events_and_duplicate_flush_is_idempotent` |
+| sequence seeding | never reuses a persisted seq | `resume` | `seeding_never_reuses_a_persisted_sequence`, `restart_at_the_assigned_head_replays_nothing_and_seeds_the_next_seq`, `durable_exact_replay_keeps_connection_id_and_seeds_above_assigned` |
+| slow client | `resync_required(queue_full)`, socket stays usable | `failure` (**debug-only**), `unit` | `slow_client_queue_saturation_emits_one_coalesced_queue_full_resync`, `queue_full_resync_is_coalesced_on_the_control_channel` |
+| replay races compaction | aborts with resync, never returns a hole | `resume` | `compaction_gap_resyncs_and_never_replays_rows_above_the_hole`, `durable_rows_short_of_the_assigned_head_resync`, `replay_longer_than_the_fetch_cap_resyncs_instead_of_truncating` |
+
+**Suite map:** `resume` = `backend/tests/realtime_replay_resume.rs`;
+`store` = `backend/tests/realtime_replay_store.rs`; `writer` =
+`backend/tests/realtime_replay_writer.rs`; `retention` =
+`backend/tests/realtime_replay_retention.rs`; `failure` =
+`backend/tests/realtime_failure_matrix.rs` (helpers in
+`backend/tests/failure_matrix_support/`); `unit` = in-crate `#[cfg(test)]`
+tests in `backend/src/realtime/`.
+
+**Redis restart:** the test forces a pub/sub disconnect through the production
+reconnect path and asserts delivery after resubscription. Flushed-event replay
+itself is the durable-rows path exercised by the memory-loss row.
+
+**Race row:** `RealtimeReplayStore::load_session_with_rows` reads the session
+and rows in one `REPEATABLE READ` snapshot and rejects a `LIMIT`-ed prefix via
+`has_more`, so a concurrent trim cannot produce a spliced stream. The named
+tests assert the observable endpoint: a gap or truncation risk becomes an
+explicit resync, never a hole.
+
+**Determinism:** node kill and Redis restart are simulated in-process (fresh
+writer, forced subscriber disconnect, closed writer pool) instead of restarting
+shared services.
 
 ## 8. Non-goals
 
