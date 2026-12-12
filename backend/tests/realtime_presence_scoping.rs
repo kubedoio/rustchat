@@ -149,7 +149,11 @@ async fn wait_for_absent_status_change_for_user(
         let timeout_left = deadline.saturating_duration_since(now);
         let message = match tokio::time::timeout(timeout_left, ws.next()).await {
             Ok(Some(Ok(message))) => message,
-            _ => return None,
+            Ok(Some(Err(error))) => {
+                panic!("websocket frame error while waiting for absence: {error}")
+            }
+            Ok(None) => panic!("websocket closed before the absence window elapsed"),
+            Err(_) => return None,
         };
 
         if let Message::Text(text) = message {
