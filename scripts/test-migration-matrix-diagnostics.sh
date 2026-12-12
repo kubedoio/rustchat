@@ -13,8 +13,9 @@ set -euo pipefail
 # dumps go to files with explicit failure handling, and the unified diff is
 # written to a file and bounded with sed -n, with no producer to kill.
 #
-# This test is self-contained: a fake pg_dump serves fixtures from disk, so no
-# PostgreSQL server, psql, git history or tags are needed.
+# This test is self-contained: fake pg_dump/psql binaries serve fixtures and
+# record Postgres calls, and throwaway git repositories provide the migration
+# history, so no PostgreSQL server is needed.
 #
 # Covered:
 #   1. differing schemas -> exit 1 (not 2/141), unified diff printed, clear FAIL
@@ -26,6 +27,12 @@ set -euo pipefail
 #      its raw 141/2 status instead of being masked as fail()'s exit 1
 #   6. the matrix script and shared lib have no diagnostic `... | head` /
 #      `... | grep` paths
+#   7. a migration modified or deleted since the base tag -> exit 1 with the
+#      append-only FAIL message, before any Postgres call
+#   8. a stale default base tag (VERSION has no matching tag and the pinned
+#      fallback is absent) -> exit 1 before any Postgres call
+#   9. mutation control: reintroducing a literal default that disagrees with
+#      VERSION trips the mismatch guard, before any Postgres call
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="${SCRIPT_DIR}/lib/schema-diff.sh"
@@ -72,8 +79,21 @@ fi
 cat "${fixture}"
 FAKE
 chmod +x "${FAKE_BIN}/pg_dump"
+
+# ---------- fake psql ----------
+# Pre-flight failures must not reach Postgres. Any invocation is recorded so
+# the fixtures below can assert that psql was never called.
+MATRIX_PSQL_LOG="${WORK}/psql.log"
+cat > "${FAKE_BIN}/psql" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${FAKE_PSQL_LOG}"
+FAKE
+chmod +x "${FAKE_BIN}/psql"
+
 export PATH="${FAKE_BIN}:${PATH}"
 export FAKE_SCHEMA_FIXTURES="${FIXTURES}"
+export FAKE_PSQL_LOG="${MATRIX_PSQL_LOG}"
 
 # ---------- fixtures ----------
 # same_*: identical schema. The restrict tokens differ (as PG18 emits a random
@@ -205,6 +225,55 @@ expect_no_broken_pipe() {
   fi
 }
 
+# ---------- migration-matrix fixture repositories ----------
+# Each fixture copies the real script and lib into a throwaway git repository,
+# so REPO_ROOT, VERSION, tags and migration history are under test control.
+git_fixture() {
+  local dir="$1"
+  shift
+  git -C "${dir}" \
+    -c user.name='Matrix Test' \
+    -c user.email='matrix@test.invalid' \
+    -c commit.gpgsign=false "$@"
+}
+
+new_matrix_repo() {
+  local name="$1"
+  local version="$2"
+  local dir="${WORK}/matrix-${name}"
+  mkdir -p "${dir}/scripts/lib" "${dir}/backend/migrations"
+  cp "${TARGET}" "${dir}/scripts/migration-matrix.sh"
+  cp "${LIB}" "${dir}/scripts/lib/schema-diff.sh"
+  printf '%s\n' "${version}" >"${dir}/VERSION"
+  printf '%s\n' 'CREATE TABLE public.matrix_base (id uuid PRIMARY KEY);' \
+    >"${dir}/backend/migrations/0001_init.sql"
+  printf '%s\n' 'CREATE TABLE public.matrix_second (id uuid PRIMARY KEY);' \
+    >"${dir}/backend/migrations/0002_second.sql"
+  git_fixture "${dir}" init -q
+  git_fixture "${dir}" add -A
+  git_fixture "${dir}" commit -q -m 'base'
+  printf '%s' "${dir}"
+}
+
+run_matrix_case() {
+  local dir="$1"
+  : >"${MATRIX_PSQL_LOG}"
+  CASE_RC=0
+  (
+    cd "${dir}"
+    env -u MIGRATION_MATRIX_TAG bash scripts/migration-matrix.sh
+  ) >"${CASE_OUT}" 2>"${CASE_ERR}" || CASE_RC=$?
+}
+
+expect_no_psql() {
+  local desc="$1"
+  if [[ -s "${MATRIX_PSQL_LOG}" ]]; then
+    bad "${desc} (psql was invoked: $(sed -n '1,2p' "${MATRIX_PSQL_LOG}"))"
+  else
+    ok "${desc} (no Postgres call)"
+  fi
+}
+
 # ---------- 1. schema difference is printed and exits 1 ----------
 run_case diff_a diff_b "migrated-readiness"
 expect_rc 1 "differing schemas exit 1"
@@ -317,6 +386,65 @@ if grep -Fq 'source "${SCRIPT_DIR}/lib/schema-diff.sh"' "${TARGET}"; then
   ok "migration-matrix.sh uses the tested schema-diff helper"
 else
   bad "migration-matrix.sh does not source lib/schema-diff.sh"
+fi
+
+# ---------- 7. append-only guard rejects modified/deleted migrations ----------
+# The fixture VERSION matches its v0.5.1 tag, so the derived default resolves to
+# the tagged base. A modified file and a deleted file since that tag must both
+# be named by the intended append-only FAIL message, before any Postgres call.
+APPEND_REPO="$(new_matrix_repo append-only 0.5.1)"
+git_fixture "${APPEND_REPO}" tag v0.5.1
+printf '\nALTER TABLE public.matrix_base ADD COLUMN tampered text;\n' \
+  >>"${APPEND_REPO}/backend/migrations/0001_init.sql"
+rm "${APPEND_REPO}/backend/migrations/0002_second.sql"
+git_fixture "${APPEND_REPO}" add -A
+git_fixture "${APPEND_REPO}" commit -q -m 'rewrite applied migration'
+
+run_matrix_case "${APPEND_REPO}"
+expect_rc 1 "modified/deleted migration exits 1"
+expect_err_contains "migrations were modified or deleted since v0.5.1" \
+  "append-only guard uses the default base tag derived from VERSION"
+expect_err_contains "only additions are allowed" \
+  "append-only guard explains the additions-only rule"
+expect_err_contains "backend/migrations/0001_init.sql" \
+  "append-only guard names the modified migration"
+expect_err_contains "backend/migrations/0002_second.sql" \
+  "append-only guard names the deleted migration"
+expect_no_psql "modified/deleted migration fails before Postgres"
+
+# ---------- 8. stale default base tag fails before Postgres ----------
+# VERSION has advanced to 0.5.2, but the fixture has no v0.5.2 tag and the
+# pinned v0.5.1 fallback commit does not exist there. The script must report the
+# derived default (proving it follows VERSION) and fail before any psql call.
+STALE_REPO="$(new_matrix_repo stale-base 0.5.2)"
+run_matrix_case "${STALE_REPO}"
+expect_rc 1 "stale default base tag exits 1"
+expect_err_contains "base tag not found: v0.5.2" \
+  "stale default base tag reports the VERSION-derived tag"
+expect_err_contains "pinned fallback commit" \
+  "stale default base tag reports the missing pinned fallback"
+expect_no_psql "stale default base tag fails before Postgres"
+
+# ---------- 9. mutation control: literal default disagrees with VERSION ----------
+# The derived default cannot mismatch VERSION by construction, so this control
+# reintroduces the old hard-coded shape in a copy of the script and proves the
+# defensive invariant still fails closed before Postgres.
+MISMATCH_REPO="$(new_matrix_repo mismatch 0.5.1)"
+# The single-quoted patterns are literal source text, not expansions.
+# shellcheck disable=SC2016
+sed -i \
+  's|^BASE_TAG="${MIGRATION_MATRIX_TAG:-${DEFAULT_BASE_TAG}}"$|BASE_TAG="${MIGRATION_MATRIX_TAG:-v0.4.1}"|' \
+  "${MISMATCH_REPO}/scripts/migration-matrix.sh"
+# shellcheck disable=SC2016
+if grep -Fq 'BASE_TAG="${MIGRATION_MATRIX_TAG:-v0.4.1}"' \
+    "${MISMATCH_REPO}/scripts/migration-matrix.sh"; then
+  run_matrix_case "${MISMATCH_REPO}"
+  expect_rc 1 "mismatched literal default exits 1"
+  expect_err_contains "default base tag v0.4.1 does not match VERSION 0.5.1" \
+    "mismatched literal default reports the VERSION disagreement"
+  expect_no_psql "mismatched literal default fails before Postgres"
+else
+  bad "mutation control could not reintroduce a literal default"
 fi
 
 echo "test-migration-matrix-diagnostics: ${PASS} passed, ${FAIL} failed"

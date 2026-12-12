@@ -15,8 +15,8 @@ set -euo pipefail
 # Usage: scripts/migration-matrix.sh
 #
 # Environment:
-#   MIGRATION_MATRIX_TAG  base tag for the upgrade path (default: v0.4.1, the
-#                         latest published stable release)
+#   MIGRATION_MATRIX_TAG  explicit base tag override for the upgrade path
+#                         (default: v$(cat VERSION), the current release)
 #   PGHOST / PGPORT / PGUSER / PGPASSWORD
 #                         Postgres superuser connection (defaults:
 #                         localhost:5432, postgres)
@@ -49,28 +49,33 @@ MIGRATIONS_RELPATH="$(realpath --relative-to="${REPO_ROOT}" "${MIGRATIONS_DIR}")
 # migration to an empty upgrade database).
 IFS='/' read -r -a MIGRATIONS_PATH_PARTS <<< "${MIGRATIONS_RELPATH}"
 MIGRATIONS_STRIP_COMPONENTS="${#MIGRATIONS_PATH_PARTS[@]}"
-BASE_TAG="${MIGRATION_MATRIX_TAG:-v0.4.1}"
-# Commit of ${BASE_TAG} (v0.4.1). Used when the tag ref is absent — e.g.
-# fork PR checkouts that do not inherit upstream tags created after the
-# fork. The commit is an ancestor of main, so shallow-free checkouts of
-# the PR merge ref still contain it.
-BASE_TAG_FALLBACK_SHA="8fa18602f4e4f1b3205489326c477b2e1e11d2a9"
-
-PGHOST="${PGHOST:-localhost}"
-PGPORT="${PGPORT:-5432}"
-PGUSER="${PGUSER:-postgres}"
-export PGHOST PGPORT PGUSER
-if [[ -n "${PGPASSWORD:-}" ]]; then export PGPASSWORD; fi
-
-PSQL=(psql -v ON_ERROR_STOP=1 -q)
-STAMP="$$"
-EMPTY_DB="rc_matrix_empty_${STAMP}"
-UPGRADE_DB="rc_matrix_upgrade_${STAMP}"
-WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "${WORK_DIR}"; ${PSQL[@]} postgres -c "DROP DATABASE IF EXISTS \"${EMPTY_DB}\";" >/dev/null 2>&1 || true; ${PSQL[@]} postgres -c "DROP DATABASE IF EXISTS \"${UPGRADE_DB}\";" >/dev/null 2>&1 || true' EXIT
 
 fail() { echo "migration-matrix: FAIL: $*" >&2; exit 1; }
 note() { echo "migration-matrix: $*"; }
+
+# The default upgrade base follows the checked-out release: VERSION is the
+# release source of truth (release.yml compares it to the tag), so deriving the
+# tag here moves the matrix base with every release instead of leaving a stale
+# hard-coded tag behind. MIGRATION_MATRIX_TAG remains an explicit override.
+VERSION_FILE="${REPO_ROOT}/VERSION"
+[[ -f "${VERSION_FILE}" ]] || fail "VERSION file not found: ${VERSION_FILE}"
+REPO_VERSION="$(tr -d '[:space:]' < "${VERSION_FILE}")"
+[[ -n "${REPO_VERSION}" ]] || fail "VERSION file is empty: ${VERSION_FILE}"
+DEFAULT_BASE_TAG="v${REPO_VERSION}"
+BASE_TAG="${MIGRATION_MATRIX_TAG:-${DEFAULT_BASE_TAG}}"
+# Defensive invariant: the default and VERSION must stay in lockstep. This is
+# tautological while the default is derived above, but it fails closed if a
+# future edit reintroduces a literal default without updating VERSION.
+if [[ -z "${MIGRATION_MATRIX_TAG:-}" && "${BASE_TAG}" != "${DEFAULT_BASE_TAG}" ]]; then
+  fail "default base tag ${BASE_TAG} does not match VERSION ${REPO_VERSION}; the base must follow the release"
+fi
+# Commit of the default base tag (v0.5.1). Used when the tag ref is absent —
+# e.g. fork PR checkouts that do not inherit upstream tags created after the
+# fork. The commit is an ancestor of main, so shallow-free checkouts of the PR
+# merge ref still contain it. This pin moves with the default: when VERSION
+# advances to a new release, update it to that release tag's commit in the same
+# change.
+BASE_TAG_FALLBACK_SHA="0c353cc407df27439d9619526ea0bf48be977297"
 
 # Shared schema-dump normalization and bounded diff diagnostics. Extracted so
 # the diagnostic path can be regression-tested without a database.
@@ -82,13 +87,17 @@ if git -C "${REPO_ROOT}" rev-parse --verify --quiet "${BASE_TAG}^{commit}" >/dev
   BASE_REF="${BASE_TAG}"
 else
   # The tag ref may be absent on fork PR checkouts (tags are not part of
-  # normal fetch refspecs). Fall back to the pinned commit of the same
-  # release; identical tree, so the matrix result is unchanged.
+  # normal fetch refspecs). Fall back to the pinned commit of the default
+  # release; identical tree, so the matrix result is unchanged. An explicit
+  # non-default override has no matching pin, so it must resolve its own tag.
+  if [[ -n "${MIGRATION_MATRIX_TAG:-}" && "${BASE_TAG}" != "${DEFAULT_BASE_TAG}" ]]; then
+    fail "base tag not found: ${BASE_TAG} (the pinned fallback only covers the default base ${DEFAULT_BASE_TAG}; fetch the tag or use the default)"
+  fi
   if git -C "${REPO_ROOT}" cat-file -e "${BASE_TAG_FALLBACK_SHA}^{commit}" 2>/dev/null; then
     BASE_REF="${BASE_TAG_FALLBACK_SHA}"
     note "base tag ${BASE_TAG} not found; using pinned commit ${BASE_REF} (same tree)"
   else
-    fail "base tag not found: ${BASE_TAG} (set MIGRATION_MATRIX_TAG)"
+    fail "base tag not found: ${BASE_TAG} and pinned fallback commit ${BASE_TAG_FALLBACK_SHA} is unavailable (fetch tags or set MIGRATION_MATRIX_TAG)"
   fi
 fi
 
@@ -110,6 +119,24 @@ if [[ -n "${CHANGE_STAT}" && "${CHANGE_STAT}" != "A" ]]; then
   fail "migrations were modified or deleted since ${BASE_REF} (only additions are allowed): ${VIOLATIONS}"
 fi
 note "PASS append-only history: no migration modified/deleted since ${BASE_REF}"
+
+# ---------------------------------------------------------------------------
+# Database connection and scratch-database cleanup. Set up only after every
+# pre-flight guard has passed: a stale VERSION/tag or a rewritten migration
+# must fail without touching Postgres.
+# ---------------------------------------------------------------------------
+PGHOST="${PGHOST:-localhost}"
+PGPORT="${PGPORT:-5432}"
+PGUSER="${PGUSER:-postgres}"
+export PGHOST PGPORT PGUSER
+if [[ -n "${PGPASSWORD:-}" ]]; then export PGPASSWORD; fi
+
+PSQL=(psql -v ON_ERROR_STOP=1 -q)
+STAMP="$$"
+EMPTY_DB="rc_matrix_empty_${STAMP}"
+UPGRADE_DB="rc_matrix_upgrade_${STAMP}"
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "${WORK_DIR}"; ${PSQL[@]} postgres -c "DROP DATABASE IF EXISTS \"${EMPTY_DB}\";" >/dev/null 2>&1 || true; ${PSQL[@]} postgres -c "DROP DATABASE IF EXISTS \"${UPGRADE_DB}\";" >/dev/null 2>&1 || true' EXIT
 
 # ---------------------------------------------------------------------------
 # Path 1: empty -> HEAD (fresh install).

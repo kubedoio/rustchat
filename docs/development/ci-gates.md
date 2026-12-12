@@ -94,7 +94,9 @@ Migration/recovery evidence (RI-C07, P006) is continuously proven by jobs in
 `scripts/migration-matrix.sh` on every
 change to `backend/migrations/**`, proving empty→HEAD and
 latest-published-stable→HEAD convergence with repository-critical column
-readiness checks.
+readiness checks. The upgrade base follows the repository `VERSION` file
+(default `v<version>`), so it moves with each release; `MIGRATION_MATRIX_TAG`
+remains an explicit override.
 
 Backup/restore recovery evidence (P006) is likewise continuously proven: the
 `Backup Restore` job in `ci.yml` runs `scripts/backup-restore-check.sh` on
@@ -132,10 +134,12 @@ diagnostics. A fake `pg_dump` serving fixtures proves that schema differences
 exit 1 with a bounded unified diff, `pg_dump` failures are reported explicitly,
 PostgreSQL 18 `\restrict`/`transaction_timeout` dump noise is normalized, and
 the old `diff | head` pipeline would surface its raw SIGPIPE/pipe status
-(141/2) rather than being masked as a generic `fail()` exit 1. Static checks
-cover both `scripts/migration-matrix.sh` and `scripts/lib/schema-diff.sh`, and
-the `migrations` path filter runs the DB-backed `Migration Matrix` job when
-either file changes.
+(141/2) rather than being masked as a generic `fail()` exit 1. Throwaway git
+fixtures also prove that a modified or deleted migration fails the append-only
+guard, and that a stale `VERSION`-derived base tag fails before any Postgres
+call. Static checks cover both `scripts/migration-matrix.sh` and
+`scripts/lib/schema-diff.sh`, and the `migrations` path filter runs the
+DB-backed `Migration Matrix` job when either file changes.
 
 ## Change procedure
 
