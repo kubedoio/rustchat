@@ -186,60 +186,97 @@ async fn audience_broadcast_respects_exclude_user() {
 async fn empty_audience_delivers_to_nobody() {
     let hub = WsHub::new();
 
-    let user_a = Uuid::new_v4();
-    let user_b = Uuid::new_v4();
+    let channel_user = Uuid::new_v4();
+    let team_user = Uuid::new_v4();
+    let direct_user = Uuid::new_v4();
+    let channel_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
 
-    let (_conn_a, mut rx_a) = hub
-        .add_connection(user_a, "user-a".to_string(), dummy_cmd_tx())
+    let (_channel_conn, mut channel_rx) = hub
+        .add_connection(channel_user, "channel-user".to_string(), dummy_cmd_tx())
         .await;
-    let (_conn_b, mut rx_b) = hub
-        .add_connection(user_b, "user-b".to_string(), dummy_cmd_tx())
+    let (_team_conn, mut team_rx) = hub
+        .add_connection(team_user, "team-user".to_string(), dummy_cmd_tx())
+        .await;
+    let (_direct_conn, mut direct_rx) = hub
+        .add_connection(direct_user, "direct-user".to_string(), dummy_cmd_tx())
         .await;
 
+    hub.subscribe_channel(channel_user, channel_id).await;
+    hub.subscribe_team(team_user, team_id).await;
+
+    // Every fallback route is populated with a connected target. An empty
+    // explicit audience must suppress all of them.
     let envelope = WsEnvelope::event(
         EventType::UserPresence,
         serde_json::json!({"status": "offline"}),
-        None,
+        Some(channel_id),
     )
     .with_broadcast(WsBroadcast {
-        channel_id: None,
-        team_id: None,
-        user_id: None,
+        channel_id: Some(channel_id),
+        team_id: Some(team_id),
+        user_id: Some(direct_user),
         exclude_user_id: None,
         user_ids: Some(Vec::new()),
     });
 
     hub.broadcast(envelope).await;
 
-    let a_msg = timeout(Duration::from_millis(150), rx_a.recv()).await;
-    assert!(a_msg.is_err(), "empty audience must not reach user a");
+    let channel_msg = timeout(Duration::from_millis(150), channel_rx.recv()).await;
+    assert!(
+        channel_msg.is_err(),
+        "empty audience must suppress channel fallback routing"
+    );
 
-    let b_msg = timeout(Duration::from_millis(150), rx_b.recv()).await;
-    assert!(b_msg.is_err(), "empty audience must not reach user b");
+    let team_msg = timeout(Duration::from_millis(150), team_rx.recv()).await;
+    assert!(
+        team_msg.is_err(),
+        "empty audience must suppress team fallback routing"
+    );
+
+    let direct_msg = timeout(Duration::from_millis(150), direct_rx.recv()).await;
+    assert!(
+        direct_msg.is_err(),
+        "empty audience must suppress direct-user fallback routing"
+    );
 }
 
 #[tokio::test]
 async fn audience_takes_precedence_over_channel_subscribers() {
     let hub = WsHub::new();
 
-    let user_a = Uuid::new_v4();
-    let user_b = Uuid::new_v4();
-    let user_c = Uuid::new_v4();
+    let audience_user = Uuid::new_v4();
+    let excluded_audience_user = Uuid::new_v4();
+    let channel_user = Uuid::new_v4();
+    let team_user = Uuid::new_v4();
+    let direct_user = Uuid::new_v4();
     let channel_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
 
-    let (_conn_a, mut rx_a) = hub
-        .add_connection(user_a, "user-a".to_string(), dummy_cmd_tx())
+    let (_audience_conn, mut audience_rx) = hub
+        .add_connection(audience_user, "audience".to_string(), dummy_cmd_tx())
         .await;
-    let (_conn_b, mut rx_b) = hub
-        .add_connection(user_b, "user-b".to_string(), dummy_cmd_tx())
+    let (_excluded_conn, mut excluded_rx) = hub
+        .add_connection(
+            excluded_audience_user,
+            "excluded-audience".to_string(),
+            dummy_cmd_tx(),
+        )
         .await;
-    let (_conn_c, mut rx_c) = hub
-        .add_connection(user_c, "user-c".to_string(), dummy_cmd_tx())
+    let (_channel_conn, mut channel_rx) = hub
+        .add_connection(channel_user, "channel-user".to_string(), dummy_cmd_tx())
+        .await;
+    let (_team_conn, mut team_rx) = hub
+        .add_connection(team_user, "team-user".to_string(), dummy_cmd_tx())
+        .await;
+    let (_direct_conn, mut direct_rx) = hub
+        .add_connection(direct_user, "direct-user".to_string(), dummy_cmd_tx())
         .await;
 
-    hub.subscribe_channel(user_b, channel_id).await;
-    hub.subscribe_channel(user_c, channel_id).await;
+    hub.subscribe_channel(channel_user, channel_id).await;
+    hub.subscribe_team(team_user, team_id).await;
 
+    // Every fallback route names a connected user who would otherwise receive.
     let envelope = WsEnvelope::event(
         EventType::UserPresence,
         serde_json::json!({"status": "online"}),
@@ -247,30 +284,42 @@ async fn audience_takes_precedence_over_channel_subscribers() {
     )
     .with_broadcast(WsBroadcast {
         channel_id: Some(channel_id),
-        team_id: None,
-        user_id: None,
-        exclude_user_id: None,
-        user_ids: Some(vec![user_a]),
+        team_id: Some(team_id),
+        user_id: Some(direct_user),
+        exclude_user_id: Some(excluded_audience_user),
+        user_ids: Some(vec![audience_user, excluded_audience_user]),
     });
 
     hub.broadcast(envelope).await;
 
-    let a_msg = timeout(Duration::from_millis(250), rx_a.recv()).await;
+    let audience_msg = timeout(Duration::from_millis(250), audience_rx.recv()).await;
     assert!(
-        a_msg.is_ok(),
-        "audience member receives despite channel scope"
+        audience_msg.is_ok(),
+        "audience member receives despite fallback routes"
     );
 
-    let b_msg = timeout(Duration::from_millis(150), rx_b.recv()).await;
+    let excluded_msg = timeout(Duration::from_millis(150), excluded_rx.recv()).await;
     assert!(
-        b_msg.is_err(),
+        excluded_msg.is_err(),
+        "excluded audience member must not receive"
+    );
+
+    let channel_msg = timeout(Duration::from_millis(150), channel_rx.recv()).await;
+    assert!(
+        channel_msg.is_err(),
         "channel subscriber outside the audience must not receive"
     );
 
-    let c_msg = timeout(Duration::from_millis(150), rx_c.recv()).await;
+    let team_msg = timeout(Duration::from_millis(150), team_rx.recv()).await;
     assert!(
-        c_msg.is_err(),
-        "channel subscriber outside the audience must not receive"
+        team_msg.is_err(),
+        "team subscriber outside the audience must not receive"
+    );
+
+    let direct_msg = timeout(Duration::from_millis(150), direct_rx.recv()).await;
+    assert!(
+        direct_msg.is_err(),
+        "direct-user target outside the audience must not receive"
     );
 }
 
