@@ -81,7 +81,10 @@ not know. `connection_id` identifies the stream that must be reset and
 Queue-full resync: a live send that finds the per-connection command queue
 saturated queues one `resync_required(queue_full)` on the separate actor event
 channel. If that channel is also full, a resync is already pending; the
-duplicate is dropped rather than spinning.
+duplicate is dropped rather than spinning. The connection loop delivers that
+notice by waiting up to 30 s for command-queue capacity (`send_resync`) instead
+of re-entering the non-blocking send path, which would enqueue a new resync on
+every failed attempt.
 
 Reasons:
 
