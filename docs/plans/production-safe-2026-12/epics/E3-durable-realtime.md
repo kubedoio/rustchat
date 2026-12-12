@@ -57,28 +57,48 @@
 - **Risk:** standard/elevated.
 
 ### E3-T6 — Fan-out scoping
-- **Scope:** `backend/src/api/websocket_core.rs`,
-  `backend/src/realtime/hub.rs`, `backend/src/services/unreads.rs`.
-- **Deliverable:** presence and unread updates scoped to interested users and
-  channels instead of global broadcast; parser-consistent mention counting.
-- **Tests:** presence not sent to unrelated users; unread counts agree with
-  parser; load sanity (existing benchmark harness or a new micro-benchmark).
+- **Scope:** `backend/src/services/presence.rs` (new),
+  `backend/src/repositories/team_repository.rs`,
+  `backend/src/api/websocket_core.rs`, `backend/src/realtime/hub.rs`,
+  presence/status emit sites, `backend/src/services/unreads.rs`.
+- **Deliverable:** presence and status updates use the adopted shared-team
+  audience: the subject plus every user sharing at least one team, carried in
+  `WsBroadcast.user_ids`. An audience-lookup failure skips the update and never
+  falls back to a global broadcast. Unread updates stay per-user and
+  parser-consistent. Residual follow-up: status-driven `user_updated`
+  (`api/preferences.rs`) and profile-update `user_updated` (`api/users.rs`) still
+  broadcast globally with presence/status fields, which legacy `/api/ws` clients
+  can observe until profile/presence visibility is decided.
+- **Tests:** `presence_updates_are_scoped_to_shared_team_audience` (teammate
+  receives, unrelated user does not); unread counts agree with the parser; load
+  sanity (existing benchmark harness or a new micro-benchmark).
 - **Risk:** elevated. May split if >300 lines.
 
 ### E3-T7 — Failure-injection test suite
-- **Scope:** `backend/tests/` (new realtime durability tests), CI job.
-- **Deliverable:** the §7 matrix automated: reconnect, memory loss, node kill,
-  Redis restart, compaction gap, duplicate flush, slow client.
-- **Tests:** as specified.
+- **Scope:** `backend/tests/realtime_failure_matrix.rs` (new), test helpers,
+  existing E3 replay suites, CI job.
+- **Deliverable:** every §7 matrix row automated, including Redis restart,
+  writer flush failure, interior backpressure and slow client. Debug-only seams
+  (`ACTOR_GATE_*`, `ClusterSubscriberControl`) make the failure timing
+  deterministic without restarting shared services.
+- **Tests:** [contract §7](../contracts/realtime-delivery.md#7-test-matrix-required)
+  "Automated by" column names the covering test for each row.
 - **Risk:** elevated (tests waived size limits up to 500 lines).
 
 ## Exit checklist
 
-- [ ] T1 schema
-- [ ] T2 writer/batcher/metrics
-- [ ] T3 replay fallback
-- [ ] T4 resync contract
-- [ ] T5 compaction
-- [ ] T6 fan-out scoping
-- [ ] T7 failure-injection suite
+- [x] T1 schema
+- [x] T2 writer/batcher/metrics
+- [x] T3 replay fallback
+- [x] T4 resync contract
+- [x] T5 compaction
+- [x] T6 fan-out scoping (T6a + T6b)
+- [x] T7 failure-injection suite (T7a + T7b)
 - [ ] P3 gate demonstrated; flag enabled after burn-in
+
+**P3 exit gate:** T1–T7 are merged or in the final phase stack, and the
+[contract §7 matrix](../contracts/realtime-delivery.md#7-test-matrix-required) is
+fully automated. The gate itself is demonstrated by burn-in, not by the
+checklist: keep `REALTIME_REPLAY_ENABLED` at its default `false` (contract §5),
+enable it in staging, watch the §6 metrics and alerts, and only then flip the
+default.
