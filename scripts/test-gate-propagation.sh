@@ -32,6 +32,7 @@ run_agg_expect() {
     DETECT_CHANGES_RESULT SECURITY_REGRESSION_GUARDS_RESULT \
     WORKFLOW_LINT_RESULT \
     BACKEND_CHECK_RESULT FRONTEND_CHECK_RESULT FRONTEND_E2E_RESULT \
+    FRONTEND_E2E_LIVE_RESULT \
     PUSH_PROXY_CHECK_RESULT DOCKER_VALIDATE_RESULT BUILD_RELEASE_RESULT \
     REPO_INTEGRITY_RESULT MIGRATION_MATRIX_RESULT BACKUP_RESTORE_RESULT \
     >/dev/null 2>&1 || actual=$?
@@ -43,7 +44,8 @@ run_agg_expect() {
 ALL_RESULTS=(DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
   WORKFLOW_LINT_RESULT=success \
   BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
-  FRONTEND_E2E_RESULT=success PUSH_PROXY_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
+  PUSH_PROXY_CHECK_RESULT=success \
   DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
   BACKUP_RESTORE_RESULT=success)
@@ -54,7 +56,8 @@ run_agg_expect 0 "aggregate: conditional jobs skipped is acceptable" \
   DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
   WORKFLOW_LINT_RESULT=success \
   BACKEND_CHECK_RESULT=skipped FRONTEND_CHECK_RESULT=skipped \
-  FRONTEND_E2E_RESULT=skipped PUSH_PROXY_CHECK_RESULT=skipped \
+  FRONTEND_E2E_RESULT=skipped FRONTEND_E2E_LIVE_RESULT=skipped \
+  PUSH_PROXY_CHECK_RESULT=skipped \
   DOCKER_VALIDATE_RESULT=skipped BUILD_RELEASE_RESULT=skipped \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=skipped \
   BACKUP_RESTORE_RESULT=skipped
@@ -63,7 +66,8 @@ run_agg_expect 1 "aggregate: workflow-lint failure blocks CI Complete" \
   DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
   WORKFLOW_LINT_RESULT=failure \
   BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
-  FRONTEND_E2E_RESULT=success PUSH_PROXY_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
+  PUSH_PROXY_CHECK_RESULT=success \
   DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
   BACKUP_RESTORE_RESULT=success
@@ -72,7 +76,18 @@ run_agg_expect 1 "aggregate: one required backend failure blocks CI Complete" \
   DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
   WORKFLOW_LINT_RESULT=success \
   BACKEND_CHECK_RESULT=failure FRONTEND_CHECK_RESULT=success \
-  FRONTEND_E2E_RESULT=success PUSH_PROXY_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
+  PUSH_PROXY_CHECK_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
+  REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
+  BACKUP_RESTORE_RESULT=success
+
+run_agg_expect 1 "aggregate: live E2E failure blocks CI Complete" \
+  DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
+  WORKFLOW_LINT_RESULT=success \
+  BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=failure \
+  PUSH_PROXY_CHECK_RESULT=success \
   DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
   BACKUP_RESTORE_RESULT=success
@@ -81,9 +96,24 @@ run_agg_expect 1 "aggregate: missing required member is a wiring failure" \
   DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
   WORKFLOW_LINT_RESULT=success \
   BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
-  FRONTEND_E2E_RESULT=success PUSH_PROXY_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
+  PUSH_PROXY_CHECK_RESULT=success \
   DOCKER_VALIDATE_RESULT=success REPO_INTEGRITY_RESULT=success \
   MIGRATION_MATRIX_RESULT=success BACKUP_RESTORE_RESULT=success
+
+# A member that the self-test does not pass to the aggregate is never
+# exercised, so a dropped live job would go unnoticed. With the name in the
+# aggregate argument list, omitting FRONTEND_E2E_LIVE_RESULT from the fixtures
+# must be treated as a wiring failure, not silently skipped.
+run_agg_expect 1 "aggregate: missing live E2E member is a wiring failure" \
+  DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
+  WORKFLOW_LINT_RESULT=success \
+  BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success \
+  PUSH_PROXY_CHECK_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
+  REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
+  BACKUP_RESTORE_RESULT=success
 
 # Security aggregate variant.
 sec_agg_expect() {

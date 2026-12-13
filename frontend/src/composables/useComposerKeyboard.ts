@@ -37,6 +37,8 @@ export function useComposerKeyboard(options: UseComposerKeyboardOptions) {
     let before = ''
     let after = ''
     let prefix = ''
+    let caretStart: number
+    let caretEnd: number
     switch (type) {
       case 'bold':
         before = '**'
@@ -81,6 +83,10 @@ export function useComposerKeyboard(options: UseComposerKeyboardOptions) {
         options.content.value.substring(0, lineStart) +
         prefix +
         options.content.value.substring(lineStart)
+      // The prefix shifts both ends of the selection to the right; keep the
+      // text selected (or the caret in place) after insertion.
+      caretStart = start + prefix.length
+      caretEnd = end + prefix.length
     } else {
       options.content.value =
         options.content.value.substring(0, start) +
@@ -88,11 +94,15 @@ export function useComposerKeyboard(options: UseComposerKeyboardOptions) {
         selectedText +
         after +
         options.content.value.substring(end)
-      textarea.focus()
-      setTimeout(() => {
-        textarea.setSelectionRange(start + before.length, end + before.length)
-      }, 0)
+      caretStart = start + before.length
+      caretEnd = end + before.length
     }
+    // Toolbar buttons move focus off the textarea; restore it and the caret
+    // once Vue has patched the textarea value.
+    textarea.focus()
+    setTimeout(() => {
+      textarea.setSelectionRange(caretStart, caretEnd)
+    }, 0)
     options.onSaveDraft()
     options.onAutoResize()
   }
@@ -235,5 +245,5 @@ export function useComposerKeyboard(options: UseComposerKeyboardOptions) {
     }
   }
 
-  return { handleKeydown, handleGlobalKeydown }
+  return { handleKeydown, handleGlobalKeydown, applyFormat }
 }

@@ -1,300 +1,135 @@
-import { test, expect } from '@playwright/test'
+import { expect, test } from '@playwright/test'
+import {
+  clearLiveRateLimits,
+  isLiveRun,
+  liveCredentials,
+  loadLiveState,
+  mintLiveToken,
+  seedStoredToken,
+} from './support/live'
 
-const TEST_USER = {
-  id: '11111111-1111-1111-1111-111111111111',
-  username: 'testuser',
-  email: 'test@example.com',
-  role: 'member',
-}
+test.describe('Authentication against the live backend', () => {
+  test.skip(!isLiveRun(), 'requires the live stack; run scripts/e2e-live-stack.sh')
 
-function createJwtWithExp(expSeconds: number): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: TEST_USER.id,
-      email: TEST_USER.email,
-      role: TEST_USER.role,
-      iat: expSeconds - 60,
-      exp: expSeconds,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.signature`
-}
-
-async function mockAuthenticatedSessionApi(page: import('@playwright/test').Page) {
-  const handleApiRoute = async (
-    route: import('@playwright/test').Route,
-    request: import('@playwright/test').Request
-  ) => {
-    const url = new URL(request.url())
-    const path = url.pathname
-
-    if (path === '/api/v1/site/info') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          site_name: 'RustChat',
-          logo_url: null,
-          enable_sso: false,
-          require_sso: false,
-        }),
-      })
-      return
-    }
-
-    if (path === '/api/v1/oauth2/providers') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([]),
-      })
-      return
-    }
-
-    if (path === '/api/v1/auth/me') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(TEST_USER),
-      })
-      return
-    }
-
-    if (path === '/api/v1/theme/current') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ theme: 'light' }),
-      })
-      return
-    }
-
-    if (path === '/api/v1/unreads/overview') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ channels: [], teams: [] }),
-      })
-      return
-    }
-
-    if (path === '/api/v4/plugins/com.mattermost.calls/config') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          ICEServersConfigs: [],
-          NeedsTURNCredentials: false,
-        }),
-      })
-      return
-    }
-
-    if (path === '/api/v4/plugins/com.mattermost.calls/channels') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([]),
-      })
-      return
-    }
-
-    if (path.startsWith('/api/v1/teams')) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([]),
-      })
-      return
-    }
-
-    if (path.startsWith('/api/v1/channels')) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([]),
-      })
-      return
-    }
-
-    if (path.startsWith('/api/v1/posts')) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ posts: {}, order: [], next_post_id: '' }),
-      })
-      return
-    }
-
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({}),
-    })
-  }
-
-  await page.route('**/api/v1/**', handleApiRoute)
-  await page.route('**/api/v4/**', handleApiRoute)
-}
-
-async function seedAuthenticatedSession(page: import('@playwright/test').Page, token: string) {
-  await page.goto('/login')
-  await page.evaluate(tokenValue => {
-    sessionStorage.setItem('auth_token', tokenValue)
-  }, token)
-}
-
-test('should allow a user to sign in', async ({ page }) => {
-  // Mock site info
-  await page.route('**/api/v1/site/info', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        site_name: 'RustChat',
-        logo_url: null,
-      }),
-    })
+  test.beforeEach(() => {
+    clearLiveRateLimits()
   })
 
-  // Mock login API
-  await page.route('**/api/v1/auth/login', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        token: 'fake-jwt-token',
-        user: {
-          id: '123',
-          username: 'testuser',
-          email: 'test@example.com',
-          role: 'member',
-        },
-      }),
-    })
+  test('signs in through the real login endpoint', async ({ page }) => {
+    const credentials = liveCredentials()
+
+    await page.goto('/login')
+    await page.fill('#email', credentials.admin.email)
+    await page.fill('#password', credentials.admin.password)
+    await page.click('button[type="submit"]')
+
+    await expect(page).toHaveURL('/', { timeout: 30000 })
+    await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+
+    const storedToken = await page.evaluate(() => sessionStorage.getItem('auth_token'))
+    expect(storedToken).toBeTruthy()
   })
 
-  // Mock me API
-  await page.route('**/api/v1/auth/me', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        id: '123',
-        username: 'testuser',
-        email: 'test@example.com',
-        role: 'member',
-      }),
-    })
+  test('logs out when the JWT expires during an active session', async ({ page }) => {
+    const shortLivedToken = mintLiveToken({ expiresInSeconds: 8 })
+
+    await seedStoredToken(page, shortLivedToken)
+    await page.goto('/')
+    await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+
+    await expect(page).toHaveURL('/login', { timeout: 20000 })
+    await expect(page.locator('#email')).toBeVisible()
+
+    const storedToken = await page.evaluate(() => sessionStorage.getItem('auth_token'))
+    expect(storedToken ?? '').toBe('')
   })
 
-  // Mock OAuth2 providers
-  await page.route('**/api/v1/oauth2/providers', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify([]),
-    })
+  test('closes the websocket with an auth-expiry close when the JWT expires', async ({ page }) => {
+    const state = loadLiveState()
+    const shortLivedToken = mintLiveToken({ expiresInSeconds: 3 })
+
+    await page.goto('/login')
+
+    const closeEvent = await page.evaluate(
+      async ({ url, token }) => {
+        return await new Promise<{ code?: number; reason?: string; error?: string }>(resolve => {
+          const socket = new WebSocket(url, [token])
+          const timer = window.setTimeout(() => {
+            try {
+              socket.close()
+            } catch {
+              // ignore
+            }
+            resolve({ error: 'websocket close timed out' })
+          }, 15000)
+
+          socket.addEventListener('close', event => {
+            window.clearTimeout(timer)
+            resolve({ code: event.code, reason: event.reason })
+          })
+          socket.addEventListener('error', () => {
+            // The close listener carries the authoritative result.
+          })
+        })
+      },
+      { url: `${state.wsBase}/api/v4/websocket`, token: shortLivedToken }
+    )
+
+    expect(closeEvent.error).toBeUndefined()
+    expect(closeEvent.code).toBe(1008)
+    expect(closeEvent.reason || '').toMatch(/expired/i)
   })
 
-  await page.goto('/login')
+  test('logs out on token expiry and does not reconnect the websocket', async ({ page }) => {
+    const shortLivedToken = mintLiveToken({ expiresInSeconds: 10 })
 
-  // Fill in credentials
-  await page.fill('#email', 'test@example.com')
-  await page.fill('#password', 'password')
+    // Counters live in sessionStorage because the expiry logout performs a
+    // full-page navigation to /login; an in-memory counter would be reset
+    // before we can read it.
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('__e2e_ws_hooked') === '1') {
+        return
+      }
+      sessionStorage.setItem('__e2e_ws_hooked', '1')
 
-  // Click login button
-  await page.click('button[type="submit"]')
-
-  // Expect redirect to dashboard (/)
-  await expect(page).toHaveURL('/')
-})
-
-test('logs out and redirects to /login when JWT expires during active session', async ({
-  page,
-}) => {
-  const expSeconds = Math.floor(Date.now() / 1000) + 2
-  const shortLivedToken = createJwtWithExp(expSeconds)
-
-  await mockAuthenticatedSessionApi(page)
-  await seedAuthenticatedSession(page, shortLivedToken)
-
-  await page.goto('/')
-  await expect(page).toHaveURL('/login', { timeout: 12000 })
-  await expect(page.locator('#email')).toBeVisible()
-
-  const storedToken = await page.evaluate(() => sessionStorage.getItem('auth_token'))
-  expect(storedToken ?? '').toBe('')
-})
-
-test('logs out on websocket auth-expiry close and does not reconnect', async ({ page }) => {
-  const expSeconds = Math.floor(Date.now() / 1000) + 3600
-  const longLivedToken = createJwtWithExp(expSeconds)
-
-  await mockAuthenticatedSessionApi(page)
-  await page.addInitScript(() => {
-    ;(window as any).__mockWsCreateCount = 0
-
-    class MockWebSocket {
-      static CONNECTING = 0
-      static OPEN = 1
-      static CLOSING = 2
-      static CLOSED = 3
-
-      public readyState = MockWebSocket.CONNECTING
-      public onopen: ((event?: any) => void) | null = null
-      public onmessage: ((event?: any) => void) | null = null
-      public onclose: ((event?: any) => void) | null = null
-      public onerror: ((event?: any) => void) | null = null
-
-      constructor(_url: string, _protocols?: string | string[]) {
-        ;(window as any).__mockWsCreateCount += 1
-
-        setTimeout(() => {
-          this.readyState = MockWebSocket.OPEN
-          this.onopen?.({ type: 'open' })
-          setTimeout(() => {
-            this.readyState = MockWebSocket.CLOSED
-            this.onclose?.({
-              code: 1008,
-              reason: 'Authentication token expired',
-            })
-          }, 100)
-        }, 0)
+      const bump = (key: string) => {
+        const current = Number(sessionStorage.getItem(key) || '0')
+        sessionStorage.setItem(key, String(current + 1))
       }
 
-      send(_data: string) {}
-
-      close() {
-        if (this.readyState === MockWebSocket.CLOSED) {
-          return
+      const NativeWebSocket = window.WebSocket
+      class RecordingWebSocket extends NativeWebSocket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols)
+          bump('__e2e_ws_created')
+          this.addEventListener('close', event => {
+            bump('__e2e_ws_closed')
+            sessionStorage.setItem('__e2e_ws_last_close', String(event.code))
+          })
         }
-        this.readyState = MockWebSocket.CLOSED
-        this.onclose?.({ code: 1000, reason: 'client close' })
       }
-    }
 
-    ;(window as any).WebSocket = MockWebSocket as any
+      ;(window as unknown as { WebSocket: typeof WebSocket }).WebSocket =
+        RecordingWebSocket as unknown as typeof WebSocket
+    })
+    await seedStoredToken(page, shortLivedToken)
+
+    await page.goto('/')
+    await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+
+    await expect(page).toHaveURL('/login', { timeout: 25000 })
+
+    const storedToken = await page.evaluate(() => sessionStorage.getItem('auth_token'))
+    expect(storedToken ?? '').toBe('')
+
+    const wsCount = (key: string) =>
+      page.evaluate(k => Number(sessionStorage.getItem(k) || '0'), key)
+
+    expect(await wsCount('__e2e_ws_created')).toBeGreaterThan(0)
+    expect(await wsCount('__e2e_ws_closed')).toBeGreaterThan(0)
+
+    const createdAfterLogout = await wsCount('__e2e_ws_created')
+    await page.waitForTimeout(3000)
+    expect(await wsCount('__e2e_ws_created')).toBe(createdAfterLogout)
   })
-
-  await seedAuthenticatedSession(page, longLivedToken)
-
-  await page.goto('/')
-  await expect(page).toHaveURL('/')
-
-  await expect(page).toHaveURL('/login', { timeout: 12000 })
-
-  const storedToken = await page.evaluate(() => sessionStorage.getItem('auth_token'))
-  expect(storedToken ?? '').toBe('')
-
-  await page.waitForTimeout(1000)
-  const wsCreateCountAfterLoginSettles = await page.evaluate(
-    () => (window as any).__mockWsCreateCount ?? 0
-  )
-  await page.waitForTimeout(2000)
-  const wsCreateCountAfterCooldown = await page.evaluate(
-    () => (window as any).__mockWsCreateCount ?? 0
-  )
-  expect(wsCreateCountAfterCooldown).toBe(wsCreateCountAfterLoginSettles)
 })

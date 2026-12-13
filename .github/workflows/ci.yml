@@ -53,6 +53,8 @@ jobs:
               - 'frontend/**'
               - '.github/workflows/ci.yml'
               - 'docker/frontend.Dockerfile'
+              - 'docker-compose.e2e.yml'
+              - 'scripts/e2e-live-stack.sh'
             docker:
               - 'docker/**'
               - 'docker-compose.yml'
@@ -446,8 +448,8 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 
-      - name: Run Playwright E2E tests
-        run: npm run test:e2e -- e2e/auth.spec.ts --project=chromium
+      - name: Run fast Playwright smoke tests
+        run: npm run test:e2e -- e2e/smoke.spec.ts --project=chromium
 
       - name: Upload Playwright report
         if: failure()
@@ -456,6 +458,78 @@ jobs:
           name: playwright-report
           path: frontend/playwright-report/
           if-no-files-found: ignore
+
+  frontend-e2e-live:
+    name: Frontend E2E (Live Stack)
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.frontend == 'true' || needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.scripts == 'true' }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('backend/Cargo.lock') }}
+
+      - name: Cache cargo index
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/git
+          key: ${{ runner.os }}-cargo-index-${{ hashFiles('backend/Cargo.lock') }}
+
+      - name: Cache cargo build target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: backend/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('backend/Cargo.lock') }}
+
+      - name: Build backend binary
+        working-directory: backend
+        run: cargo build --locked --bin rustchat
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+
+      - name: Apply dependency patches
+        working-directory: frontend
+        run: npm run apply:dependency-patches
+
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run live-stack E2E suite twice
+        run: scripts/e2e-live-stack.sh run -- e2e/auth.spec.ts e2e/composer.spec.ts --project=chromium
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report-live
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+            .e2e/backend.log
+          if-no-files-found: ignore
+
+      - name: Stop live stack
+        if: always()
+        run: docker compose -f docker-compose.e2e.yml down --volumes --remove-orphans
 
   build-release:
     name: Build Release
@@ -588,7 +662,7 @@ jobs:
   ci-complete:
     name: CI Complete
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
-    needs: [detect-changes, security-regression-guards, workflow-lint, backend-check, frontend-check, frontend-e2e, push-proxy-check, docker-validate, build-release, repo-integrity, migration-matrix, backup-restore]
+    needs: [detect-changes, security-regression-guards, workflow-lint, backend-check, frontend-check, frontend-e2e, frontend-e2e-live, push-proxy-check, docker-validate, build-release, repo-integrity, migration-matrix, backup-restore]
     if: always()
     timeout-minutes: 5
     steps:
@@ -603,6 +677,7 @@ jobs:
           BACKEND_CHECK_RESULT: ${{ needs.backend-check.result }}
           FRONTEND_CHECK_RESULT: ${{ needs.frontend-check.result }}
           FRONTEND_E2E_RESULT: ${{ needs.frontend-e2e.result }}
+          FRONTEND_E2E_LIVE_RESULT: ${{ needs.frontend-e2e-live.result }}
           PUSH_PROXY_CHECK_RESULT: ${{ needs.push-proxy-check.result }}
           DOCKER_VALIDATE_RESULT: ${{ needs.docker-validate.result }}
           BUILD_RELEASE_RESULT: ${{ needs.build-release.result }}
@@ -617,6 +692,7 @@ jobs:
           BACKEND_CHECK_RESULT
           FRONTEND_CHECK_RESULT
           FRONTEND_E2E_RESULT
+          FRONTEND_E2E_LIVE_RESULT
           PUSH_PROXY_CHECK_RESULT
           DOCKER_VALIDATE_RESULT
           BUILD_RELEASE_RESULT

@@ -116,7 +116,7 @@ const { handleSend } = useComposerSend({
   emitSend: payload => emit('send', payload),
 })
 
-const { handleKeydown, handleGlobalKeydown } = useComposerKeyboard({
+const { handleKeydown, handleGlobalKeydown, applyFormat } = useComposerKeyboard({
   textareaRef,
   content,
   sendOnCtrlEnter,
@@ -161,6 +161,8 @@ function handleFormat(type: string) {
     case 'codeblock':
       formatCodeBlock(content)
       break
+    default:
+      applyFormat(type)
   }
 }
 
