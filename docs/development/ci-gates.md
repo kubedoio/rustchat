@@ -38,7 +38,9 @@ The required set is `CI Complete`, `Security Complete`,
 applied to live `main` protection on 2026-12-13 (RI-C06) and
 `scripts/verify-protection.sh` passes against the live repository; see
 [`docs/github-protection.md`](../github-protection.md) for the verification
-record.
+record. `Upgrade Rehearsal` is path-filtered/scheduled evidence and is **not** a
+member of `CI Complete` or any required context
+([details](#upgrade-rehearsal-not-a-ci-complete-member)).
 
 `Backend Integration Tests` is the stable merge context from `integration.yml`
 (RI-C06). The workflow starts on every pull request, but the heavy
@@ -77,6 +79,47 @@ path-filtered, not an opt-out.
 against the real files, and renders
 `docker compose -f docker-compose.prod.yml --profile push config` with a
 complete generated `.env`.
+
+### Upgrade Rehearsal (not a `CI Complete` member)
+
+`ci.yml` runs an `Upgrade Rehearsal` job on pull requests whose change filter
+matches the upgrade surface:
+
+- `backend/migrations/**`
+- `scripts/upgrade-rehearsal.sh`, `scripts/test-upgrade-rehearsal.sh`
+- `docs/operations/runbook.md`, `docs/release-process.md`, `docs/deployment.md`,
+  `docs/admin/installation.md`
+- `docker-compose.prod.yml`, `docker/backend.Dockerfile`
+- `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`
+
+The job always runs `bash scripts/test-upgrade-rehearsal.sh` first (database
+free: argument/env validation, version/port/downtime parsing, exact image-ref
+resolution and fail-closed stubs). It then builds the HEAD backend image, tags
+it `upgrade-rehearsal-backend:0.0.0-head`
+(`RUSTCHAT_UPGRADE_TARGET_IMAGE`), logs in to GHCR read-only, and runs
+`scripts/upgrade-rehearsal.sh` with the published base
+`ghcr.io/kubedoio/rustchat-backend:0.5.1` (`RUSTCHAT_UPGRADE_BASE_IMAGE`):
+pinned Postgres/Redis/RustFS, base → HEAD, seeded user/channel/message, a
+pre-upgrade dump, measured stop → target-ready downtime, seeded-data and
+migration-count assertions, a smoke request, then dump restore and base-image
+restart. The two image references are independent, so the local
+`RUSTCHAT_IMAGE_PREFIX=upgrade-rehearsal` used to tag the build never becomes
+the base pull target. The run fails when the outage exceeds
+`RUSTCHAT_UPGRADE_MAX_DOWNTIME_SECONDS` (default 120 seconds). The summary and
+log directory are uploaded as an artifact.
+
+`nightly.yml` runs the same script on every scheduled `main` run, so the
+procedure is proven even when no upgrade-related paths changed, and uploads the
+summary/log artifact.
+
+`Upgrade Rehearsal` is deliberately **not** a member of the `CI Complete`
+aggregate and is not a required merge context. It needs Docker images, a
+database, the container network and a wall-clock timing budget, so it is slower
+and less deterministic than the static/unit jobs; making it merge-required
+would put every PR behind an image build and a real Compose stack. It is
+change-level feedback plus scheduled evidence, while the existing required
+contexts and their counts are unchanged. No `CI_COMPLETE`/aggregate wiring was
+added, so `scripts/test-gate-propagation.sh` keeps its existing member set.
 
 ### Secret Scan (`Security Complete` member)
 
@@ -294,6 +337,10 @@ scripts/test-migration-matrix-diagnostics.sh
 # Both run in the `Image Security Policy` job in security.yml.
 scripts/check-image-security-policy.sh
 scripts/test-image-security-policy.sh
+
+# Database-free upgrade/rollback rehearsal validation (the real rehearsal runs
+# path-filtered in ci.yml and nightly on main).
+scripts/test-upgrade-rehearsal.sh
 ```
 
 `scripts/test-gate-propagation.sh` runs in CI as part of the

@@ -6,6 +6,10 @@ name: Nightly
 # published here. They are advanced by `.github/workflows/promote.yml` only
 # after the promotion gate is satisfied for the exact commit (RI-C03). This
 # keeps a scheduled full CI run without a competing moving-alias publisher.
+#
+# The upgrade/rollback rehearsal is not path-filtered here: it runs on every
+# scheduled `main` run so the maintenance-window procedure is continuously
+# proven against the published base image.
 
 on:
   schedule:
@@ -19,3 +23,60 @@ jobs:
   ci:
     name: CI
     uses: ./.github/workflows/ci.yml
+
+  upgrade-rehearsal:
+    name: Upgrade Rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+
+    env:
+      RUSTCHAT_UPGRADE_BASE_VERSION: '0.5.1'
+      RUSTCHAT_UPGRADE_MAX_DOWNTIME_SECONDS: '120'
+      RUSTCHAT_UPGRADE_BASE_IMAGE: ghcr.io/kubedoio/rustchat-backend:0.5.1
+      RUSTCHAT_UPGRADE_TARGET_IMAGE: upgrade-rehearsal-backend:0.0.0-head
+      RUSTCHAT_IMAGE_PREFIX: upgrade-rehearsal
+      RUSTCHAT_VERSION: 0.0.0-head
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Ensure PostgreSQL client
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Run database-free rehearsal tests
+        run: bash scripts/test-upgrade-rehearsal.sh
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build HEAD backend image
+        run: |
+          docker build \
+            -f docker/backend.Dockerfile \
+            --build-arg VERSION="$(tr -d '[:space:]' < VERSION)" \
+            -t "${RUSTCHAT_IMAGE_PREFIX}-backend:${RUSTCHAT_VERSION}" \
+            backend/
+
+      - name: Run upgrade and rollback rehearsal
+        env:
+          RUSTCHAT_UPGRADE_WORKDIR: ${{ runner.temp }}/upgrade-rehearsal
+        run: bash scripts/upgrade-rehearsal.sh
+
+      - name: Upload rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: upgrade-rehearsal
+          path: ${{ runner.temp }}/upgrade-rehearsal
+          if-no-files-found: ignore

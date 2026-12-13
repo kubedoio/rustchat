@@ -134,6 +134,48 @@ plus version/changelog validation, the migration matrix, and restore evidence
 (`Restore Evidence (P006)` runs on the tag regardless of changed paths). Buzz
 deterministic compatibility (RI-C08/P007) is **planned and not yet enforced**.
 
+## Migration and Upgrade Policy
+
+RustChat ships one supported topology: a single-host Compose deployment. An
+upgrade is therefore a **maintenance window**, not a zero-downtime rolling
+update. The operator procedure is in
+[`docs/operations/runbook.md`](operations/runbook.md#upgrade-maintenance-window);
+this section records the release-side rules.
+
+- **Migrations are append-only.** Never edit, rename, reorder or delete a
+  migration that has shipped: SQLx verifies each file's checksum from
+  `_sqlx_migrations` at startup.
+- **Destructive changes use expand/contract.** Add a nullable column or new
+  object, backfill it, switch reads/writes to it, and drop/rename the old object
+  in a **later** release. The previous image must keep working against the
+  migrated schema so the image-pin rollback path stays valid.
+- **Startup migration behaviour.** The backend runs `sqlx::migrate!` before it
+  serves traffic. SQLx takes a PostgreSQL advisory lock, so concurrent starts
+  serialize instead of racing; `/api/v1/health/ready` stays 503 until all
+  embedded migrations are applied and none failed.
+- **Back up before upgrading.** Operators take a custom-format `pg_dump` before
+  stopping the old containers. It is the rollback source for destructive or
+  unknown migrations.
+- **Rollback = previous image + pre-upgrade dump.** Restoring the dump discards
+  writes made after it. For additive migrations, roll forward with a patch
+  release when those writes must be preserved.
+- **No zero-downtime claim.** A single host publishes one backend port; stopping
+  the old backend is part of the window.
+
+Every release is rehearsed by `scripts/upgrade-rehearsal.sh`: it resolves the
+previously published base from `RUSTCHAT_UPGRADE_BASE_IMAGE` (default
+`ghcr.io/kubedoio/rustchat-backend:${RUSTCHAT_UPGRADE_BASE_VERSION}`, with
+`RUSTCHAT_UPGRADE_BASE_VERSION` defaulting to `0.5.1`) and the candidate target
+from `RUSTCHAT_UPGRADE_TARGET_IMAGE` (default the same prefix plus
+`RUSTCHAT_VERSION`). It starts the base against digest-pinned
+Postgres/Redis/RustFS, seeds a user/channel/message set, takes the pre-upgrade
+dump, measures stop → target-ready downtime, asserts the rows and migration
+count survive, then restores the dump and restarts the base image. The run fails
+above `RUSTCHAT_UPGRADE_MAX_DOWNTIME_SECONDS` (default 120). `Upgrade Rehearsal`
+runs path-filtered in CI and nightly on `main`; it is deliberately **not** a
+member of `CI Complete` (see
+[`docs/development/ci-gates.md`](development/ci-gates.md#upgrade-rehearsal-not-a-ci-complete-member)).
+
 ## Maintainer Release Checklist
 
 Before cutting a release, run the readiness check:
@@ -160,6 +202,9 @@ Then follow this checklist:
 - [ ] `scripts/check-release-ready.sh` passes
 - [ ] `scripts/release-notes-check.sh` passes
 - [ ] No open security advisories blocking the release
+- [ ] `Upgrade Rehearsal` is green for the release candidate commit (a
+      path-filtered PR run or the nightly `main` run), proving data preservation,
+      migrations at HEAD, measured downtime and rollback
 - [ ] Container images build locally: `docker compose build`
 - [ ] Commit the version bump: `git add -A && git commit -s -m "chore(release): bump version to X.Y.Z"`
 - [ ] Tag: `git tag -s vX.Y.Z -m "Release vX.Y.Z"` (set `user.signingkey`, or pass `-u <key-id>`)
@@ -234,6 +279,11 @@ record evidence without enforcement, since their aliases may legitimately point 
 the previous stable release.
 
 ## Rollback Procedure
+
+Operator rollback of a deployed Compose host (previous image + pre-upgrade
+dump, with the measured maintenance window) is documented in
+[`docs/operations/runbook.md`](operations/runbook.md#upgrade-maintenance-window).
+The steps below cover release engineering after a bad **published** release.
 
 If a stable release has a critical issue:
 

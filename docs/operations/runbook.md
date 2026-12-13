@@ -37,35 +37,166 @@ EOF
 ./rustchat
 ```
 
-### Rolling Update (Zero-Downtime)
+### Migration Policy
+
+Database migrations live in `backend/migrations/` and are applied by the
+backend at startup (`sqlx::migrate!`), before the process serves traffic. The
+policy for every release is:
+
+- **Append-only.** Never edit, rename, reorder or delete a migration that has
+  shipped. SQLx records a checksum in `_sqlx_migrations`; changing a shipped
+  file makes the next start fail closed on that checksum.
+- **Expand/contract for destructive changes.** Add a nullable column (or a new
+  table/index) in one release, backfill it in a bounded job or migration, switch
+  reads and writes to it, and only drop/rename the old column or table in a
+  **later** release. Never combine the switch and the drop in a single release:
+  the previous image must still be able to run against the migrated schema for
+  the rollback path to be meaningful.
+- **Startup behaviour.** Pending migrations run inside SQLx's PostgreSQL
+  advisory lock, so two backends starting at once serialize; the second waits
+  rather than racing. The backend does not answer `/api/v1/health/ready` until
+  every embedded migration applied successfully and none failed. A failed
+  migration leaves the backend unready and the previous container stopped.
+- **Back up before upgrading.** A pre-upgrade `pg_dump -Fc` is mandatory; it is
+  the rollback source for destructive or unknown migrations.
+- **Single-host limitation.** The supported topology is one Compose host. An
+  upgrade is a **maintenance window**, not a rolling zero-downtime deploy: the
+  old backend must stop before the new image starts on the same container port
+  and against the same database.
+
+### Upgrade (Maintenance Window)
+
+The supported Compose deployment runs the published images
+`ghcr.io/kubedoio/rustchat-{backend,frontend,push-proxy}:${RUSTCHAT_VERSION}`
+(the prefix is `${RUSTCHAT_IMAGE_PREFIX}`). A zero-downtime rolling update is
+**not** shipped for this topology; plan a short maintenance window and follow
+the procedure below. `scripts/upgrade-rehearsal.sh` exercises the same steps in
+CI and nightly on `main`.
+
+**Before the window**
 
 ```bash
-# 1. Verify health of existing nodes
-for node in node1 node2 node3; do
-  curl -sf http://${node}:3000/api/v1/health/ready || exit 1
-done
+# 0. Record the version you are leaving (the tag currently pinned in .env, or
+#    the RUSTCHAT_VERSION default in docker-compose.prod.yml) and pick the
+#    published target release.
+export RUSTCHAT_PREVIOUS_VERSION=0.5.1
+export RUSTCHAT_VERSION=0.5.2
 
-# 2. Update nodes one at a time
-for node in node1 node2 node3; do
-  echo "Updating ${node}..."
-  
-  # Drain connections using your load balancer's own drain/disable procedure
-  # (this repository ships no load-balancer admin API).
-  
-  # Wait for connections to drain
-  sleep 30
-  
-  # Deploy new version
-  ssh ${node} "systemctl restart rustchat"
-  
-  # Wait for health check
-  until curl -sf http://${node}:3000/api/v1/health/ready; do
-    sleep 5
-  done
-  
-  # Re-enable the node in your load balancer
-done
+# This deployment also runs the mobile push sidecar. Keep `--profile push` on
+# every Compose command below so push-proxy is pulled, stopped, upgraded,
+# verified and rolled back with the rest. If you do not run push, drop
+# `--profile push` and the `push-proxy` service name from the commands.
+# Alternatively export COMPOSE_PROFILES=push once and omit the flag.
+
+# 1. Read the release notes and confirm the migration policy was followed.
+#    (CHANGELOG.md and the release assets on the GitHub Release.)
+
+# 2. Take a pre-upgrade dump. Keep it outside the Compose project.
+STAMP="$(date +%Y%m%dT%H%M%SZ)"
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  pg_dump -U rustchat -Fc -d rustchat > "rustchat-pre-upgrade-${STAMP}.dump"
+test -s "rustchat-pre-upgrade-${STAMP}.dump"
+
+# 3. Pull the target images while the old version is still serving. With the
+#    push profile this also pulls the push-proxy image.
+docker compose -f docker-compose.prod.yml --profile push pull
+
+# 4. Announce the window. Existing WebSocket connections drop when the backend
+#    stops; clients reconnect automatically.
 ```
+
+**During the window**
+
+```bash
+# 1. Stop every application container (Postgres/Redis/RustFS keep running).
+docker compose -f docker-compose.prod.yml --profile push stop \
+  backend frontend push-proxy
+
+# 2. Start the target version. The backend applies pending migrations under
+#    SQLx's advisory lock before it becomes ready.
+docker compose -f docker-compose.prod.yml --profile push up -d
+
+# 3. Wait for /live and /ready with a bounded loop through the frontend proxy.
+deadline=$((SECONDS + 180))
+until curl -fsS http://localhost:8080/api/v1/health/live >/dev/null 2>&1 \
+  && curl -fsS http://localhost:8080/api/v1/health/ready >/dev/null 2>&1; do
+  if (( SECONDS >= deadline )); then
+    echo "backend did not become ready within 180s" >&2
+    exit 1
+  fi
+  sleep 2
+done
+curl -fsS http://localhost:8080/api/v1/health/ready
+# /ready returns 200 only when the database, Redis, object storage, email
+# outbox and the embedded migration set are all healthy.
+
+# 4. Confirm the running version, the push sidecar and the migration logs.
+curl -fsS http://localhost:8080/api/v1/health/live
+docker compose -f docker-compose.prod.yml --profile push ps
+docker compose -f docker-compose.prod.yml --profile push exec -T push-proxy \
+  wget -qO- http://localhost:3000/health
+docker compose -f docker-compose.prod.yml --profile push logs --tail=100 backend \
+  | grep -i migration
+```
+
+Record the measured outage (stop → `/ready`). The rehearsal fails above
+`RUSTCHAT_UPGRADE_MAX_DOWNTIME_SECONDS` (default 120 seconds).
+
+**Rollback**
+
+Rollback is the previous `RUSTCHAT_VERSION` plus the pre-upgrade dump. Use it
+when the new image is unhealthy or a destructive migration must be undone.
+**Restoring the dump discards every write made after the dump**, so prefer a
+forward fix for additive migrations if the new release already accepted
+traffic.
+
+```bash
+# Fail fast: stop on the first failed restore step so a partial restore never
+# reaches `docker compose up` with the previous image.
+set -euo pipefail
+
+# 1. Stop every target application container, keeping the database service.
+docker compose -f docker-compose.prod.yml --profile push stop \
+  backend frontend push-proxy
+
+# 2. Restore the pre-upgrade dump into a fresh database. The shell and psql
+#    both stop on the first error, and pg_restore uses --exit-on-error.
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'rustchat' AND pid <> pg_backend_pid();"
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "DROP DATABASE IF EXISTS rustchat;"
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "CREATE DATABASE rustchat OWNER rustchat;"
+if ! docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  pg_restore -U rustchat -d rustchat --no-owner --no-privileges --exit-on-error \
+  < "rustchat-pre-upgrade-${STAMP}.dump"; then
+  echo "pg_restore failed; not starting the previous image" >&2
+  exit 1
+fi
+
+# 3. Pin the previous image tag and start it. The old binary will not contain
+#    the newer migrations, so the restored schema is the one it expects.
+export RUSTCHAT_VERSION="${RUSTCHAT_PREVIOUS_VERSION}"
+docker compose -f docker-compose.prod.yml --profile push up -d
+deadline=$((SECONDS + 180))
+until curl -fsS http://localhost:8080/api/v1/health/live >/dev/null 2>&1 \
+  && curl -fsS http://localhost:8080/api/v1/health/ready >/dev/null 2>&1; do
+  if (( SECONDS >= deadline )); then
+    echo "rollback backend did not become ready within 180s" >&2
+    exit 1
+  fi
+  sleep 2
+done
+curl -fsS http://localhost:8080/api/v1/health/ready
+```
+
+Do not reuse a pre-upgrade dump after the target has written data unless losing
+those writes is acceptable. If the failed migration is additive and the previous
+image can still run against the expanded schema, roll forward with a patch
+release instead.
 
 ---
 
@@ -85,22 +216,33 @@ done
 
 ### Health Checks
 
+The published Compose topology exposes the frontend on `8080` (`8443` is the
+calls port); the backend itself is not published. Probe through the frontend
+proxy:
+
 ```bash
-# Liveness probe
-curl http://localhost:3000/api/v1/health/live
+# Liveness probe (public)
+curl http://localhost:8080/api/v1/health/live
 # Expected: {"status":"ok","version":"<build version>","uptime_seconds":3600}
 
-# Readiness probe
-curl http://localhost:3000/api/v1/health/ready
+# Readiness probe (public; 503 until dependencies and migrations are healthy)
+curl http://localhost:8080/api/v1/health/ready
 # Expected: 200 OK with all checks passing
 
-# Metrics (Prometheus)
-curl http://localhost:3000/api/v1/health/metrics
+# Metrics (Prometheus; nested under /api/v1/health)
+curl http://localhost:8080/api/v1/health/metrics
 # Expected: Prometheus exposition format
 
 # Stats (JSON)
-curl http://localhost:3000/api/v1/health/stats
+curl http://localhost:8080/api/v1/health/stats
 # Expected: {"websocket_connections":150,"active_users":42,"db_pool_saturation":0.3}
+```
+
+Direct container probes (for debugging only):
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T backend \
+  wget -qO- http://127.0.0.1:3000/api/v1/health/live
 ```
 
 ### Log Queries
@@ -324,7 +466,7 @@ Review agents with `respond_to_all` enabled, broad channel assignments, and larg
 # 1. Generate new secret
 NEW_JWT_SECRET="$(openssl rand -base64 48)"
 
-# 2. Deploy with new secret (rolling update)
+# 2. Redeploy with the new secret (brief maintenance window; see Upgrade above)
 # Users will be logged out as tokens become invalid
 
 # 3. Monitor for auth errors
