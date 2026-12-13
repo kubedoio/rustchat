@@ -68,12 +68,12 @@ evidence because the job is path-filtered.
 | Order | Task | Branch | Why this order |
 |---|---|---|---|
 | 1 | T4 | `prod-safe/E4/T4-migration-base` | Small, no gate-set change |
-| 2 | T6 | `prod-safe/E4/T6-test-debt` | Removes noise before new gates |
-| 3 | T3 | `prod-safe/E4/T3-compat-gate` | Independent of E2E |
-| 4 | T5 | `prod-safe/E4/T5-release-recovery` | Release gate, independent of E2E |
-| 5 | T2a | `prod-safe/E4/T2a-live-e2e-harness` | Builds the live-stack harness |
-| 6 | T2b | `prod-safe/E4/T2b-live-e2e-specs` | Stacks on T2a |
-| 7 | T1 | `prod-safe/E4/T1-integration-required` | Adds the required context last, after the suites are trustworthy |
+| 2 | T5 | `prod-safe/E4/T5-release-recovery` | Release gate, independent of E2E |
+| 3 | T6 | `prod-safe/E4/T6-test-debt` | Removes noise before new gates |
+| 4 | T3 | `prod-safe/E4/T3-compat-gate` | Independent of E2E |
+| 5 | T1 | `prod-safe/E4/T1-integration-gate` | Landed before T2a; adds the required integration context |
+| 6 | T2a | `prod-safe/E4/T2a-live-e2e-harness` | Builds the live-stack harness on the applied gate set |
+| 7 | T2b | `prod-safe/E4/T2b-live-settings-dm-ws` | Stacks on T2a |
 | 8 | P5 | `prod-safe/E4/T7-p5-evidence` | Epic/docs evidence once all gates are live |
 
 All branches are cut from `main` after the previous PR merges; T2b stacks on
@@ -286,6 +286,35 @@ negative tests pass.
 **Changes:** record that the three gates are required, attach the two
 consecutive green E2E runs, the compat drift negative test and the
 release-recovery run, and check the E4 exit checklist.
+
+**Recorded (2026-12-13):**
+
+- Live required contexts: `CI Complete`, `Security Complete`,
+  `Backend Integration Tests`, `Compatibility Complete`, `dco-check`, with
+  `strict`; `scripts/verify-protection.sh` passes against the repository.
+  The pasted output is in `docs/github-protection.md`.
+- Integration: PR #496 (frontend/CI-only changes) passed the required
+  `Backend Integration Tests` context
+  ([150862075953](https://github.com/kubedoio/rustchat/actions/runs/49045552324/job/150862075953))
+  while `Backend Integration Suite` was skipped; the gate-propagation matrix
+  proves a skipped suite on a backend PR fails, and a failed `detect-changes`
+  fails closed.
+- Real E2E: PR #496's `Frontend E2E (Live Stack)` job
+  ([150862146751](https://github.com/kubedoio/rustchat/actions/runs/49045552243/job/150862146751))
+  ran with `E2E_RUNS: 2`: run 1 `37 passed (4.3m)`, run 2 `37 passed (4.2m)`,
+  each followed by `e2e results: OK (37 tests: 37 executed, 0 quarantined
+  skip(s); expectedTests=37; checked …/live-run-N.json)`.
+- Compatibility drift: a clean `check_route_drift.py` run on `main` passes;
+  appending a non-allowlisted `GET /e4-drift-negative-proof` inventory row
+  exits 1; removing the required `roles` field from
+  `backend/compat/contracts/user.schema.json` exits 1.
+- Release recovery: the post-merge `Backup Restore` job on `main` (run
+  49045512797) passed; `scripts/backup-restore-check.sh` was also executed
+  locally against PostgreSQL 16 with 96 migrations and a full
+  dump → fresh-database restore equality check. The tag-scoped
+  `Restore Evidence (P006)` job runs on the next release candidate.
+- Migration base: `Migration Matrix` derives `v0.5.1` from `VERSION` and is
+  part of `CI Complete`.
 
 ## 6. Validation per task
 

@@ -56,10 +56,13 @@
 
 ## Exit checklist
 
-- [ ] T1 integration required
-- [ ] T2 real E2E green
-- [ ] T3 compat gate fails on drift
-- [ ] T4 matrix from v0.5.1
-- [ ] T5 restore evidence
-- [ ] T6 no unowned ignored tests
-- [ ] P5 gate demonstrated
+- [x] T1 integration required
+- [x] T2 real E2E green
+- [x] T3 compat gate fails on drift
+- [x] T4 matrix from v0.5.1
+- [x] T5 restore evidence
+- [x] T6 no unowned ignored tests
+- [x] P5 gate demonstrated
+
+Evidence for each item is recorded in
+[`docs/development/ci-gates.md`](../../../development/ci-gates.md#e4--p5-evidence-2026-12-13).
