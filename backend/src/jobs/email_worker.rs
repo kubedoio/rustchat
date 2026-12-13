@@ -7,11 +7,14 @@ use chrono::{Duration, Utc};
 use sqlx::PgPool;
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info, warn, Instrument};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
+use crate::middleware::request_id::traceparent_parent_context;
 use crate::models::email::{EmailEventType, EmailOutbox, EmailStatus, MailProviderSettings};
 use crate::services::email_provider::{EmailAddress, EmailContent, SmtpProvider};
+use crate::services::email_service::{extract_trace_context, EmailTraceContext};
 
 /// Configuration for the email worker
 #[derive(Debug, Clone)]
@@ -218,7 +221,17 @@ impl EmailWorker {
     }
 
     /// Process a single email
+    ///
+    /// The attempt span resumes the server-owned `_rustchat_trace` stored at
+    /// enqueue time as a remote parent. Without a usable context this is a root
+    /// span; payload contents are never attached or logged.
     async fn process_email(&self, email: EmailOutbox) -> Result<(), WorkerError> {
+        let trace = extract_trace_context(&email.payload_json.0);
+        let span = email_attempt_span(email.id, trace.as_ref());
+        self.process_email_inner(email).instrument(span).await
+    }
+
+    async fn process_email_inner(&self, email: EmailOutbox) -> Result<(), WorkerError> {
         // Mark as sending
         self.update_status(email.id, EmailStatus::Sending, None, None)
             .await?;
@@ -253,12 +266,10 @@ impl EmailWorker {
         // Try to send
         match provider.send_email(&from, &to, &content).await {
             Ok(result) => {
-                // Success
+                // Success. Deliberately do not log the recipient or payload:
+                // outbox payloads may contain message content and links.
                 self.mark_sent(email.id, &result.server_response).await?;
-                info!(
-                    "Email sent: id={}, recipient={}",
-                    email.id, email.recipient_email
-                );
+                info!("Email sent: id={}", email.id);
                 Ok(())
             }
             Err(e) => {
@@ -600,6 +611,40 @@ impl EmailWorker {
     }
 }
 
+/// Build the span for one delivery attempt.
+///
+/// A valid `traceparent` stored with the outbox row becomes the span's remote
+/// parent. When no OpenTelemetry layer is installed (OTLP export disabled),
+/// `set_parent` is a harmless no-op and the span remains a root span carrying
+/// the stored `request_id` (when available). Span fields never include payload
+/// contents.
+pub fn email_attempt_span(outbox_id: Uuid, trace: Option<&EmailTraceContext>) -> tracing::Span {
+    let span = tracing::info_span!(
+        "email_worker.attempt",
+        request_id = tracing::field::Empty,
+        outbox_id = %outbox_id,
+    );
+
+    if let Some(request_id) = trace.and_then(|trace| trace.request_id.as_deref()) {
+        span.record("request_id", request_id);
+    }
+
+    if let Some(traceparent) = trace.and_then(|trace| trace.traceparent.as_deref()) {
+        match traceparent_parent_context(traceparent) {
+            Some(parent) => {
+                if let Err(error) = span.set_parent(parent) {
+                    debug!(error = %error, "could not resume stored trace context");
+                }
+            }
+            None => {
+                debug!("stored traceparent is not a valid W3C trace context; using root span")
+            }
+        }
+    }
+
+    span
+}
+
 /// Errors specific to the worker
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -714,6 +759,32 @@ pub fn spawn_email_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opentelemetry::trace::{SpanId, TraceContextExt, TracerProvider as _};
+    use opentelemetry_sdk::testing::trace::new_test_exporter;
+    use opentelemetry_sdk::trace::{SdkTracerProvider, SpanData};
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    const VALID_TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    /// Run `email_attempt_span` under a real tracing-opentelemetry subscriber
+    /// backed by the SDK test exporter and return the exported span.
+    async fn exported_attempt_span(trace: Option<&EmailTraceContext>) -> SpanData {
+        let (exporter, mut exported, _shutdown) = new_test_exporter();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter)
+            .build();
+        let tracer = provider.tracer("email-worker-test");
+        let subscriber =
+            tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = email_attempt_span(Uuid::nil(), trace);
+            let _entered = span.enter();
+        });
+
+        provider.force_flush().expect("attempt span should flush");
+        exported.recv().await.expect("attempt span should export")
+    }
 
     #[test]
     fn spawn_email_worker_accepts_cancellation_token() {
@@ -724,5 +795,100 @@ mod tests {
             String,
             CancellationToken,
         ) -> tokio::task::JoinHandle<()> = spawn_email_worker;
+    }
+
+    #[test]
+    fn stored_traceparent_resumes_remote_parent() {
+        let context =
+            traceparent_parent_context(VALID_TRACEPARENT).expect("valid traceparent parses");
+        let span = context.span();
+        let span_context = span.span_context();
+
+        assert_eq!(
+            span_context.trace_id().to_string(),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+        assert_eq!(span_context.span_id().to_string(), "00f067aa0ba902b7");
+        assert!(span_context.is_remote());
+        assert!(span_context.is_sampled());
+    }
+
+    #[test]
+    fn invalid_traceparent_does_not_yield_a_parent() {
+        for invalid in [
+            "",
+            "not-a-traceparent",
+            "00-00000000000000000000000000000000-0000000000000000-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+        ] {
+            assert!(
+                traceparent_parent_context(invalid).is_none(),
+                "{invalid:?} must not become a parent context"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn attempt_span_resumes_stored_traceparent_as_remote_parent() {
+        let trace = EmailTraceContext {
+            request_id: Some("worker.req-1".to_owned()),
+            traceparent: Some(VALID_TRACEPARENT.to_owned()),
+        };
+        let span = exported_attempt_span(Some(&trace)).await;
+
+        assert_eq!(span.name.as_ref(), "email_worker.attempt");
+        assert_eq!(
+            span.span_context.trace_id().to_string(),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+        assert_eq!(
+            span.parent_span_id.to_string(),
+            "00f067aa0ba902b7",
+            "stored traceparent span id must become the remote parent"
+        );
+        assert!(span.parent_span_is_remote);
+
+        let request_id = span
+            .attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == "request_id")
+            .expect("request_id attribute should be recorded");
+        assert_eq!(request_id.value.as_str(), "worker.req-1");
+    }
+
+    #[tokio::test]
+    async fn attempt_span_is_root_without_stored_context() {
+        let span = exported_attempt_span(None).await;
+        assert_eq!(
+            span.parent_span_id,
+            SpanId::INVALID,
+            "a missing stored context must not invent a parent"
+        );
+    }
+
+    #[tokio::test]
+    async fn attempt_span_is_root_when_traceparent_is_absent_or_invalid() {
+        for traceparent in [
+            None,
+            Some("00-00000000000000000000000000000000-0000000000000000-01"),
+        ] {
+            let trace = EmailTraceContext {
+                request_id: Some("worker.req-2".to_owned()),
+                traceparent: traceparent.map(str::to_owned),
+            };
+            let span = exported_attempt_span(Some(&trace)).await;
+            assert_eq!(
+                span.parent_span_id,
+                SpanId::INVALID,
+                "{traceparent:?} must not become a parent"
+            );
+
+            let request_id = span
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == "request_id")
+                .expect("request_id attribute should be recorded");
+            assert_eq!(request_id.value.as_str(), "worker.req-2");
+        }
     }
 }

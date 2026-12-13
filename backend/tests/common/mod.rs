@@ -26,6 +26,19 @@ pub type WsStream =
 // ponytail: use standard library LazyLock instead of once_cell
 static TRACING: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
     let log_level = "info";
+
+    // Integration tests must never install a real OTLP exporter, even when the
+    // developer or CI environment exported collector settings. Scrub them
+    // before the subscriber is initialised.
+    for key in [
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "OTEL_SERVICE_NAME",
+    ] {
+        std::env::remove_var(key);
+    }
+
     // We just call init regardless of TEST_LOG for now, as init() sets global default.
     // In a real scenario we might want to separate subscribers for stdout vs sink.
     rustchat::telemetry::init(log_level);
