@@ -132,7 +132,8 @@ else
   fail "RUSTCHAT_VERSION default (${DEFAULT_VERSIONS//$'\n'/, }) does not match VERSION (${VERSION})"
 fi
 
-# 4. Every base-service image must be pinned by version tag and @sha256 digest.
+# 4. Every base-service image must use the expected repository/version and be
+# pinned by @sha256 digest (no floating `latest` or unknown repository).
 BASE_SERVICES=(postgres redis rustfs)
 for svc in "${BASE_SERVICES[@]}"; do
   if ! has_service "${svc}"; then
@@ -140,35 +141,49 @@ for svc in "${BASE_SERVICES[@]}"; do
     continue
   fi
   actual="$(service_image "${svc}")"
-  tag_part="${actual%@*}"
-  if [[ "${tag_part}" == */* ]]; then
-    tag_name="${tag_part##*/}"
+  case "${svc}" in
+    postgres)
+      expected_pattern='^pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$'
+      expected_desc='pgvector/pgvector:pg16@sha256:<64 hex>'
+      ;;
+    redis)
+      expected_pattern='^redis:7-alpine@sha256:[0-9a-f]{64}$'
+      expected_desc='redis:7-alpine@sha256:<64 hex>'
+      ;;
+    rustfs)
+      expected_pattern='^rustfs/rustfs:[0-9A-Za-z._-]+@sha256:[0-9a-f]{64}$'
+      expected_desc='rustfs/rustfs:<version>@sha256:<64 hex>'
+      ;;
+  esac
+  if [[ "${actual}" =~ ${expected_pattern} ]]     && [[ "${actual%@*}" != *:latest ]]; then
+    pass "${svc} image matches ${expected_desc}"
   else
-    tag_name="${tag_part}"
-  fi
-  if [[ "${actual}" =~ @sha256:[0-9a-f]{64}$ ]] && [[ "${tag_name}" == *:* ]]; then
-    pass "${svc} image is pinned by tag and digest"
-  else
-    fail "${svc} image '${actual}' must include a version tag and @sha256:<64 hex>"
+    fail "${svc} image '${actual}' must match ${expected_desc} (no floating latest)"
   fi
 done
 
 # 5. Every service needs a healthcheck and resource limits.
 for svc in "${SERVICES[@]}"; do
   block="$(service_block "${svc}")"
-  if grep -qE '^    healthcheck:$' <<<"${block}"; then
-    pass "${svc} declares a healthcheck"
+  if grep -qE '^    healthcheck:$' <<<"${block}" \
+    && grep -qE '^      test:' <<<"${block}" \
+    && ! grep -qE '^      test:.*NONE' <<<"${block}"; then
+    pass "${svc} declares a real healthcheck"
   else
-    fail "${svc} is missing a healthcheck"
+    fail "${svc} is missing a healthcheck (or uses test: NONE)"
   fi
+  cpus="$(awk '/^          cpus:/ { sub(/^          cpus:[[:space:]]*/, ""); gsub(/"/, ""); gsub(/\047/, ""); print; exit }' <<<"${block}")"
+  memory="$(awk '/^          memory:/ { sub(/^          memory:[[:space:]]*/, ""); gsub(/"/, ""); gsub(/\047/, ""); print; exit }' <<<"${block}")"
   if grep -qE '^    deploy:$' <<<"${block}" \
     && grep -qE '^      resources:$' <<<"${block}" \
     && grep -qE '^        limits:$' <<<"${block}" \
-    && grep -qE '^          cpus:' <<<"${block}" \
-    && grep -qE '^          memory:' <<<"${block}"; then
-    pass "${svc} declares deploy.resources.limits (cpus + memory)"
+    && [[ "${cpus}" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+    && [[ "${cpus}" != "0" && "${cpus}" != "0.0" ]] \
+    && [[ "${memory}" =~ ^[0-9]+[MG]$ ]] \
+    && [[ "${memory}" != "0M" && "${memory}" != "0G" ]]; then
+    pass "${svc} declares positive deploy.resources.limits (${cpus} CPU, ${memory})"
   else
-    fail "${svc} is missing deploy.resources.limits cpus/memory"
+    fail "${svc} is missing positive deploy.resources.limits cpus/memory"
   fi
 done
 
@@ -193,23 +208,52 @@ if has_service "push-proxy"; then
   fi
 fi
 
-# 8. Every required ${VAR:?} must be documented in .env.example.
+# 8. Every required ${VAR:?} must be documented in .env.example, and the
+# security-critical variables must never acquire a default (`:-`) value.
+EXPECTED_REQUIRED=(
+  POSTGRES_PASSWORD
+  RUSTCHAT_SITE_URL
+  RUSTCHAT_CORS_ALLOWED_ORIGINS
+  RUSTCHAT_JWT_SECRET
+  RUSTCHAT_JWT_ISSUER
+  RUSTCHAT_JWT_AUDIENCE
+  RUSTCHAT_ENCRYPTION_KEY
+  RUSTCHAT_S3_PUBLIC_ENDPOINT
+  RUSTCHAT_S3_ACCESS_KEY
+  RUSTCHAT_S3_SECRET_KEY
+  RUSTCHAT_ADMIN_USER
+  RUSTCHAT_ADMIN_PASSWORD
+  PUSH_PROXY_AUTH_KEY
+  RUSTFS_ACCESS_KEY
+  RUSTFS_SECRET_KEY
+)
 if [[ -f "${ENV_EXAMPLE}" ]]; then
   missing_vars=""
-  while IFS= read -r var; do
-    [[ -z "${var}" ]] && continue
-    if ! grep -qE "^${var}=" "${ENV_EXAMPLE}"; then
+  defaulted_secrets=""
+  for var in "${EXPECTED_REQUIRED[@]}"; do
+    if ! grep -qF "\${${var}:?" "${COMPOSE}"; then
       missing_vars+="${var} "
     fi
-  done < <(
-    grep -oE '\$\{[A-Z0-9_]+:\?' "${COMPOSE}" 2>/dev/null \
-      | sed -E 's/^\$\{([A-Z0-9_]+):\?/\1/' \
-      | sort -u
-  )
-  if [[ -z "${missing_vars}" ]]; then
-    pass "every required \${VAR:?} is documented in .env.example"
+    # An empty fallback (`:-}`) is allowed: it means "optional, but never
+    # defaulted to a usable value". A non-empty fallback is a default secret.
+    if awk -v var="${var}" '
+      index($0, "${" var ":-") {
+        offset = index($0, "${" var ":-") + length(var) + 4
+        if (substr($0, offset) !~ /^\}/) { found = 1 }
+      }
+      END { exit(found ? 0 : 1) }
+    ' "${COMPOSE}"; then
+      defaulted_secrets+="${var} "
+    fi
+    if ! grep -qE "^${var}=" "${ENV_EXAMPLE}"; then
+      missing_vars+="${var}(.env) "
+    fi
+  done
+  if [[ -z "${missing_vars}" && -z "${defaulted_secrets}" ]]; then
+    pass "all required variables use \${VAR:?} and are documented in .env.example"
   else
-    fail "required variables missing from .env.example: ${missing_vars% }"
+    [[ -n "${missing_vars}" ]] && fail "required variables missing (compose or .env.example): ${missing_vars% }"
+    [[ -n "${defaulted_secrets}" ]] && fail "required variables must not have defaults: ${defaulted_secrets% }"
   fi
 else
   fail "cannot verify required variables without .env.example"

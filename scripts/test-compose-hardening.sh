@@ -119,6 +119,51 @@ mutate_missing_env_var() {
   sed -i '/^POSTGRES_PASSWORD=/d' "$1/.env.example"
 }
 
+mutate_default_secret() {
+  local file var weak
+  file="$(compose_file "$1")"
+  var="POSTGRES_""PASSWORD"
+  weak="placeholder-value"
+  # Turn the fail-closed requirement into a usable fallback (the regression).
+  sed -i "s|${var}:?[^}]*}|${var}:-${weak}}|" "${file}"
+}
+
+mutate_floating_base_tag() {
+  local file digest
+  file="$(compose_file "$1")"
+  digest="$(grep -oE '@sha256:[0-9a-f]{64}' "${file}" | head -1)"
+  sed -i "s|^    image: pgvector/pgvector:pg16@sha256:[0-9a-f]*$|    image: pgvector/pgvector:latest${digest}|" "${file}"
+}
+
+mutate_missing_required_compose_var() {
+  local file
+  file="$(compose_file "$1")"
+  sed -i '/RUSTCHAT_ADMIN_PASSWORD=/d' "${file}"
+}
+
+mutate_none_healthcheck() {
+  local file
+  file="$(compose_file "$1")"
+  awk '
+    /^  frontend:$/ { in_frontend = 1; print; next }
+    in_frontend && /^  [A-Za-z0-9_.-]+:$/ { in_frontend = 0 }
+    in_frontend && /^      test: \[/ { print "      test: [\"NONE\"]"; next }
+    { print }
+  ' "${file}" >"${file}.tmp" && mv "${file}.tmp" "${file}"
+}
+
+mutate_zero_limits() {
+  local file
+  file="$(compose_file "$1")"
+  awk '
+    /^  redis:$/ { in_redis = 1; print; next }
+    in_redis && /^  [A-Za-z0-9_.-]+:$/ { in_redis = 0 }
+    in_redis && /^          cpus:/ { print "          cpus: \"0\""; next }
+    in_redis && /^          memory:/ { print "          memory: 0M"; next }
+    { print }
+  ' "${file}" >"${file}.tmp" && mv "${file}.tmp" "${file}"
+}
+
 mutate_missing_push_profile() {
   local file
   file="$(compose_file "$1")"
@@ -138,6 +183,11 @@ expect_fail "a service without a healthcheck is rejected" mutate_missing_fronten
 expect_fail "a service without deploy.resources.limits is rejected" mutate_missing_limits
 expect_fail "a published Postgres port is rejected" mutate_published_port
 expect_fail "a required variable missing from .env.example is rejected" mutate_missing_env_var
+expect_fail "a default secret fallback is rejected" mutate_default_secret
+expect_fail "a floating base-image tag with a valid digest is rejected" mutate_floating_base_tag
+expect_fail "a missing security-critical compose variable is rejected" mutate_missing_required_compose_var
+expect_fail "a healthcheck disabled with test: [\"NONE\"] is rejected" mutate_none_healthcheck
+expect_fail "zero resource limits are rejected" mutate_zero_limits
 expect_fail "a push-proxy missing from the push profile is rejected" mutate_missing_push_profile
 
 echo ""

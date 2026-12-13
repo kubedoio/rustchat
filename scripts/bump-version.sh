@@ -41,6 +41,14 @@ done
 
 echo "Bumping version to ${NEW_VERSION}..."
 
+# Preflight: the production Compose default must be updatable before any file is
+# rewritten, so a failure cannot leave a half-bumped tree.
+# shellcheck disable=SC2016 # the ${...} is a literal Compose expression
+if ! grep -qF '${RUSTCHAT_VERSION:-' docker-compose.prod.yml; then
+  echo "ERROR: docker-compose.prod.yml has no RUSTCHAT_VERSION default to update" >&2
+  exit 1
+fi
+
 # Update VERSION file (the release workflow compares it to the tag).
 printf '%s\n' "${NEW_VERSION}" > VERSION
 echo "Updated VERSION"
@@ -48,14 +56,10 @@ echo "Updated VERSION"
 # Update the published-image default in the production Compose file. The
 # compose-hardening checker fails when this drifts from VERSION, so it must
 # move in the same bump.
-if grep -q '\${RUSTCHAT_VERSION:-' docker-compose.prod.yml; then
-  sed -i.bak -E 's/\$\{RUSTCHAT_VERSION:-[^}]+\}/${RUSTCHAT_VERSION:-'"${NEW_VERSION}"'}/' docker-compose.prod.yml
-  rm -f docker-compose.prod.yml.bak
-  echo "Updated docker-compose.prod.yml RUSTCHAT_VERSION default"
-else
-  echo "ERROR: docker-compose.prod.yml has no RUSTCHAT_VERSION default to update" >&2
-  exit 1
-fi
+# shellcheck disable=SC2016 # the ${...} is a literal Compose expression
+sed -i.bak -E 's/\$\{RUSTCHAT_VERSION:-[^}]+\}/${RUSTCHAT_VERSION:-'"${NEW_VERSION}"'}/' docker-compose.prod.yml
+rm -f docker-compose.prod.yml.bak
+echo "Updated docker-compose.prod.yml RUSTCHAT_VERSION default"
 
 # Update Backend (Cargo.toml)
 sed -i.bak "s/^version = \".*\"/version = \"${NEW_VERSION}\"/" backend/Cargo.toml
