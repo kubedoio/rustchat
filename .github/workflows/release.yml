@@ -208,6 +208,9 @@ jobs:
     uses: ./.github/workflows/docker-build-push.yml
     with:
       push: true
+      # Trivy HIGH/CRITICAL scan barrier: no release tag is created until every
+      # service's platform digests passed (E5-T2a).
+      scan: true
       runner: ubuntu-latest
       platforms: linux/amd64,linux/arm64
       # Only stable releases own the rolling aliases. The immutable

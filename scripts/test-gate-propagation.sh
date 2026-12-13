@@ -159,15 +159,85 @@ sec_agg_expect() {
   env "$@" "${AGG}" \
     CODEQL_RESULT CARGO_AUDIT_BACKEND_RESULT CARGO_AUDIT_PUSH_PROXY_RESULT \
     CARGO_DENY_BACKEND_RESULT CARGO_DENY_PUSH_PROXY_RESULT NPM_AUDIT_RESULT \
-    DEPENDENCY_REVIEW_RESULT >/dev/null 2>&1 || actual=$?
+    DEPENDENCY_REVIEW_RESULT SECRET_SCAN_RESULT IMAGE_POLICY_RESULT \
+    >/dev/null 2>&1 || actual=$?
   if [[ "${actual}" -eq "${expected}" ]]; then ok "${desc}"; else bad "${desc} (exit ${actual})"; fi
 }
+
+# Mirrors the full security-complete member set in .github/workflows/security.yml
+# so a mis-wiring of any single member is caught.
+SEC_ALL_RESULTS=(CODEQL_RESULT=success CARGO_AUDIT_BACKEND_RESULT=success \
+  CARGO_AUDIT_PUSH_PROXY_RESULT=success CARGO_DENY_BACKEND_RESULT=success \
+  CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
+  DEPENDENCY_REVIEW_RESULT=success SECRET_SCAN_RESULT=success \
+  IMAGE_POLICY_RESULT=success)
+
+sec_agg_expect 0 "aggregate(security): all members success" "${SEC_ALL_RESULTS[@]}"
 
 sec_agg_expect 1 "aggregate(security): cargo-audit failure propagates to Security Complete" \
   CODEQL_RESULT=success CARGO_AUDIT_BACKEND_RESULT=success \
   CARGO_AUDIT_PUSH_PROXY_RESULT=failure CARGO_DENY_BACKEND_RESULT=success \
   CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
-  DEPENDENCY_REVIEW_RESULT=success
+  DEPENDENCY_REVIEW_RESULT=success SECRET_SCAN_RESULT=success \
+  IMAGE_POLICY_RESULT=success
+
+# Secret Scan (E5-T2a) is a required member: a real secret in the tree fails
+# the gitleaks job and must fail the aggregate.
+sec_agg_expect 1 "aggregate(security): Secret Scan failure propagates to Security Complete" \
+  CODEQL_RESULT=success CARGO_AUDIT_BACKEND_RESULT=success \
+  CARGO_AUDIT_PUSH_PROXY_RESULT=success CARGO_DENY_BACKEND_RESULT=success \
+  CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
+  DEPENDENCY_REVIEW_RESULT=success SECRET_SCAN_RESULT=failure \
+  IMAGE_POLICY_RESULT=success
+
+sec_agg_expect 1 "aggregate(security): Secret Scan cancellation blocks Security Complete" \
+  CODEQL_RESULT=success CARGO_AUDIT_BACKEND_RESULT=success \
+  CARGO_AUDIT_PUSH_PROXY_RESULT=success CARGO_DENY_BACKEND_RESULT=success \
+  CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
+  DEPENDENCY_REVIEW_RESULT=success SECRET_SCAN_RESULT=cancelled \
+  IMAGE_POLICY_RESULT=success
+
+# Image Security Policy (E5-T2a) is a required member: a regression in the
+# image/secret scanning policy fails its job and must fail the aggregate.
+sec_agg_expect 1 "aggregate(security): Image Security Policy failure propagates to Security Complete" \
+  CODEQL_RESULT=success CARGO_AUDIT_BACKEND_RESULT=success \
+  CARGO_AUDIT_PUSH_PROXY_RESULT=success CARGO_DENY_BACKEND_RESULT=success \
+  CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
+  DEPENDENCY_REVIEW_RESULT=success SECRET_SCAN_RESULT=success \
+  IMAGE_POLICY_RESULT=failure
+
+sec_agg_expect 1 "aggregate(security): Image Security Policy cancellation blocks Security Complete" \
+  CODEQL_RESULT=success CARGO_AUDIT_BACKEND_RESULT=success \
+  CARGO_AUDIT_PUSH_PROXY_RESULT=success CARGO_DENY_BACKEND_RESULT=success \
+  CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
+  DEPENDENCY_REVIEW_RESULT=success SECRET_SCAN_RESULT=success \
+  IMAGE_POLICY_RESULT=cancelled
+
+# Omitting SECRET_SCAN_RESULT from the environment means the aggregate was not
+# given the member at all: a wiring failure, not a silent pass.
+sec_agg_expect 1 "aggregate(security): missing Secret Scan member is a wiring failure" \
+  CODEQL_RESULT=success CARGO_AUDIT_BACKEND_RESULT=success \
+  CARGO_AUDIT_PUSH_PROXY_RESULT=success CARGO_DENY_BACKEND_RESULT=success \
+  CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
+  DEPENDENCY_REVIEW_RESULT=success IMAGE_POLICY_RESULT=success
+
+# Omitting IMAGE_POLICY_RESULT is likewise a wiring failure, not a silent pass.
+sec_agg_expect 1 "aggregate(security): missing Image Security Policy member is a wiring failure" \
+  CODEQL_RESULT=success CARGO_AUDIT_BACKEND_RESULT=success \
+  CARGO_AUDIT_PUSH_PROXY_RESULT=success CARGO_DENY_BACKEND_RESULT=success \
+  CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
+  DEPENDENCY_REVIEW_RESULT=success SECRET_SCAN_RESULT=success
+
+# A skipped member follows the shared aggregate policy (skip is acceptable, as
+# for the PR-only dependency-review job). Secret Scan itself is unconditional
+# in security.yml — scripts/check-image-security-policy.sh fails if an `if:`
+# gate is added — so this only guards the aggregate contract.
+sec_agg_expect 0 "aggregate(security): a skipped member follows the aggregate policy" \
+  CODEQL_RESULT=skipped CARGO_AUDIT_BACKEND_RESULT=skipped \
+  CARGO_AUDIT_PUSH_PROXY_RESULT=skipped CARGO_DENY_BACKEND_RESULT=skipped \
+  CARGO_DENY_PUSH_PROXY_RESULT=skipped NPM_AUDIT_RESULT=skipped \
+  DEPENDENCY_REVIEW_RESULT=skipped SECRET_SCAN_RESULT=skipped \
+  IMAGE_POLICY_RESULT=skipped
 
 # ---------- 1b. Backend integration merge gate ----------
 
