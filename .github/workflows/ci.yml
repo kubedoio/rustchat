@@ -460,6 +460,19 @@ jobs:
 
       - name: Generate production .env
         run: |
+          # Production secret validation rejects values containing weak patterns
+          # such as "123", so retry generation until the value is accepted.
+          gen_secret() {
+            local value
+            while :; do
+              value="$(openssl rand -hex 32)"
+              case "${value}" in
+                *123*) continue ;;
+              esac
+              printf '%s\n' "${value}"
+              return 0
+            done
+          }
           {
             echo "RUSTCHAT_VERSION=0.5.1"
             echo "RUSTCHAT_ENVIRONMENT=production"
@@ -467,11 +480,11 @@ jobs:
             # probe below talks to the frontend directly over http on 8080.
             echo "RUSTCHAT_SITE_URL=https://localhost"
             echo "RUSTCHAT_CORS_ALLOWED_ORIGINS=https://localhost"
-            echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
-            echo "RUSTCHAT_JWT_SECRET=$(openssl rand -hex 32)"
+            echo "POSTGRES_PASSWORD=$(gen_secret)"
+            echo "RUSTCHAT_JWT_SECRET=$(gen_secret)"
             echo "RUSTCHAT_JWT_ISSUER=compose-smoke"
             echo "RUSTCHAT_JWT_AUDIENCE=compose-smoke"
-            echo "RUSTCHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)"
+            echo "RUSTCHAT_ENCRYPTION_KEY=$(gen_secret)"
             echo "RUSTCHAT_S3_PUBLIC_ENDPOINT=http://localhost:9000"
             echo "RUSTCHAT_S3_BUCKET=rustchat-uploads"
             echo "RUSTCHAT_S3_ACCESS_KEY=compose-smoke-access"
@@ -479,15 +492,17 @@ jobs:
             echo "RUSTFS_ACCESS_KEY=compose-smoke-access"
             echo "RUSTFS_SECRET_KEY=compose-smoke-s3-secret"
             echo "RUSTCHAT_ADMIN_USER=admin@example.com"
-            echo "RUSTCHAT_ADMIN_PASSWORD=$(openssl rand -hex 32)"
-            echo "PUSH_PROXY_AUTH_KEY=$(openssl rand -hex 32)"
+            echo "RUSTCHAT_ADMIN_PASSWORD=$(gen_secret)"
+            echo "PUSH_PROXY_AUTH_KEY=$(gen_secret)"
           } > .env
 
       - name: Pull published production images
-        run: docker compose -f docker-compose.prod.yml --profile push pull
+        # No push profile: the smoke needs no Firebase/APNS credentials, and the
+        # push-proxy sidecar is not part of the attributable health probe.
+        run: docker compose -f docker-compose.prod.yml pull
 
       - name: Start production stack
-        run: docker compose -f docker-compose.prod.yml --profile push up -d
+        run: docker compose -f docker-compose.prod.yml up -d
 
       - name: Wait for frontend and backend health
         run: |
@@ -505,12 +520,12 @@ jobs:
       - name: Print diagnostics on failure
         if: failure()
         run: |
-          docker compose -f docker-compose.prod.yml --profile push ps
-          docker compose -f docker-compose.prod.yml --profile push logs --tail=200
+          docker compose -f docker-compose.prod.yml ps
+          docker compose -f docker-compose.prod.yml logs --tail=200
 
       - name: Tear down production stack
         if: always()
-        run: docker compose -f docker-compose.prod.yml --profile push down -v
+        run: docker compose -f docker-compose.prod.yml down -v
 
   frontend-e2e:
     name: Frontend E2E Tests

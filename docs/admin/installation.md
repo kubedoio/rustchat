@@ -131,10 +131,10 @@ We recommend using **Nginx**, **Traefik**, or **Caddy** for TLS termination and 
 
 ```
 ┌─────────────────┐     HTTPS      ┌─────────────────┐     HTTP       ┌─────────────────┐
-│   Web Browser   │───────────────▶│  Reverse Proxy  │───────────────▶│  RustChat API   │
-│                 │                │  (TLS Termination)               │   (Port 3000)   │
+│   Web Browser   │───────────────▶│  Reverse Proxy  │───────────────▶│ RustChat Web    │
+│                 │                │  (TLS Termination)               │  (Port 8080)    │
 └─────────────────┘                └─────────────────┘                └─────────────────┘
-       https://chat.example.com         proxy_pass http://rustchat:3000
+       https://chat.example.com         proxy_pass http://frontend:8080
 ```
 
 ### CORS Configuration Behind Proxy

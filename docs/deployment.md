@@ -120,8 +120,8 @@ Every `${VAR:?}` in the production file must be set in `.env`; Compose refuses
 to render the config otherwise. That covers `POSTGRES_PASSWORD`,
 `RUSTCHAT_SITE_URL`, `RUSTCHAT_CORS_ALLOWED_ORIGINS`, the JWT/issuer/audience
 and encryption keys, the public S3 endpoint/bucket keys, the RustFS keys, the
-first admin credentials, and `PUSH_PROXY_AUTH_KEY`. See [`.env.example`](../.env.example)
-for the full template.
+first admin credentials, and `PUSH_PROXY_AUTH_KEY`. The repository
+`.env.example` file is the full template.
 
 ### 1. Environment Hardening Checklist
 
