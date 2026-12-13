@@ -6,10 +6,11 @@ set -euo pipefail
 # Usage: GITHUB_TOKEN=... verify-protection.sh [OWNER/REPO]
 #   default repo: github.repository or kubedoio/rustchat
 #
-# This checks the post-RI-C06 merge gate: `Compatibility Complete` is included
-# in the required contexts. Before the orchestrator applies that gate-set
-# change, the required-context check is expected to fail; see
-# docs/github-protection.md. All other checks should already pass.
+# This checks the post-RI-C06 merge gate: `Backend Integration Tests` and
+# `Compatibility Complete` are included in the required contexts. Before the
+# orchestrator applies that gate-set change, the required-context check is
+# expected to fail; see docs/github-protection.md. All other checks should
+# already pass.
 #
 # This is a reproducible inspection procedure; it requires a token with admin
 # read access to repository settings.
@@ -33,7 +34,7 @@ require() {
 BRANCH_PROTECTION="$(curl -fsSL -H "Authorization: token ${TOKEN}" -H "Accept: application/vnd.github+json" "${API}/repos/${REPO}/branches/main/protection")"
 
 contexts="$(printf '%s' "${BRANCH_PROTECTION}" | python3 -c 'import sys,json;print(sorted(json.load(sys.stdin).get("required_status_checks",{}).get("contexts",[])))')"
-required_checks="['CI Complete', 'Compatibility Complete', 'Security Complete', 'dco-check']"
+required_checks="['Backend Integration Tests', 'CI Complete', 'Compatibility Complete', 'Security Complete', 'dco-check']"
 
 require "main requires the merge-gate status contexts" \
   "[[ \"${contexts}\" == \"${required_checks}\" ]]"

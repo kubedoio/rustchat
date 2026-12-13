@@ -21,16 +21,32 @@ releases until repaired.
 
 ## Merge gate
 
-Once the pending RI-C06 change is applied, a PR may merge into `main` only
-after branch protection on `main` (required reviews, CODEOWNERS, conversation
-resolution) and these stable required status-check contexts pass:
+Once the pending RI-C06 gate-set change is applied, a PR may merge into `main`
+only after branch protection on `main` (required reviews, CODEOWNERS,
+conversation resolution) and these stable required status-check contexts pass:
 
 | Context | Workflow | Proven property |
 |---|---|---|
 | `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
 | `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review |
+| `Backend Integration Tests` (pending application — RI-C06) | `integration.yml` (always-running gate) | backend integration suite on backend/compose changes; fails closed when a required suite is skipped, failed, cancelled, or missing |
 | `Compatibility Complete` (pending application — RI-C06) | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift, documented mobile paths missing from the router |
 | `dco-check` | `dco.yml` | every commit signed off per DCO |
+
+The final post-application required set is `CI Complete`, `Security Complete`,
+`Backend Integration Tests`, `Compatibility Complete`, and `dco-check`.
+
+`Backend Integration Tests` is the stable merge context from `integration.yml`
+(RI-C06). The workflow starts on every pull request, but the heavy
+`Backend Integration Suite` runs only when `backend/**`,
+`docker-compose.integration.yml`, or the integration workflow changed. The
+always-running `Backend Integration Tests` gate applies
+`scripts/integration-gate.sh`: a skipped suite passes only on a pull request
+whose change detection succeeded and found no relevant changes. A skipped
+suite is a failure on every non-PR event and on PRs where the suite was
+required; failures, cancellations, and missing results always fail. The live
+branch protection does **not** yet require this context; the orchestrator
+applies it only after this gate-set change is approved and merged.
 
 `Compatibility Complete` will be the stable compatibility-gate context
 (RI-C06). It is always-running and aggregates the `capabilities` and `analyze`
@@ -90,7 +106,7 @@ a moving artifact may represent a merged `main` commit as **promoted/healthy**.
 | `CI Complete` | build/test integrity |
 | `Security Complete` | dependency/security integrity |
 | `dco-check` | provenance of the commit |
-| `Backend Integration Tests` | post-merge integration health (nightly, on `main`); also runs on PRs touching `backend/**` (advisory for merge, M5) |
+| `Backend Integration Tests` | post-merge integration health (nightly, on `main`); also the fail-closed merge context on every PR (pending live application, RI-C06) |
 
 Enforcement: `.github/workflows/promote.yml` runs `scripts/promotion-gate.sh`
 against the exact commit and refuses to advance any moving alias unless every
