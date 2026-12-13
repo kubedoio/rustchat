@@ -6,16 +6,20 @@ The fastest way to run RustChat for evaluation or small teams is single-host Doc
 
 ### What You Get
 
-| Component | Resource | Purpose |
-|-----------|----------|---------|
-| Backend | 1 CPU, 512 MB | API server, WebSocket hub, business logic |
-| Frontend | 0.1 CPU, 64 MB | Nginx serving the Vue.js SPA |
-| PostgreSQL | 0.5 CPU, 256 MB | Primary data store |
-| Redis | 0.1 CPU, 64 MB | Pub/sub, sessions, rate limiting |
-| RustFS (S3) | 0.1 CPU, 128 MB | File uploads and storage |
+| Component | Compose limit | Purpose |
+|-----------|---------------|---------|
+| Backend | 2 CPU, 2 GB | API server, WebSocket hub, business logic |
+| Frontend | 1 CPU, 512 MB | Nginx serving the Vue.js SPA |
+| Push proxy (optional) | 1 CPU, 512 MB | FCM/APNs push sidecar (`--profile push`) |
+| PostgreSQL | 2 CPU, 2 GB | Primary data store |
+| Redis | 1 CPU, 512 MB | Pub/sub, sessions, rate limiting |
+| RustFS (S3) | 1 CPU, 1 GB | File uploads and storage |
 
-**Minimum host:** 2 GB RAM, 1 vCPU, 10 GB disk.
-**Recommended:** 4 GB RAM, 2 vCPUs, 20 GB disk.
+The production Compose file enforces these as `deploy.resources.limits`
+(`cpus`/`memory`) on every service. Limits are ceilings, not reservations.
+
+**Minimum host:** 4 GB RAM, 2 vCPU, 10 GB disk.
+**Recommended:** 8 GB RAM, 4 vCPUs, 20 GB disk.
 
 ### Quick Start
 
@@ -25,15 +29,43 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-For a production-oriented single-host deployment, use the standalone production Compose file instead:
+For a production-oriented single-host deployment, use the standalone production Compose file. It runs published release images instead of building locally:
 
 ```bash
 cp .env.example .env
-# Set all required production secrets and public URLs.
-docker compose -f docker-compose.prod.yml up -d --build
+# Set all required production secrets and public URLs (see the hardening
+# checklist below), then pin the release version:
+# RUSTCHAT_VERSION=0.5.1
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
 ```
 
-The production Compose file does not publish PostgreSQL, Redis, or RustFS management ports to the host. Only the web frontend and calls media ports are exposed by default.
+Add `--profile push` to the `pull`/`up` commands to start the optional
+push-proxy sidecar.
+
+The production Compose file does not publish PostgreSQL, Redis, or RustFS management ports to the host. Only the web frontend (`8080`) and calls media ports (`8443/tcp` and `8443/udp`) are exposed by default.
+
+### Published Images
+
+The production Compose file references published images, one per application
+service, sharing an image prefix and release tag:
+
+```text
+${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend:${RUSTCHAT_VERSION:-<VERSION>}
+${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-frontend:${RUSTCHAT_VERSION:-<VERSION>}
+${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-push-proxy:${RUSTCHAT_VERSION:-<VERSION>}
+```
+
+- `RUSTCHAT_VERSION` selects the release tag. Its Compose default tracks the
+  repository `VERSION` file; set it explicitly to control upgrades.
+- `RUSTCHAT_IMAGE_PREFIX` points at a registry mirror or namespace (default
+  `ghcr.io/kubedoio/rustchat`).
+- PostgreSQL (`pgvector/pgvector:pg16`), Redis (`redis:7-alpine`), and RustFS
+  are pinned by version tag **and** `@sha256:` digest.
+
+There is no local `build:` path in the production file; run `pull` before
+`up -d` so a missing or mis-typed `RUSTCHAT_VERSION` fails fast.
+
 
 ### Generate Required Secrets
 
@@ -41,6 +73,7 @@ The production Compose file does not publish PostgreSQL, Redis, or RustFS manage
 # Add these to your .env file
 RUSTCHAT_JWT_SECRET=$(openssl rand -hex 32)
 RUSTCHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
 RUSTCHAT_S3_ACCESS_KEY=$(openssl rand -hex 16)
 RUSTCHAT_S3_SECRET_KEY=$(openssl rand -hex 32)
 RUSTFS_ACCESS_KEY="${RUSTCHAT_S3_ACCESS_KEY}"
@@ -56,12 +89,12 @@ docker compose ps
 # Production Compose
 docker compose -f docker-compose.prod.yml ps
 
-# Backend responding?
-curl -s http://localhost:3000/api/v1/health/live | jq .
-
-# Web UI accessible?
+# Web UI and API health through the frontend proxy
 curl -s -o /dev/null -w "%{http_code}" http://localhost:8080
 # Expected: 200
+curl -s http://localhost:8080/api/v1/health/live | jq .
+
+# Calls media (when enabled): 8443/tcp and 8443/udp are published on the host.
 ```
 
 ---
@@ -71,6 +104,24 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:8080
 Before running RustChat in production:
 
 Use `docker-compose.prod.yml` as the production baseline for single-host deployments. The default `docker-compose.yml` remains optimized for local development and exposes internal services for debugging.
+
+The production file runs published images. Pull the release you intend to run, then start it:
+
+```bash
+export RUSTCHAT_VERSION=0.5.1   # or leave unset to use the repository VERSION
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+# Optional mobile push sidecar:
+# docker compose -f docker-compose.prod.yml --profile push pull
+# docker compose -f docker-compose.prod.yml --profile push up -d
+```
+
+Every `${VAR:?}` in the production file must be set in `.env`; Compose refuses
+to render the config otherwise. That covers `POSTGRES_PASSWORD`,
+`RUSTCHAT_SITE_URL`, `RUSTCHAT_CORS_ALLOWED_ORIGINS`, the JWT/issuer/audience
+and encryption keys, the public S3 endpoint/bucket keys, the RustFS keys, the
+first admin credentials, and `PUSH_PROXY_AUTH_KEY`. See [`.env.example`](../.env.example)
+for the full template.
 
 ### 1. Environment Hardening Checklist
 
@@ -83,6 +134,9 @@ RUSTCHAT_CORS_ALLOWED_ORIGINS=https://chat.example.com
 # Cryptographic secrets (generate fresh, min 32 chars)
 RUSTCHAT_JWT_SECRET=$(openssl rand -hex 32)
 RUSTCHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)
+
+# Bundled PostgreSQL credential used by docker-compose.prod.yml
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
 
 # Security hardening
 RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY=cookie
@@ -114,7 +168,7 @@ server {
     ssl_certificate_key /path/to/key.pem;
 
     location / {
-        proxy_pass http://rustchat-backend:3000;
+        proxy_pass http://frontend:8080;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -130,7 +184,7 @@ server {
 
 ```caddy
 chat.example.com {
-    reverse_proxy rustchat-backend:3000 {
+    reverse_proxy frontend:8080 {
         header_up Host {host}
         header_up X-Real-IP {remote}
         header_up X-Forwarded-For {remote}
@@ -148,7 +202,7 @@ labels:
   - "traefik.http.routers.rustchat.rule=Host(`chat.example.com`)"
   - "traefik.http.routers.rustchat.tls=true"
   - "traefik.http.routers.rustchat.tls.certresolver=letsencrypt"
-  - "traefik.http.services.rustchat.loadbalancer.server.port=3000"
+  - "traefik.http.services.rustchat.loadbalancer.server.port=8080"
 ```
 
 **Critical:** WebSocket upgrade headers must be forwarded for real-time messaging to work.
@@ -175,8 +229,10 @@ The most critical variables for deployment:
 | `RUSTCHAT_S3_BUCKET` | Yes | S3 bucket name |
 | `RUSTCHAT_S3_ACCESS_KEY` | Yes | S3 access key |
 | `RUSTCHAT_S3_SECRET_KEY` | Yes | S3 secret key |
+| `POSTGRES_PASSWORD` | Yes (prod compose) | Password for the bundled PostgreSQL service |
 | `RUSTCHAT_ADMIN_USER` | No | Auto-created admin email |
 | `RUSTCHAT_ADMIN_PASSWORD` | No | Auto-created admin password |
+| `RUSTCHAT_VERSION` | No | Published image tag (defaults to `VERSION`) |
 
 For the complete reference, see [Admin Configuration](./admin/configuration.md).
 

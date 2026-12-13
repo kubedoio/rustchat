@@ -58,6 +58,10 @@ jobs:
             docker:
               - 'docker/**'
               - 'docker-compose.yml'
+              - 'docker-compose.prod.yml'
+              - '.env.example'
+              - 'scripts/check-compose-hardening.sh'
+              - 'scripts/test-compose-hardening.sh'
               - 'push-proxy/Dockerfile'
               - '.github/workflows/ci.yml'
             push-proxy:
@@ -396,19 +400,34 @@ jobs:
       - name: Create dummy .env for docker compose validation
         run: |
           {
+            echo "RUSTCHAT_VERSION=0.5.1"
             echo "RUSTCHAT_JWT_SECRET=$(openssl rand -hex 32)"
             echo "RUSTCHAT_JWT_ISSUER=dummy-issuer"
             echo "RUSTCHAT_JWT_AUDIENCE=dummy-audience"
             echo "RUSTCHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)"
+            echo "RUSTCHAT_SITE_URL=https://chat.example.com"
+            echo "RUSTCHAT_CORS_ALLOWED_ORIGINS=https://chat.example.com"
+            echo "RUSTCHAT_S3_PUBLIC_ENDPOINT=https://s3.example.com"
             echo "RUSTCHAT_S3_ACCESS_KEY=dummy-s3-access-key"
             echo "RUSTCHAT_S3_SECRET_KEY=dummy-s3-secret-key"
             echo "RUSTFS_ACCESS_KEY=dummy-rustfs-access-key"
             echo "RUSTFS_SECRET_KEY=dummy-rustfs-secret-key"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
+            echo "RUSTCHAT_ADMIN_USER=admin@example.com"
+            echo "RUSTCHAT_ADMIN_PASSWORD=$(openssl rand -hex 32)"
             echo "PUSH_PROXY_AUTH_KEY=$(openssl rand -hex 32)"
           } > .env
 
       - name: Validate docker-compose.yml
         run: docker compose config
+
+      - name: Run Compose hardening checks
+        run: |
+          bash scripts/test-compose-hardening.sh
+          bash scripts/check-compose-hardening.sh
+
+      - name: Validate docker-compose.prod.yml (with push profile)
+        run: docker compose -f docker-compose.prod.yml --profile push config
 
       - name: Dry-run backend Docker build
         run: docker build -f docker/backend.Dockerfile --target ci-validate backend/
@@ -418,6 +437,80 @@ jobs:
 
       - name: Dry-run push-proxy Docker build
         run: docker build -f push-proxy/Dockerfile push-proxy/
+
+  compose-smoke:
+    name: Compose Smoke
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.docker == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate production .env
+        run: |
+          {
+            echo "RUSTCHAT_VERSION=0.5.1"
+            echo "RUSTCHAT_ENVIRONMENT=production"
+            # Production validation requires https site/CORS values; the smoke
+            # probe below talks to the frontend directly over http on 8080.
+            echo "RUSTCHAT_SITE_URL=https://localhost"
+            echo "RUSTCHAT_CORS_ALLOWED_ORIGINS=https://localhost"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
+            echo "RUSTCHAT_JWT_SECRET=$(openssl rand -hex 32)"
+            echo "RUSTCHAT_JWT_ISSUER=compose-smoke"
+            echo "RUSTCHAT_JWT_AUDIENCE=compose-smoke"
+            echo "RUSTCHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)"
+            echo "RUSTCHAT_S3_PUBLIC_ENDPOINT=http://localhost:9000"
+            echo "RUSTCHAT_S3_BUCKET=rustchat-uploads"
+            echo "RUSTCHAT_S3_ACCESS_KEY=compose-smoke-access"
+            echo "RUSTCHAT_S3_SECRET_KEY=compose-smoke-s3-secret"
+            echo "RUSTFS_ACCESS_KEY=compose-smoke-access"
+            echo "RUSTFS_SECRET_KEY=compose-smoke-s3-secret"
+            echo "RUSTCHAT_ADMIN_USER=admin@example.com"
+            echo "RUSTCHAT_ADMIN_PASSWORD=$(openssl rand -hex 32)"
+            echo "PUSH_PROXY_AUTH_KEY=$(openssl rand -hex 32)"
+          } > .env
+
+      - name: Pull published production images
+        run: docker compose -f docker-compose.prod.yml --profile push pull
+
+      - name: Start production stack
+        run: docker compose -f docker-compose.prod.yml --profile push up -d
+
+      - name: Wait for frontend and backend health
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/ >/dev/null \
+              && curl -fsS http://localhost:8080/api/v1/health/live >/dev/null; then
+              echo "Compose Smoke: frontend and backend health OK after ${attempt} attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Compose Smoke: timed out waiting for http://localhost:8080" >&2
+          exit 1
+
+      - name: Print diagnostics on failure
+        if: failure()
+        run: |
+          docker compose -f docker-compose.prod.yml --profile push ps
+          docker compose -f docker-compose.prod.yml --profile push logs --tail=200
+
+      - name: Tear down production stack
+        if: always()
+        run: docker compose -f docker-compose.prod.yml --profile push down -v
 
   frontend-e2e:
     name: Frontend E2E Tests
@@ -670,7 +763,7 @@ jobs:
   ci-complete:
     name: CI Complete
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
-    needs: [detect-changes, security-regression-guards, workflow-lint, backend-check, frontend-check, frontend-e2e, frontend-e2e-live, push-proxy-check, docker-validate, build-release, repo-integrity, migration-matrix, backup-restore]
+    needs: [detect-changes, security-regression-guards, workflow-lint, backend-check, frontend-check, frontend-e2e, frontend-e2e-live, push-proxy-check, docker-validate, compose-smoke, build-release, repo-integrity, migration-matrix, backup-restore]
     if: always()
     timeout-minutes: 5
     steps:
@@ -688,6 +781,7 @@ jobs:
           FRONTEND_E2E_LIVE_RESULT: ${{ needs.frontend-e2e-live.result }}
           PUSH_PROXY_CHECK_RESULT: ${{ needs.push-proxy-check.result }}
           DOCKER_VALIDATE_RESULT: ${{ needs.docker-validate.result }}
+          COMPOSE_SMOKE_RESULT: ${{ needs.compose-smoke.result }}
           BUILD_RELEASE_RESULT: ${{ needs.build-release.result }}
           REPO_INTEGRITY_RESULT: ${{ needs.repo-integrity.result }}
           MIGRATION_MATRIX_RESULT: ${{ needs.migration-matrix.result }}
@@ -703,6 +797,7 @@ jobs:
           FRONTEND_E2E_LIVE_RESULT
           PUSH_PROXY_CHECK_RESULT
           DOCKER_VALIDATE_RESULT
+          COMPOSE_SMOKE_RESULT
           BUILD_RELEASE_RESULT
           REPO_INTEGRITY_RESULT
           MIGRATION_MATRIX_RESULT

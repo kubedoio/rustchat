@@ -27,7 +27,7 @@ status-check contexts pass:
 
 | Context | Workflow | Proven property |
 |---|---|---|
-| `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
+| `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, production compose smoke, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
 | `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review |
 | `Backend Integration Tests` | `integration.yml` (always-running gate) | backend integration suite on backend/compose changes; fails closed when a required suite is skipped, failed, cancelled, or missing |
 | `Compatibility Complete` | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift, documented mobile paths missing from the router |
@@ -55,6 +55,28 @@ context is required on `main` since 2026-12-13.
 is always-running and aggregates the `capabilities` and `analyze` jobs, so a
 failed or skipped member cannot be masked. It is required on `main` since
 2026-12-13; `scripts/verify-protection.sh` checks the live set.
+
+### Production Compose smoke
+
+`ci.yml` also runs `Compose Smoke`, path-filtered by the `docker` change filter
+(`docker-compose.prod.yml`, `.env.example`, the hardening checker and its tests,
+the Dockerfiles, and the CI workflow). The job logs in to `ghcr.io` read-only
+(`packages: read`), pulls the published `RUSTCHAT_VERSION` images, starts the
+production stack with `--profile push`, waits for the frontend on
+`http://localhost:8080` and `http://localhost:8080/api/v1/health/live`, prints
+`docker compose ps`/logs on failure, and always tears the stack down with
+`down -v`. It never pushes images.
+
+`Compose Smoke` is a member of the `CI Complete` aggregate, so a failure blocks
+merge. When an unrelated PR does not touch the docker filter, the job is
+reported as `skipped` and the aggregate treats that as a pass; that skip is
+path-filtered, not an opt-out.
+
+`docker-validate` runs the dependency-free
+`scripts/test-compose-hardening.sh` and `scripts/check-compose-hardening.sh`
+against the real files, and renders
+`docker compose -f docker-compose.prod.yml --profile push config` with a
+complete generated `.env`.
 
 ### Compatibility gate
 
@@ -219,7 +241,7 @@ re-checked rather than taken on trust.
 
 | Gate | Live requirement | Evidence |
 |---|---|---|
-| Integration | `Backend Integration Tests` required and always-running; heavy suite conditional on backend/compose changes | `scripts/test-gate-propagation.sh` (33 cases); PR #496 (no backend changes) passed `Backend Integration Tests` ([job 150862075953](https://github.com/kubedoio/rustchat/actions/runs/49045552324/job/150862075953)) with `Backend Integration Suite` skipped; the negative matrix proves a backend PR with a skipped suite is red |
+| Integration | `Backend Integration Tests` required and always-running; heavy suite conditional on backend/compose changes | `scripts/test-gate-propagation.sh` (36 cases); PR #496 (no backend changes) passed `Backend Integration Tests` ([job 150862075953](https://github.com/kubedoio/rustchat/actions/runs/49045552324/job/150862075953)) with `Backend Integration Suite` skipped; the negative matrix proves a backend PR with a skipped suite is red |
 | Compatibility | `Compatibility Complete` required and always-running | `python3 tools/mm-compat/check_route_drift.py` passes on `main`; adding a non-allowlisted implemented inventory row (`GET /e4-drift-negative-proof`) exits 1; removing a required contract-schema field (`roles` from `user.schema.json`) exits 1 |
 | Real E2E | Five specs run against the live stack, twice consecutively, with per-run result checks | PR #496 `Frontend E2E (Live Stack)` ([job 150862146751](https://github.com/kubedoio/rustchat/actions/runs/49045552243/job/150862146751)): `E2E_RUNS: 2`, run 1 `37 passed (4.3m)` and run 2 `37 passed (4.2m)`, each followed by `e2e results: OK (37 tests: 37 executed, 0 quarantined skip(s); expectedTests=37; checked …/live-run-N.json)` |
 | Migration base | Matrix defaults to the `VERSION`-derived release tag | `Migration Matrix` job in `CI Complete` |
