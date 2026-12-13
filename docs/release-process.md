@@ -43,10 +43,11 @@ of interleaving them.
 **What happens when a stable tag is pushed:**
 1. The `Release` workflow triggers
 2. Validation checks run (VERSION file, backend/frontend/push-proxy manifests and lockfiles, CHANGELOG.md, alias policy)
-3. Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and pushed to GHCR
-4. The `image-evidence` job resolves the immutable digest of every published tag, verifies the `X.Y` and `latest` aliases point at the same manifest, and generates SPDX SBOMs from the published images
-5. The digest record and SBOMs are attached to the GitHub Release as assets (`image-digests-<version>.txt`, `sbom-<service>-<version>.spdx.json`)
-6. GitHub Release is created with changelog content and the evidence assets
+3. Restore evidence (P006) runs `scripts/backup-restore-check.sh` against a fresh PostgreSQL 16/pgvector database on the exact tagged commit; a failed restore blocks the remaining steps
+4. Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and pushed to GHCR
+5. The `image-evidence` job resolves the immutable digest of every published tag, verifies the `X.Y` and `latest` aliases point at the same manifest, and generates SPDX SBOMs from the published images
+6. The digest record and SBOMs are attached to the GitHub Release as assets (`image-digests-<version>.txt`, `sbom-<service>-<version>.spdx.json`)
+7. GitHub Release is created with changelog content and the evidence assets
 
 ### Release Candidates
 
@@ -129,8 +130,9 @@ commit, never as a substitute for normal promotion.
 A `v*.*.*` tag publishes only the **exact** tagged commit, and only after the
 [release-gate set](development/ci-gates.md) is satisfied for that commit:
 `CI Complete`, `Security Complete`, `dco-check`, `Backend Integration Tests`,
-plus version/changelog validation and the migration matrix. Buzz deterministic
-compatibility (RI-C08/P007) is **planned and not yet enforced**.
+plus version/changelog validation, the migration matrix, and restore evidence
+(`Restore Evidence (P006)` runs on the tag regardless of changed paths). Buzz
+deterministic compatibility (RI-C08/P007) is **planned and not yet enforced**.
 
 ## Maintainer Release Checklist
 

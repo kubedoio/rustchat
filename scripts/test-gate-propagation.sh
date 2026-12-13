@@ -12,6 +12,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGG="${SCRIPT_DIR}/ci-aggregate.sh"
+INTEGRATION_GATE="${SCRIPT_DIR}/integration-gate.sh"
 PROMO="${SCRIPT_DIR}/promotion-gate.sh"
 
 PASS=0
@@ -131,6 +132,47 @@ sec_agg_expect 1 "aggregate(security): cargo-audit failure propagates to Securit
   CARGO_AUDIT_PUSH_PROXY_RESULT=failure CARGO_DENY_BACKEND_RESULT=success \
   CARGO_DENY_PUSH_PROXY_RESULT=success NPM_AUDIT_RESULT=success \
   DEPENDENCY_REVIEW_RESULT=success
+
+# ---------- 1b. Backend integration merge gate ----------
+
+integration_expect() {
+  # integration_expect <expected> <desc> <args...>
+  local expected="$1"; shift
+  local desc="$1"; shift
+  local actual=0
+  "${INTEGRATION_GATE}" "$@" >/dev/null 2>&1 || actual=$?
+  if [[ "${actual}" -eq "${expected}" ]]; then ok "${desc}"; else bad "${desc} (exit ${actual})"; fi
+}
+
+integration_expect 0 "integration: suite success -> gate passes" \
+  --result success --required true --detect-result success --event pull_request
+
+integration_expect 0 "integration: suite skipped when not required -> gate passes" \
+  --result skipped --required false --detect-result success --event pull_request
+
+integration_expect 1 "integration: suite skipped when required -> gate fails" \
+  --result skipped --required true --detect-result success --event pull_request
+
+integration_expect 1 "integration: suite failure even when not required -> gate fails" \
+  --result failure --required false --detect-result success --event pull_request
+
+integration_expect 1 "integration: missing suite result -> gate fails" \
+  --required true --detect-result success --event pull_request
+
+integration_expect 1 "integration: detect-changes failure on a PR -> gate fails closed" \
+  --result skipped --required false --detect-result failure --event pull_request
+
+integration_expect 0 "integration: backend PR with suite success -> gate passes" \
+  --result success --required true --detect-result success --event pull_request
+
+integration_expect 1 "integration: push with suite skipped -> gate fails" \
+  --result skipped --required false --detect-result success --event push
+
+integration_expect 1 "integration: schedule with suite skipped -> gate fails" \
+  --result skipped --required false --detect-result success --event schedule
+
+integration_expect 1 "integration: unknown suite result -> gate fails" \
+  --result bogus --required true --detect-result success --event pull_request
 
 # ---------- 2. Promotion gate (fixture-driven) ----------
 

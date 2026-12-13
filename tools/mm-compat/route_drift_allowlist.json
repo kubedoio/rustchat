@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "description": "Reviewed, exact allowlist for pre-existing compatibility drift. Every entry is a known mismatch discovered when E4-T3 turned the analyze report into a gate; new drift fails, and an entry that is no longer needed fails as stale. Do not add routes or wildcards here to make CI green.",
+  "inventory_implemented_not_in_router": {
+    "POST /users": "Pre-existing inventory row: createUser is not registered on the v4 router (user creation lives on the RustChat v1 surface). Tracked for inventory reconciliation.",
+    "PUT /users/{user_id}": "Pre-existing inventory row: no v4 PUT /users/{user_id} route is registered. Tracked for inventory reconciliation.",
+    "PUT /users/me/status/custom": "Pre-existing inventory row: the router registers /users/{user_id}/status/custom, not the /users/me alias. Tracked for inventory reconciliation.",
+    "DELETE /users/me/status/custom": "Pre-existing inventory row: the router registers /users/{user_id}/status/custom, not the /users/me alias. Tracked for inventory reconciliation.",
+    "POST /users/me/status/custom/recent/delete": "Pre-existing inventory row: the router registers /users/{user_id}/status/custom/recent/delete. Tracked for inventory reconciliation.",
+    "DELETE /users/{user_id}/image": "Pre-existing inventory row: setDefaultProfileImage is not registered as a v4 DELETE route. Tracked for inventory reconciliation.",
+    "GET /users/me/channel_members": "Pre-existing inventory row: no v4 GET /users/me/channel_members route is registered. Tracked for inventory reconciliation.",
+    "POST /teams": "Pre-existing inventory row: createTeam is not registered on the v4 router. Tracked for inventory reconciliation.",
+    "PUT /teams/{team_id}": "Pre-existing inventory row: updateTeam is not registered as a v4 PUT route. Tracked for inventory reconciliation.",
+    "DELETE /teams/{team_id}": "Pre-existing inventory row: deleteTeam is not registered as a v4 DELETE route. Tracked for inventory reconciliation.",
+    "POST /teams/{team_id}/members/ids": "Pre-existing inventory row: no v4 route matches this getTeamMembersByIds path. Tracked for inventory reconciliation.",
+    "POST /teams/{team_id}/invite/email": "Pre-existing inventory row: no v4 route matches this invite/email path. Tracked for inventory reconciliation.",
+    "POST /teams/{team_id}/channels/search_archived": "Pre-existing inventory row: no v4 route matches this archived-channel search path. Tracked for inventory reconciliation.",
+    "POST /channels/{channel_id}/convert_to_channel": "Pre-existing inventory row: no v4 route matches this group-message conversion path. Tracked for inventory reconciliation.",
+    "POST /commands": "Pre-existing inventory row: the v4 router registers GET /commands only; addCommand has no v4 POST route. Tracked for inventory reconciliation.",
+    "GET /timezones": "Pre-existing inventory row: the v4 router exposes /system/timezones, not /timezones. Tracked for inventory reconciliation."
+  },
+  "inventory_manifest_conflict": {
+    "GET /channels/{channel_id}/common_teams": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "GET /channels/{channel_id}/member_counts_by_group": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "GET /channels/{channel_id}/timezones": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "GET /data_retention/policy": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "GET /redirect_location": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "GET /sharedchannels/{team_id}": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "GET /teams/{team_id}/commands/autocomplete": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "GET /users/{user_id}/data_retention/channel_policies": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "GET /users/{user_id}/data_retention/team_policies": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "POST /actions/dialogs/submit": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "POST /logs": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction.",
+    "POST /users/password/reset/send": "Pre-existing inventory drift: capabilities.json declares this route unsupported (501); the inventory row predates the override. Tracked for correction."
+  },
+  "mobile_paths_not_in_openapi": {
+    "/users/me": "Mobile clients call /users/me; the upstream Mattermost OpenAPI spec documents /users/{user_id} instead. This is a client alias, not an undocumented RustChat route."
+  },
+  "mobile_paths_not_in_router": {
+    "/plugins/playbooks/api/v0/playbooks": "The mobile static scan calls the documented Mattermost Playbooks plugin API. RustChat does not register the Playbooks plugin API on the v4 router and has no 501 manifest override, so this is a reviewed unsupported-surface entry.",
+    "/plugins/playbooks/api/v0/runs": "The mobile static scan calls the documented Mattermost Playbooks plugin API. RustChat does not register the Playbooks plugin API on the v4 router and has no 501 manifest override, so this is a reviewed unsupported-surface entry.",
+    "/plugins/playbooks/api/v0/runs/{id}/property_fields": "The mobile scan reads Playbooks run property fields with a concrete run ID. RustChat has no Playbooks plugin router route and no 501 manifest override, so the documented template is a reviewed unsupported-surface entry.",
+    "/plugins/playbooks/api/v0/runs/{id}/property_fields/{field_id}/value": "The mobile scan writes Playbooks run property-field values with concrete run and field IDs. RustChat has no Playbooks plugin router route and no 501 manifest override, so the documented template is a reviewed unsupported-surface entry.",
+    "/plugins/playbooks/api/v0/runs/{id}/property_values": "The mobile scan reads Playbooks run property values with a concrete run ID. RustChat has no Playbooks plugin router route and no 501 manifest override, so the documented template is a reviewed unsupported-surface entry."
+  }
+}
