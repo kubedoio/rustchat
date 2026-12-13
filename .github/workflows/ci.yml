@@ -79,6 +79,8 @@ jobs:
             backup:
               - 'backend/migrations/**'
               - 'scripts/backup-restore-check.sh'
+              - 'scripts/dr-consistency-check.sh'
+              - 'scripts/test-dr-consistency-check.sh'
               - '.github/workflows/ci.yml'
             upgrade:
               - 'backend/migrations/**'
@@ -752,7 +754,7 @@ jobs:
     needs: detect-changes
     if: ${{ needs.detect-changes.outputs.backup == 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     services:
       postgres:
@@ -768,25 +770,51 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      # Digest-pinned RustFS gives the drill a real S3 endpoint. The image and
+      # digest are the same pair as docker-compose.prod.yml; bump them
+      # together. Credentials are throwaway CI values, not secrets.
+      rustfs:
+        image: rustfs/rustfs:1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
+        env:
+          RUSTFS_ACCESS_KEY: rustchat-drill
+          RUSTFS_SECRET_KEY: rustchat-drill-secret
+        ports:
+          - 9010:9000
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/health"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Run backup/restore check (P006 recovery evidence)
+      - name: Run database-free DR consistency tests
+        run: bash scripts/test-dr-consistency-check.sh
+
+      - name: Run backup/restore check with objects (P006 recovery evidence)
         env:
           PGPORT: "5433"
           PGUSER: postgres
+          RUSTCHAT_S3_ENDPOINT: http://127.0.0.1:9010
+          RUSTCHAT_S3_BUCKET: rustchat
+          RUSTCHAT_S3_ACCESS_KEY: rustchat-drill
+          RUSTCHAT_S3_SECRET_KEY: rustchat-drill-secret
         # Run the check with the client tools from the same image as the
         # server. The runner image ships a newer psql/pg_dump/pg_restore
         # (currently PG 18), and an 18.x pg_dump emits session settings such
         # as `SET transaction_timeout` that a PG 16 server rejects, turning
-        # this job red regardless of the change under test.
+        # this job red regardless of the change under test. The script installs
+        # its own checksum-verified mc client and creates the bucket
+        # idempotently, so no host binary is passed into the container.
         run: |
           docker run --rm --network host \
             -v "$PWD:/src" -w /src \
             -e PGHOST=127.0.0.1 -e PGPORT -e PGUSER \
+            -e RUSTCHAT_S3_ENDPOINT -e RUSTCHAT_S3_BUCKET \
+            -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
             --entrypoint bash \
-            pgvector/pgvector:pg16 scripts/backup-restore-check.sh
+            pgvector/pgvector:pg16 scripts/backup-restore-check.sh --with-objects
 
   # Upgrade/rollback rehearsal (E5-T4). Path-filtered evidence, not a
   # `CI Complete` member: it builds the HEAD backend image and runs a real

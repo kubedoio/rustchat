@@ -160,7 +160,7 @@ jobs:
   recovery-evidence:
     name: Restore Evidence (P006)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     services:
       postgres:
@@ -177,6 +177,20 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      # Same digest-pinned RustFS pair as docker-compose.prod.yml, so a release
+      # proves both recovery legs: database dump/restore and object fetch.
+      rustfs:
+        image: rustfs/rustfs:1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
+        env:
+          RUSTFS_ACCESS_KEY: rustchat-release-check
+          RUSTFS_SECRET_KEY: rustchat-release-check-secret
+        ports:
+          - 9010:9000
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/health"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
 
     steps:
       - name: Checkout tagged commit
@@ -186,21 +200,30 @@ jobs:
           # rather than whatever the ref happens to resolve to at checkout.
           ref: ${{ github.sha }}
 
-      - name: Run backup/restore check (P006 recovery evidence)
+      - name: Run backup/restore check with objects (P006 recovery evidence)
         env:
           PGPORT: "5433"
           PGUSER: postgres
+          RUSTCHAT_S3_ENDPOINT: http://127.0.0.1:9010
+          RUSTCHAT_S3_BUCKET: rustchat
+          RUSTCHAT_S3_ACCESS_KEY: rustchat-release-check
+          RUSTCHAT_S3_SECRET_KEY: rustchat-release-check-secret
         # Run the check with client tools from the same image as the server,
         # mirroring ci.yml's Backup Restore job. The runner image ships a newer
         # psql/pg_dump/pg_restore (currently PG 18), and an 18.x pg_dump emits
         # session settings such as `SET transaction_timeout` that a PG 16
         # server rejects, turning this job red regardless of the tagged schema.
+        # --with-objects also proves the release can fetch a seeded object back
+        # with a matching size and sha256; the script installs its own pinned
+        # mc client and creates the bucket idempotently.
         run: |
           docker run --rm --network host \
             -v "$PWD:/src" -w /src \
             -e PGHOST=127.0.0.1 -e PGPORT -e PGUSER \
+            -e RUSTCHAT_S3_ENDPOINT -e RUSTCHAT_S3_BUCKET \
+            -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
             --entrypoint bash \
-            pgvector/pgvector:pg16 scripts/backup-restore-check.sh
+            pgvector/pgvector:pg16 scripts/backup-restore-check.sh --with-objects
 
   docker-release:
     name: Build and push release images

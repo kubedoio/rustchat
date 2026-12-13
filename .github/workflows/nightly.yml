@@ -80,3 +80,94 @@ jobs:
           name: upgrade-rehearsal
           path: ${{ runner.temp }}/upgrade-rehearsal
           if-no-files-found: ignore
+
+  # Object-storage DR drill (E5-T5a / D9). Deliberately not path-filtered:
+  # the declared 24h RPO depends on the object mirror actually working, so a
+  # scheduled run proves it on every `main` revision. This job is evidence,
+  # not a required merge context.
+  dr-drill:
+    name: DR Drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          # Trust auth for the throwaway nightly database; reachable only from
+          # the job runner.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      # Same digest-pinned RustFS pair as docker-compose.prod.yml.
+      rustfs:
+        image: rustfs/rustfs:1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
+        env:
+          RUSTFS_ACCESS_KEY: rustchat-drill
+          RUSTFS_SECRET_KEY: rustchat-drill-secret
+        ports:
+          - 9010:9000
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/health"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      PGPORT: "5433"
+      PGUSER: postgres
+      RUSTCHAT_S3_ENDPOINT: http://127.0.0.1:9010
+      RUSTCHAT_S3_BUCKET: rustchat
+      RUSTCHAT_S3_ACCESS_KEY: rustchat-drill
+      RUSTCHAT_S3_SECRET_KEY: rustchat-drill-secret
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Ensure PostgreSQL client
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Run database-free DR consistency tests
+        run: bash scripts/test-dr-consistency-check.sh
+
+      - name: Run object backup/restore DR drill
+        id: drill
+        env:
+          # Kept under the artifact directory so the mirrored backup objects
+          # are published alongside the drill log.
+          RUSTCHAT_DR_BACKUP_DIR: ${{ runner.temp }}/dr-drill/backup
+        run: |
+          mkdir -p "${RUNNER_TEMP}/dr-drill"
+          set -o pipefail
+          bash scripts/dr-consistency-check.sh 2>&1 \
+            | tee "${RUNNER_TEMP}/dr-drill/dr-consistency-check.log"
+
+      - name: Write drill summary
+        if: always()
+        run: |
+          mkdir -p "${RUNNER_TEMP}/dr-drill"
+          {
+            echo "## DR drill (object backup/restore)"
+            echo
+            echo "- outcome: ${{ steps.drill.outcome }}"
+            echo "- source: digest-pinned RustFS bucket \`rustchat\`"
+            echo "- proof: mirror -> delete primary + corrupt secondary -> restore -> size/sha256 + files rows"
+            echo "- log: \`dr-consistency-check.log\`"
+          } | tee -a "${GITHUB_STEP_SUMMARY}" > "${RUNNER_TEMP}/dr-drill/summary.md"
+
+      - name: Upload DR drill evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dr-drill
+          path: ${{ runner.temp }}/dr-drill
+          if-no-files-found: ignore
