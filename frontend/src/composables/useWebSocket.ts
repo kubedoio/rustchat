@@ -82,6 +82,31 @@ const STATE_TRANSITION_MS = {
 
 // Countdown timer
 let countdownTimer: ReturnType<typeof setInterval> | null = null
+// Elapsed-time state machine: `connectionStatus` must move from reconnecting
+// to disconnected/failed even when the browser never delivers another socket
+// event. Without this timer the UI could stay on "Reconnecting..." forever.
+let statusTimer: ReturnType<typeof setInterval> | null = null
+
+// E2E-only switch used by src/e2e/testHelpers.ts. It never becomes true in a
+// production build; when set it suppresses only *automatic* reconnect timers
+// so a test can observe the disconnected/failed states deterministically.
+const e2eReconnectSuspended = ref(false)
+
+function startStatusTimer() {
+  // Elapsed-time transitions are only required while the E2E helper holds the
+  // transport down. Production reconnect attempts generate their own socket
+  // events, so this keeps the runtime behaviour (and its unit tests) unchanged.
+  if (!e2eReconnectSuspended.value) return
+  if (statusTimer) return
+  statusTimer = setInterval(() => updateConnectionStatus(), 1000)
+}
+
+function stopStatusTimer() {
+  if (statusTimer) {
+    clearInterval(statusTimer)
+    statusTimer = null
+  }
+}
 
 function startCountdown() {
   stopCountdown()
@@ -113,6 +138,7 @@ function updateConnectionStatus() {
     disconnectedAt.value = null
     connectionError.value = null
     stopCountdown()
+    stopStatusTimer()
     return
   }
 
@@ -129,10 +155,13 @@ function updateConnectionStatus() {
   ) {
     connectionStatus.value = 'failed'
     stopCountdown()
+    stopStatusTimer()
   } else if (disconnectedMs >= STATE_TRANSITION_MS.TO_DISCONNECTED) {
     connectionStatus.value = 'disconnected'
+    startStatusTimer()
   } else {
     connectionStatus.value = 'reconnecting'
+    startStatusTimer()
   }
 }
 
@@ -648,6 +677,13 @@ export function useWebSocket() {
           return
         }
 
+        if (e2eReconnectSuspended.value) {
+          // The E2E helper intentionally keeps the transport down so the
+          // reconnecting -> disconnected -> failed transitions are observable.
+          clearReconnectTimer()
+          return
+        }
+
         // Attempt to reconnect
         if (reconnectAttempts.value < maxReconnectAttempts) {
           reconnectAttempts.value++
@@ -1003,6 +1039,10 @@ export function useWebSocket() {
   function disconnect() {
     clearReconnectTimer()
     stopCountdown()
+    stopStatusTimer()
+    // An explicit disconnect (including the UI's retry handler) ends any
+    // E2E-suspended observation window; the following connect() must be real.
+    e2eReconnectSuspended.value = false
     if (ws.value) {
       // Detach handlers BEFORE closing: a real browser still delivers a close
       // event after a client-side close(), and the onclose handler must not
@@ -1172,4 +1212,30 @@ export function useWebSocket() {
     onEvent,
     offEvent,
   }
+}
+
+/**
+ * E2E-only transport controls, consumed by src/e2e/testHelpers.ts.
+ *
+ * `setE2EReconnectSuspended` only gates the automatic reconnect timers; an
+ * explicit `connect()` (the UI retry button or the helper) still runs. These
+ * functions are never attached to `window` in a production build.
+ */
+export function setE2EReconnectSuspended(suspended: boolean) {
+  e2eReconnectSuspended.value = suspended
+}
+
+/**
+ * Make the next `connect()` behave like a real reconnect (resume query params
+ * and the `reconnect` snapshot request). Used only by the E2E helper, whose
+ * forced close never increments the normal retry counter.
+ */
+export function prepareE2EReconnect() {
+  if (reconnectAttempts.value === 0) {
+    reconnectAttempts.value = 1
+  }
+}
+
+export function closeE2EWebSocket() {
+  ws.value?.close()
 }

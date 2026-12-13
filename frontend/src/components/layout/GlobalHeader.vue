@@ -276,6 +276,7 @@ function openActivityFeed() {
           <Bell class="w-5 h-5" />
           <span
             v-if="unreadStore.totalUnreadCount > 0"
+            data-testid="unread-indicator"
             class="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-danger ring-2 ring-bg-surface-1"
           />
         </button>
@@ -309,9 +310,12 @@ function openActivityFeed() {
 
       <!-- Connection indicator -->
       <div
+        data-testid="connection-indicator"
+        :data-status="connectionStatus"
         :class="connectionDotClass"
         class="h-2 w-2 rounded-full"
         :title="`Connection: ${connectionStatus}`"
+        :aria-label="`Connection: ${connectionStatus}`"
       />
 
       <!-- User Menu -->
