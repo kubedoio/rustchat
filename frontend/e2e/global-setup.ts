@@ -128,6 +128,39 @@ async function ensureChannel(
   return (await createResponse.json()) as LiveChannel
 }
 
+async function ensureDirectChannel(
+  api: APIRequestContext,
+  token: string,
+  teamId: string,
+  targetUserId: string
+): Promise<LiveChannel> {
+  const response = await api.post('/api/v1/channels', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      team_id: teamId,
+      name: '',
+      display_name: '',
+      channel_type: 'direct',
+      target_user_id: targetUserId,
+    },
+  })
+  await expectOk(response, 'create direct channel')
+  return (await response.json()) as LiveChannel
+}
+
+async function ensureDisplayName(
+  api: APIRequestContext,
+  token: string,
+  userId: string,
+  displayName: string
+) {
+  const response = await api.put(`/api/v1/users/${userId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { display_name: displayName },
+  })
+  await expectOk(response, `set display name for ${userId}`)
+}
+
 async function ensureTeamMember(
   api: APIRequestContext,
   token: string,
@@ -221,10 +254,14 @@ export default async function globalSetup(_config: FullConfig) {
       id: secondLogin.user.id,
       username: secondLogin.user.username,
       email: secondLogin.user.email,
-      displayName: secondLogin.user.display_name || 'Adam Builder',
+      displayName: 'Adam Builder',
       role: secondLogin.user.role,
       token: secondLogin.token,
     }
+
+    // Keep the parity snapshots stable when the second user already exists from
+    // a previous run (registration only sets the display name on first create).
+    await ensureDisplayName(api, admin.token, secondUser.id, secondUser.displayName)
 
     const team = await seedTeam(api, admin.token, process.env.E2E_TEAM_NAME || 'e2e-workspace')
     const general = await ensureChannel(
@@ -245,6 +282,9 @@ export default async function globalSetup(_config: FullConfig) {
     await ensureTeamMember(api, admin.token, team.id, secondUser.id)
     await ensureChannelMember(api, admin.token, general.id, secondUser.id)
     await ensureChannelMember(api, admin.token, random.id, secondUser.id)
+    // The direct-channel create endpoint is idempotent: it returns the existing
+    // DM (and re-adds both members) when the pair already has one.
+    const dm = await ensureDirectChannel(api, admin.token, team.id, secondUser.id)
 
     const state: LiveState = {
       apiBase: API_BASE,
@@ -253,6 +293,7 @@ export default async function globalSetup(_config: FullConfig) {
       secondUser,
       team,
       channels: { general, random },
+      dm,
     }
 
     const statePath = liveStatePath()

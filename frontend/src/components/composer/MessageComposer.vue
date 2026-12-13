@@ -323,6 +323,7 @@ onUnmounted(() => {
           <textarea
             ref="textareaRef"
             v-model="content"
+            data-testid="message-input"
             rows="1"
             class="max-h-80 min-h-[40px] w-full resize-none border-0 bg-transparent px-3 py-2 text-xs leading-relaxed text-text-1 placeholder:text-text-3 focus:ring-0"
             :placeholder="placeholderText"

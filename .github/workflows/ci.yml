@@ -469,6 +469,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Validate E2E quarantine policy
+        run: node scripts/check-e2e-quarantine.mjs
+
+      - name: Self-test E2E result quarantine matching
+        run: node scripts/test-e2e-results-checker.mjs
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
@@ -514,7 +520,9 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run live-stack E2E suite twice
-        run: scripts/e2e-live-stack.sh run -- e2e/auth.spec.ts e2e/composer.spec.ts --project=chromium
+        env:
+          E2E_RUNS: '2'
+        run: scripts/e2e-live-stack.sh run -- e2e/auth.spec.ts e2e/composer.spec.ts e2e/settings_parity.spec.ts e2e/dm-consistency.spec.ts e2e/websocket-disconnection.spec.ts --project=chromium
 
       - name: Upload Playwright report
         if: failure()

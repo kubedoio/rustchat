@@ -12,11 +12,16 @@ const emit = defineEmits<{
     <Transition name="fade">
       <div v-if="true" class="fixed inset-0 z-[110]">
         <!-- Backdrop with blur -->
-        <div class="absolute inset-0 bg-black/40 backdrop-blur-md" aria-hidden="true" />
+        <div
+          data-testid="connection-lost-backdrop"
+          class="absolute inset-0 bg-black/40 backdrop-blur-md"
+          aria-hidden="true"
+        />
 
         <!-- Modal -->
         <div class="relative flex h-full items-center justify-center p-4">
           <div
+            data-testid="connection-lost-modal"
             class="w-full max-w-md rounded-xl border border-border-1 bg-bg-surface-1 p-8 text-center shadow-2xl"
             role="dialog"
             aria-modal="true"
@@ -42,6 +47,7 @@ const emit = defineEmits<{
             <!-- Actions -->
             <div class="mt-6 flex flex-col gap-3">
               <button
+                data-testid="modal-reconnect-button"
                 class="inline-flex items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2.5 text-sm font-medium text-brand-foreground transition-standard hover:bg-brand-hover"
                 @click="emit('reconnect')"
               >
@@ -50,6 +56,7 @@ const emit = defineEmits<{
               </button>
 
               <button
+                data-testid="modal-refresh-button"
                 class="inline-flex items-center justify-center gap-2 rounded-lg bg-bg-surface-2 px-4 py-2.5 text-sm font-medium text-text-2 transition-standard hover:bg-bg-surface-3 hover:text-text-1"
                 @click="emit('refresh')"
               >

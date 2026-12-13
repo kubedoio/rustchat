@@ -100,6 +100,7 @@ watch(
 
   <!-- Main content with dimming when disconnected -->
   <div
+    data-testid="main-content"
     :class="{
       'opacity-60': authStore.isAuthenticated && connectionStatus === 'disconnected',
       'opacity-80': authStore.isAuthenticated && connectionStatus === 'reconnecting',
