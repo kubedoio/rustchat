@@ -29,12 +29,29 @@ must be configured manually in the GitHub UI (or via the API).
 > PASS: release-tag ruleset includes refs/tags/v*
 > ```
 >
-> `scripts/verify-protection.sh` now encodes the **post-RI-C06** gate set, so a
-> run before the orchestrator applies `Backend Integration Tests` and
-> `Compatibility Complete` is expected to fail only the `main requires the
-> merge-gate status contexts` check. That is the documented pre-apply state,
-> not a regression. Re-run the script after applying the change; it requires
-> `GITHUB_TOKEN`.
+> **2026-12-13: RI-C06 gate-set change applied.** Branch protection on `main`
+> now also requires `Backend Integration Tests` (E4-T1) and
+> `Compatibility Complete` (E4-T3). The live verifier passed against the
+> repository:
+>
+> ```text
+> PASS: main requires the merge-gate status contexts
+> PASS: main enforces admins
+> PASS: main blocks force pushes for ordinary contributors
+> PASS: main blocks branch deletion
+> PASS: main requires conversation resolution
+> PASS: main requires at least 1 approving review
+> PASS: main requires CODEOWNERS review
+> PASS: main dismisses stale approvals on new commits
+> PASS: release-tag ruleset targets tags (id 14126218)
+> PASS: release-tag ruleset includes refs/tags/v*
+> Live protection verification passed for kubedoio/rustchat.
+> ```
+>
+> The live required contexts are `CI Complete`, `Security Complete`,
+> `Backend Integration Tests`, `Compatibility Complete`, and `dco-check` with
+> `strict` enabled. `scripts/verify-protection.sh` encodes exactly this set;
+> re-run it with `GITHUB_TOKEN` to reproduce.
 
 The following reflects the **verified, live** configuration (RI-C02).
 Reproduce with:
@@ -44,20 +61,18 @@ gh api repos/kubedoio/rustchat/branches/main/protection
 gh api repos/kubedoio/rustchat/rulesets
 ```
 
-> **Pending gate-set change (RI-C06):** the integration gate adds
+> **RI-C06 gate-set change (applied 2026-12-13):** the integration gate adds
 > `Backend Integration Tests` (from `integration.yml`) and the compatibility
 > gate adds `Compatibility Complete` (from `compat.yml`) to the merge-required
-> contexts. The workflows and docs land first; the orchestrator applies the
-> branch-protection update only after the changes are approved and merged.
-> Until that is done and re-verified, the live setting remains the 2026-09-28
-> list above and neither context may be described as enforced. The final
-> post-application required set is `CI Complete`, `Security Complete`,
-> `Backend Integration Tests`, `Compatibility Complete`, and `dco-check`.
+> contexts. Both are live on `main` and verified by
+> `scripts/verify-protection.sh`. The required set is `CI Complete`,
+> `Security Complete`, `Backend Integration Tests`, `Compatibility Complete`,
+> and `dco-check`.
 
-### `main` branch protection (verified 2026-09-28)
+### `main` branch protection (verified 2026-12-13)
 
 - **Require a pull request before merging** — 1 approving review, CODEOWNERS review for affected paths, dismiss stale approvals on new commits.
-- **Require status checks** — verified 2026-09-28 contexts `CI Complete`, `Security Complete`, `dco-check`; require branches to be up to date (`strict`). The target merge-gate set adds `Backend Integration Tests` (T1) and `Compatibility Complete` (T3) once the orchestrator applies them (pending, RI-C06; see the note above).
+- **Require status checks** — verified 2026-12-13 contexts `CI Complete`, `Security Complete`, `Backend Integration Tests`, `Compatibility Complete`, `dco-check`; require branches to be up to date (`strict`).
 - **Require conversation resolution** — enabled.
 - **No bypass** — `enforce_admins` on; force push and deletion blocked for ordinary contributors.
 
@@ -80,15 +95,12 @@ For the `main` branch, enable:
 
 - [ ] **Require status checks to pass before merging**
   - [ ] Require branches to be up to date before merging
-  - After applying the pending RI-C06 change, the required checks will be the
-    stable **merge gate** set defined in
+  - The required checks are the stable **merge gate** set defined in
     [`docs/development/ci-gates.md`](development/ci-gates.md):
     - `CI Complete` (from `ci.yml`)
     - `Security Complete` (from `security.yml`)
-    - `Backend Integration Tests` (from `integration.yml`) — **pending
-      application; add only after this gate-set change merges (RI-C06)**
-    - `Compatibility Complete` (from `compat.yml`) — **pending application;
-      add only after the compatibility gate-set change merges (RI-C06)**
+    - `Backend Integration Tests` (from `integration.yml`)
+    - `Compatibility Complete` (from `compat.yml`)
     - `dco-check` (from `dco.yml`)
   - **Note:** These are per-workflow aggregate contexts, not individual jobs.
     Individual CI/Security jobs may be conditional/skipped; the aggregate

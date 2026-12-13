@@ -102,8 +102,8 @@ removing or emptying `required` fails even if the representative payload omits
 the same fields.
 
 **The compat workflow (`compat.yml`)** runs on pull requests and pushes to
-`main` and has three jobs. `Compatibility Complete` will be the merge-blocking
-aggregate once the RI-C06 branch-protection change is applied:
+`main` and has three jobs. `Compatibility Complete` is the merge-blocking
+aggregate (RI-C06 applied 2026-12-13):
 
 - **`capabilities`:** runs `validate_capabilities.py --check`/`--strict`
   (manifest vs. route inventory), `check_contract_tests.py` (contract tests and
@@ -118,7 +118,7 @@ aggregate once the RI-C06 branch-protection change is applied:
   `/runs/{id}/property_fields` template. Known pre-existing mismatches are
   listed with reasons in `tools/mm-compat/route_drift_allowlist.json`.
 - **`compatibility-complete`:** always-running aggregate; `Compatibility
-  Complete` will be the stable required context after RI-C06 is applied. A
+  Complete` is a required context on `main` (RI-C06 applied 2026-12-13). A
   failed or skipped member fails the aggregate.
 
 ```bash
@@ -210,15 +210,15 @@ Expected: exits 0 with no TypeScript errors.
 |---|---|---|---|
 | `ci.yml` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --lib`, frontend dependency policy/format/lint/unit/build, Docker Compose validation and image dry-runs, frontend E2E | Yes | PR + push to `main` |
 | `security.yml` | CodeQL, cargo audit, cargo deny, npm audit, dependency review | Yes | PR + push to `main` + weekly |
-| `compat.yml` | Capability manifest, route inventory, contract tests/docs, contract schemas, and OpenAPI drift (including documented mobile paths missing from the router), aggregated as `Compatibility Complete` | Pending `Compatibility Complete` (RI-C06): the workflow runs on every PR, but live branch protection does not require that context yet | PR + push to `main` |
+| `compat.yml` | Capability manifest, route inventory, contract tests/docs, contract schemas, and OpenAPI drift (including documented mobile paths missing from the router), aggregated as `Compatibility Complete` | Yes (required context since 2026-12-13) | PR + push to `main` |
 | `dco.yml` | DCO sign-off verification | Yes | PR + push to `main` |
-| `integration.yml` | Full backend integration tests with live DB/Redis/S3 behind an always-running `Backend Integration Tests` gate | Yes (pending live application; suite runs only for backend/compose changes) | Every PR + push to `main` + nightly schedule + manual |
+| `integration.yml` | Full backend integration tests with live DB/Redis/S3 behind an always-running `Backend Integration Tests` gate | Yes (required context; suite runs only for backend/compose changes) | Every PR + push to `main` + nightly schedule + manual |
 | `docker-publish.yml` | Multi-arch Docker build + push to GHCR | N/A | Push to `main` and tag push |
 | `release.yml` | Changelog generation + GitHub Release + container images | N/A | `v*` tag push only |
 
 RustSec advisory checks in `security.yml` run against a pinned database; see [advisory-refresh.md](./advisory-refresh.md) for the pin, the scheduled drift report, and the refresh procedure.
 
-**Backend integration merge gate:** the full integration suite takes several minutes and requires live infrastructure, so it stays path-filtered. `integration.yml` starts on every pull request, but the heavy `Backend Integration Suite` runs only when `backend/**`, `docker-compose.integration.yml`, or the integration workflow changed. The always-running `Backend Integration Tests` job is the stable merge context: on a PR it passes a skipped suite only when change detection succeeded and found no relevant changes, and it fails closed when the suite was required but skipped, failed, cancelled, or never produced a result. On `push`, `schedule`, and `workflow_dispatch` the suite is always required. The context is pending live application to branch protection; see [`ci-gates.md`](./ci-gates.md) and [`github-protection.md`](../github-protection.md). PRs still run `cargo test --lib` (unit tests) for fast feedback.
+**Backend integration merge gate:** the full integration suite takes several minutes and requires live infrastructure, so it stays path-filtered. `integration.yml` starts on every pull request, but the heavy `Backend Integration Suite` runs only when `backend/**`, `docker-compose.integration.yml`, or the integration workflow changed. The always-running `Backend Integration Tests` job is the stable merge context: on a PR it passes a skipped suite only when change detection succeeded and found no relevant changes, and it fails closed when the suite was required but skipped, failed, cancelled, or never produced a result. On `push`, `schedule`, and `workflow_dispatch` the suite is always required. The context is required on `main` since 2026-12-13; see [`ci-gates.md`](./ci-gates.md) and [`github-protection.md`](../github-protection.md). PRs still run `cargo test --lib` (unit tests) for fast feedback.
 
 ---
 

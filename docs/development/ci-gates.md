@@ -21,20 +21,24 @@ releases until repaired.
 
 ## Merge gate
 
-Once the pending RI-C06 gate-set change is applied, a PR may merge into `main`
-only after branch protection on `main` (required reviews, CODEOWNERS,
-conversation resolution) and these stable required status-check contexts pass:
+A PR may merge into `main` only after branch protection on `main` (required
+reviews, CODEOWNERS, conversation resolution) and these stable required
+status-check contexts pass:
 
 | Context | Workflow | Proven property |
 |---|---|---|
 | `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
 | `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review |
-| `Backend Integration Tests` (pending application — RI-C06) | `integration.yml` (always-running gate) | backend integration suite on backend/compose changes; fails closed when a required suite is skipped, failed, cancelled, or missing |
-| `Compatibility Complete` (pending application — RI-C06) | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift, documented mobile paths missing from the router |
+| `Backend Integration Tests` | `integration.yml` (always-running gate) | backend integration suite on backend/compose changes; fails closed when a required suite is skipped, failed, cancelled, or missing |
+| `Compatibility Complete` | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift, documented mobile paths missing from the router |
 | `dco-check` | `dco.yml` | every commit signed off per DCO |
 
-The final post-application required set is `CI Complete`, `Security Complete`,
-`Backend Integration Tests`, `Compatibility Complete`, and `dco-check`.
+The required set is `CI Complete`, `Security Complete`,
+`Backend Integration Tests`, `Compatibility Complete`, and `dco-check`. It was
+applied to live `main` protection on 2026-12-13 (RI-C06) and
+`scripts/verify-protection.sh` passes against the live repository; see
+[`docs/github-protection.md`](../github-protection.md) for the verification
+record.
 
 `Backend Integration Tests` is the stable merge context from `integration.yml`
 (RI-C06). The workflow starts on every pull request, but the heavy
@@ -44,26 +48,18 @@ always-running `Backend Integration Tests` gate applies
 `scripts/integration-gate.sh`: a skipped suite passes only on a pull request
 whose change detection succeeded and found no relevant changes. A skipped
 suite is a failure on every non-PR event and on PRs where the suite was
-required; failures, cancellations, and missing results always fail. The live
-branch protection does **not** yet require this context; the orchestrator
-applies it only after this gate-set change is approved and merged.
+required; failures, cancellations, and missing results always fail. This
+context is required on `main` since 2026-12-13.
 
-`Compatibility Complete` will be the stable compatibility-gate context
-(RI-C06). It is always-running and aggregates the `capabilities` and `analyze`
-jobs, so a failed or skipped member cannot be masked. The live branch
-protection does **not** yet require it; the orchestrator applies the context
-only after this gate-set change is approved and merged. See
-[`docs/github-protection.md`](../github-protection.md) for the pending
-application record. Until it is applied live, do not describe the context as
-enforced branch protection. `scripts/verify-protection.sh` also encodes the
-post-RI-C06 set, so its required-context check is expected to fail until the
-orchestrator applies the change.
+`Compatibility Complete` is the stable compatibility-gate context (RI-C06). It
+is always-running and aggregates the `capabilities` and `analyze` jobs, so a
+failed or skipped member cannot be masked. It is required on `main` since
+2026-12-13; `scripts/verify-protection.sh` checks the live set.
 
 ### Compatibility gate
 
-`compat.yml` runs for every pull request. Once the pending RI-C06 branch
-protection change is applied, `Compatibility Complete` is the single stable
-context that blocks merge. The `capabilities` job validates the manifest and
+`compat.yml` runs for every pull request, and `Compatibility Complete` is the
+single stable context that blocks merge. The `capabilities` job validates the manifest and
 documentation (`validate_capabilities.py --check`/`--strict`,
 `check_contract_tests.py`) and the contract schemas
 (`check_contract_schemas.py`). The `analyze` job downloads the Mattermost
@@ -106,7 +102,7 @@ a moving artifact may represent a merged `main` commit as **promoted/healthy**.
 | `CI Complete` | build/test integrity |
 | `Security Complete` | dependency/security integrity |
 | `dco-check` | provenance of the commit |
-| `Backend Integration Tests` | post-merge integration health (nightly, on `main`); also the fail-closed merge context on every PR (pending live application, RI-C06) |
+| `Backend Integration Tests` | post-merge integration health (nightly, on `main`); also the fail-closed merge context on every PR |
 
 Enforcement: `.github/workflows/promote.yml` runs `scripts/promotion-gate.sh`
 against the exact commit and refuses to advance any moving alias unless every
@@ -214,3 +210,21 @@ DB-backed `Migration Matrix` job when either file changes.
 
 Any change to a gate set must update this document, the corresponding workflow,
 and `docs/github-protection.md` in the same PR (RI-C06).
+
+## E4 / P5 evidence (2026-12-13)
+
+P5 — "integration, compatibility contract and real E2E are merge-required" —
+is demonstrated by the evidence below. It is recorded here so the claim can be
+re-checked rather than taken on trust.
+
+| Gate | Live requirement | Evidence |
+|---|---|---|
+| Integration | `Backend Integration Tests` required and always-running; heavy suite conditional on backend/compose changes | `scripts/test-gate-propagation.sh` (33 cases); PR #496 (no backend changes) passed `Backend Integration Tests` ([job 150862075953](https://github.com/kubedoio/rustchat/actions/runs/49045552324/job/150862075953)) with `Backend Integration Suite` skipped; the negative matrix proves a backend PR with a skipped suite is red |
+| Compatibility | `Compatibility Complete` required and always-running | `python3 tools/mm-compat/check_route_drift.py` passes on `main`; adding a non-allowlisted implemented inventory row (`GET /e4-drift-negative-proof`) exits 1; removing a required contract-schema field (`roles` from `user.schema.json`) exits 1 |
+| Real E2E | Five specs run against the live stack, twice consecutively, with per-run result checks | PR #496 `Frontend E2E (Live Stack)` ([job 150862146751](https://github.com/kubedoio/rustchat/actions/runs/49045552243/job/150862146751)): `E2E_RUNS: 2`, run 1 `37 passed (4.3m)` and run 2 `37 passed (4.2m)`, each followed by `e2e results: OK (37 tests: 37 executed, 0 quarantined skip(s); expectedTests=37; checked …/live-run-N.json)` |
+| Migration base | Matrix defaults to the `VERSION`-derived release tag | `Migration Matrix` job in `CI Complete` |
+| Release recovery | `Restore Evidence (P006)` runs on every `v*.*.*` tag, independent of path filters | `Backup Restore` on post-merge `main` run [49045512797](https://github.com/kubedoio/rustchat/actions/runs/49045512797) passed; the same script was run locally against PostgreSQL 16 (96 migrations, dump → fresh-database restore → identical schema/bookkeeping/data/integrity). The tag-scoped release job is defined in `release.yml` and runs at the next release candidate |
+
+`scripts/verify-protection.sh` is the authoritative check that the live branch
+protection matches this document; its recorded 2026-12-13 output is in
+[`docs/github-protection.md`](../github-protection.md).
