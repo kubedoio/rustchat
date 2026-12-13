@@ -26,6 +26,7 @@ fi
 
 for required in \
   VERSION \
+  docker-compose.prod.yml \
   backend/Cargo.toml \
   backend/Cargo.lock \
   frontend/package.json \
@@ -43,6 +44,18 @@ echo "Bumping version to ${NEW_VERSION}..."
 # Update VERSION file (the release workflow compares it to the tag).
 printf '%s\n' "${NEW_VERSION}" > VERSION
 echo "Updated VERSION"
+
+# Update the published-image default in the production Compose file. The
+# compose-hardening checker fails when this drifts from VERSION, so it must
+# move in the same bump.
+if grep -q '\${RUSTCHAT_VERSION:-' docker-compose.prod.yml; then
+  sed -i.bak -E 's/\$\{RUSTCHAT_VERSION:-[^}]+\}/${RUSTCHAT_VERSION:-'"${NEW_VERSION}"'}/' docker-compose.prod.yml
+  rm -f docker-compose.prod.yml.bak
+  echo "Updated docker-compose.prod.yml RUSTCHAT_VERSION default"
+else
+  echo "ERROR: docker-compose.prod.yml has no RUSTCHAT_VERSION default to update" >&2
+  exit 1
+fi
 
 # Update Backend (Cargo.toml)
 sed -i.bak "s/^version = \".*\"/version = \"${NEW_VERSION}\"/" backend/Cargo.toml
