@@ -37,7 +37,7 @@ offboarding — not that every Mattermost feature exists.
 
 SAML, LDAP, real MFA, compliance export, legal hold, plugin framework, OAuth2
 apps, web video capture, call recording, i18n, full Mattermost parity,
-multi-region, Kubernetes-as-a-hard-requirement (Helm is conditional in E5).
+multi-region, Kubernetes/Helm (Compose is the only supported deployment path).
 
 These features must be **advertised as unsupported** (ADR-010), never faked.
 
@@ -49,7 +49,7 @@ These features must be **advertised as unsupported** (ADR-010), never faked.
 | Enterprise auth | Not built in this program; remove claims |
 | MFA | Not built; advertised unsupported |
 | Video calls | Keep audio-only; correct the README claim |
-| Deployment | Compose is the supported path; Helm conditional |
+| Deployment | Compose is the supported path; Helm/Kubernetes is **not planned** (decision 2026-12-13) |
 | i18n | Later |
 | Data retention | Global job only; per-team/channel deferred |
 
