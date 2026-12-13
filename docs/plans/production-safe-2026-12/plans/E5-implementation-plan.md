@@ -27,7 +27,7 @@ changes, replacing Compose, or carrying trace context across the wire protocol.
 
 | Task | Actual state | Required change |
 |---|---|---|
-| T1 | prod Compose builds all three Rust services; Postgres/Redis tag-only; no limits; frontend/push-proxy lack prod healthchecks; `.env.example` lacks `POSTGRES_PASSWORD`; docs say `--build` and curl port 3000 | Published images, digest pins, limits, healthchecks, complete env, corrected docs, static + smoke checks |
+| T1 | prod Compose builds all three Rust services; Postgres/Redis tag-only; no limits; frontend/push-proxy lack prod healthchecks; `.env.example` lacks `POSTGRES_PASSWORD`; docs say `--build` and curl port 3000 | Published images, digest pins, limits, healthchecks, complete env, corrected docs, static + smoke checks (split T1a/T1b) |
 | T2 | release publishes unsigned, unscanned images; SPDX SBOMs generated after publication; no cosign, Trivy, provenance or in-repo secret scan; no dry-run; `main`/`nightly` aliases advance unscanned | All-service scan barrier before tags (release + promotion), secret scan, index signing before release tags, immutable dry-run |
 | T3 | JSON fmt logging only; no OTLP; `request_span!` unused; HTTP RED metrics defined but never recorded; `/metrics` and `/stats` public; no alerts/dashboards/SLOs | Optional OTLP, request-id propagation (HTTP→WS and email outbox), route-normalised RED, token auth, alert rules, dashboard, SLOs |
 | T4 | migrations run at startup under sqlx's advisory lock; no expand/contract policy; no upgrade-with-data rehearsal; runbook claims an unshipped three-node zero-downtime roll; rollback is image-pin only | Maintenance-window policy, N→N+1 rehearsal with data, rollback rehearsal, honest runbook |
@@ -45,7 +45,8 @@ changes, replacing Compose, or carrying trace context across the wire protocol.
   with `RUSTCHAT_VERSION` defaulting to the repository `VERSION`. A static
   checker fails if the default drifts from `VERSION`, if a `build:` block is
   reintroduced, if a base image lacks a digest, or if a healthcheck/limit is
-  missing.
+  missing. `scripts/bump-version.sh` updates that default in the same change as
+  the other version files, so a release bump cannot leave CI red.
 - **D3 — T2a scan barrier before every tag.** The `build` matrix pushes
   per-platform digests. A `security` job needs the whole `build` matrix and
   scans every platform digest for all three services with Trivy
@@ -123,21 +124,22 @@ changes, replacing Compose, or carrying trace context across the wire protocol.
 | Wave | Task | Branch | Why |
 |---|---|---|---|
 | 0 | T6 + this plan | `prod-safe/E5/T6-helm-decision` | Records the deployment decision and plan before implementation |
-| 1 | T1 | `prod-safe/E5/T1-prod-compose` | Defines the image/env/deployment contract and CI aggregate member |
-| 2 | T2a | `prod-safe/E5/T2a-image-scan` | Rebases on T1's CI aggregate changes |
-| 3 | T2b | `prod-safe/E5/T2b-image-signing` | Builds on T2a's scan barrier |
-| 4 | T3a1a | `prod-safe/E5/T3a1a-request-id` | Request correlation |
-| 4 | T3a1b | `prod-safe/E5/T3a1b-otlp-outbox` | OTLP + outbox correlation; after T3a1a |
-| 5 | T3a2 | `prod-safe/E5/T3a2-red-metrics` | Uses T3a1a's middleware |
-| 6 | T3b | `prod-safe/E5/T3b-observability-assets` | Uses the metric labels from T3a2 |
-| 7 | T4 | `prod-safe/E5/T4-upgrade-rollback` | Uses T1's deployment shape and T3 metric names |
-| 8 | T5a | `prod-safe/E5/T5a-backup-drill` | Extends the maintenance-window procedure |
-| 8 | T5b | `prod-safe/E5/T5b-dr-docs` | Documents T5a's executed drill |
-| 9 | T7a | `prod-safe/E5/T7a-runbook-fixes` | Fixes docs against the final procedures |
-| 10 | T7b | `prod-safe/E5/T7b-runbook-checker` | Verifies the corrected commands |
+| 1 | T1a | `prod-safe/E5/T1a-compose-images` | Defines the image/env/checker contract |
+| 2 | T1b | `prod-safe/E5/T1b-ci-compose` | Wires CI validation/smoke and docs |
+| 3 | T2a | `prod-safe/E5/T2a-image-scan` | Rebases on T1b's CI aggregate changes |
+| 4 | T2b | `prod-safe/E5/T2b-image-signing` | Builds on T2a's scan barrier |
+| 5 | T3a1a | `prod-safe/E5/T3a1a-request-id` | Request correlation |
+| 5 | T3a1b | `prod-safe/E5/T3a1b-otlp-outbox` | OTLP + outbox correlation; after T3a1a |
+| 6 | T3a2 | `prod-safe/E5/T3a2-red-metrics` | Uses T3a1a's middleware |
+| 7 | T3b | `prod-safe/E5/T3b-observability-assets` | Uses the metric labels from T3a2 |
+| 8 | T4 | `prod-safe/E5/T4-upgrade-rollback` | Uses T1a/T1b's deployment shape and T3 metric names |
+| 9 | T5a | `prod-safe/E5/T5a-backup-drill` | Extends the maintenance-window procedure |
+| 9 | T5b | `prod-safe/E5/T5b-dr-docs` | Documents T5a's executed drill |
+| 10 | T7a | `prod-safe/E5/T7a-runbook-fixes` | Fixes docs against the final procedures |
+| 11 | T7b | `prod-safe/E5/T7b-runbook-checker` | Verifies the corrected commands |
 
-All tasks are sequential: T1 and T2a both touch the CI aggregate/gate tests, and
-the remaining tasks share middleware, runbook or CI files. Each branch is
+All tasks are sequential: T1a/T1b and T2a all touch the CI aggregate/gate tests,
+and the remaining tasks share middleware, runbook or CI files. Each branch is
 updated onto `main` after the previous merge. Every PR is reviewed by a review
 subagent before creation and by the required code owner before merge.
 
@@ -157,13 +159,11 @@ support; T6 recorded as not planned.
 
 **Risk:** standard.
 
-### E5-T1 — Production Compose hardening
+### E5-T1a — Production Compose images and hardening checker
 
-**Files (10):** `docker-compose.prod.yml`, `.env.example`,
+**Files (5):** `docker-compose.prod.yml`, `.env.example`,
 `scripts/check-compose-hardening.sh` (new),
-`scripts/test-compose-hardening.sh` (new), `.github/workflows/ci.yml`,
-`scripts/test-gate-propagation.sh`, `docs/deployment.md`, `docs/quickstart.md`,
-`docs/admin/installation.md`, `docs/development/ci-gates.md`.
+`scripts/test-compose-hardening.sh` (new), `scripts/bump-version.sh`.
 
 **Changes:**
 
@@ -174,35 +174,58 @@ support; T6 recorded as not planned.
    add the RustFS version label next to its existing digest.
 3. Add CPU/memory limits to every service and healthchecks for frontend and
    push-proxy; keep Postgres/Redis/RustFS ports unpublished.
-4. Add `POSTGRES_PASSWORD` and every prod-required public endpoint to
-   `.env.example`; document Redis as internal-only without auth (no published
-   port, no default credential). Do not invent a default secret.
-5. Update deployment/quickstart/installation docs to
-   `docker compose -f docker-compose.prod.yml pull` then `up -d`; remove
-   `--build`; replace port-3000 checks with 8080/8443 and the health endpoint.
-6. `scripts/check-compose-hardening.sh` statically enforces the above and the
+4. Add `POSTGRES_PASSWORD`, `RUSTCHAT_VERSION`/`RUSTCHAT_IMAGE_PREFIX` and every
+   prod-required public endpoint to `.env.example`; document Redis as
+   internal-only without auth (no published port, no default credential).
+5. `scripts/check-compose-hardening.sh` statically enforces the above and the
    `RUSTCHAT_VERSION`/`VERSION` match; `scripts/test-compose-hardening.sh`
    proves each mutation fails.
-7. `ci.yml` `docker-validate` runs the checker and
+6. `scripts/bump-version.sh` rewrites the `RUSTCHAT_VERSION` default in
+   `docker-compose.prod.yml` alongside the other version files, so the checker
+   never fails on a legitimate version bump.
+
+**Acceptance:** checker tests pass; the prod file renders in CI (T1b); no
+default secret; image default equals `VERSION`.
+
+**Validation:** `bash scripts/test-compose-hardening.sh`;
+`bash scripts/check-compose-hardening.sh`; shellcheck; `git diff --check`.
+Docker is unavailable locally, so `docker compose config` is proven in T1b/CI.
+
+**Risk/approvals:** elevated (deployment model); maintainer.
+
+### E5-T1b — CI compose validation, smoke deploy and deployment docs
+
+**Files (6):** `.github/workflows/ci.yml`, `scripts/test-gate-propagation.sh`,
+`docs/deployment.md`, `docs/quickstart.md`, `docs/admin/installation.md`,
+`docs/development/ci-gates.md`.
+
+**Changes:**
+
+1. `ci.yml` `docker-validate` runs the checker and its test, and
    `docker compose -f docker-compose.prod.yml --profile push config` with a
    complete generated env (including `POSTGRES_PASSWORD`, S3/RustFS keys,
-   push-proxy key, JWT/encryption and site/CORS values). Extend the `docker`
-   path filter to `docker-compose.prod.yml`, `.env.example`, the checker and
-   its test.
-8. Add a `compose-smoke` job that pulls the published `RUSTCHAT_VERSION`
-   images (GHCR login with `GITHUB_TOKEN`, `packages: read`), starts the prod
-   stack on the runner, waits for health, asserts `GET /api/v1/health/live`
-   through the frontend proxy on 8080, and tears the stack down. Add it to the
-   `CI Complete` aggregate (skipped for unrelated paths) and extend
-   `scripts/test-gate-propagation.sh` fixtures plus `ci-gates.md`.
+   push-proxy key, JWT/encryption, site/CORS and admin bootstrap). Extend the
+   `docker` path filter to `docker-compose.prod.yml`, `.env.example`, the
+   checker and its test.
+2. Add a `compose-smoke` job that pulls the published `RUSTCHAT_VERSION`
+   images (GHCR login with `GITHUB_TOKEN`, `packages: read`), starts the stack
+   (`up -d` without the `push` profile, so no Firebase/APNS files are
+   required), waits for health, asserts `GET /api/v1/health/live` through the
+   frontend proxy on 8080, prints diagnostics on failure and always tears down.
+3. Add `compose-smoke` to `CI Complete` (skipped for unrelated paths) and
+   extend `scripts/test-gate-propagation.sh` fixtures and `ci-gates.md`
+   (success/skipped/failure/cancelled/missing).
+4. Update deployment/quickstart/installation docs to
+   `docker compose -f docker-compose.prod.yml pull` then `up -d`; remove
+   `--build`; replace port-3000 checks with 8080/8443 and the health endpoint;
+   keep the Kubernetes-unsupported wording intact.
 
 **Acceptance:** config validation with `--profile push` and the full env;
 checker tests pass; the smoke job passes on a clean runner; gate-propagation
 tests pass; docs no longer instruct `--build` or port 3000 for prod.
 
-**Validation:** `bash scripts/test-compose-hardening.sh`;
-`bash scripts/test-gate-propagation.sh`; actionlint;
-`docker compose ... config` and the smoke job in CI; targeted docs checks.
+**Validation:** `bash scripts/test-gate-propagation.sh`; actionlint; computed
+compose config and smoke job in CI; targeted docs checks.
 
 **Risk/approvals:** elevated (deployment model); maintainer. Paths are outside
 the backend/frontend agent contracts, so the orchestrator executes this task.

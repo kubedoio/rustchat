@@ -13,22 +13,34 @@ design lives in `plans/E5-implementation-plan.md`.
 
 ## Tasks
 
-### E5-T1 — Production Compose hardening
+### E5-T1a — Production Compose images and hardening checker
 - **Scope:** `docker-compose.prod.yml`, `.env.example`,
   `scripts/check-compose-hardening.sh`, `scripts/test-compose-hardening.sh`,
-  `.github/workflows/ci.yml`, `scripts/test-gate-propagation.sh`,
+  `scripts/bump-version.sh`.
+- **Deliverable:** prod compose references published release images (no
+  `build:`), Postgres/Redis/RustFS pinned by version+digest, resource limits,
+  healthchecks for every service, a complete `.env.example`, and no default
+  secrets. The static checker enforces the contract; the version bump script
+  keeps the image default in sync with `VERSION`.
+- **Tests:** static hardening checker plus mutation tests; bump-script default
+  update covered by the checker in the bump PR.
+- **Risk:** elevated (deployment model).
+- **Approvals:** maintainer.
+
+### E5-T1b — CI compose validation, smoke deploy and deployment docs
+- **Scope:** `.github/workflows/ci.yml`, `scripts/test-gate-propagation.sh`,
   `docs/deployment.md`, `docs/quickstart.md`, `docs/admin/installation.md`,
   `docs/development/ci-gates.md`.
-- **Deliverable:** prod compose references published release images (no
-  `build:`), Postgres/Redis pinned by version+digest, resource limits,
-  healthchecks for every service, a complete `.env.example`, and no default
-  secrets. Deployment docs use `pull`/`up` and the published ports.
+- **Deliverable:** CI validates the prod Compose file with `--profile push` and
+  a complete env, runs the hardening checker and its tests, and a path-filtered
+  `compose-smoke` job pulls the published images, starts the stack, probes
+  health and tears down. Docs use `pull`/`up`, published ports/images and the
+  `--profile push` option.
 - **Tests:** `docker compose -f docker-compose.prod.yml --profile push config`
-  with a complete generated env; static hardening checker plus mutation tests;
-  a clean-runner `compose-smoke` job that pulls the published images and passes
-  the health probe, wired into `CI Complete` with gate-propagation fixtures.
+  in CI; clean-runner smoke deploy; gate-propagation fixtures for the
+  `CI Complete` member.
 - **Risk:** elevated (deployment model).
-- **Approvals:** maintainer (deployment model).
+- **Approvals:** maintainer.
 
 ### E5-T2a — Image scanning and secret scanning
 - **Scope:** `.github/workflows/docker-build-push.yml`,
@@ -229,7 +241,8 @@ design lives in `plans/E5-implementation-plan.md`.
 
 ## Exit checklist
 
-- [ ] T1 prod compose hardened
+- [ ] T1a prod compose images + checker
+- [ ] T1b compose validation/smoke + docs
 - [ ] T2a image scan + secret scan gated
 - [ ] T2b signed/attested images and dry-run
 - [ ] T3a1a request correlation (HTTP/WS)
