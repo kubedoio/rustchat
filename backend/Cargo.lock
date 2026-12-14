@@ -1072,9 +1072,9 @@ dependencies = [
 
 [[package]]
 name = "chrono"
-version = "0.4.45"
+version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "js-sys",
@@ -1727,9 +1727,9 @@ dependencies = [
 
 [[package]]
 name = "email-encoding"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f690ae2169f2ceb3f45b28b6fcd8fa16839f2f5c8818546774b9425f5f71004"
+checksum = "3a39e1f97267413d1585683852a5abb1dd99046e53ad175512f193565a1edc2b"
 dependencies = [
  "base64 0.23.1",
  "memchr",
@@ -2792,9 +2792,9 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "lettre"
-version = "0.11.25"
+version = "0.11.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15000d8223b52e56d577590183331413c0ef732ebdd9c9b6aebce15824aba899"
+checksum = "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3139,9 +3139,9 @@ dependencies = [
 
 [[package]]
 name = "nostr"
-version = "0.45.9"
+version = "0.45.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2080f2b2e2546c1824cc3d370ce3b986549a4d2fa13a75199af3d316d1591a1c"
+checksum = "61e233a6b2d9fefae074aaf44b9affa77945047a58f0c56c003030015d2f5bf5"
 dependencies = [
  "base64 0.22.1",
  "bech32",
@@ -4509,7 +4509,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6283,7 +6283,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
