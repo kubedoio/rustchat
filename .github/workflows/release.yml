@@ -21,11 +21,12 @@ jobs:
   gate:
     name: Release Gate
     runs-on: ubuntu-latest
-    # The gate runs with --wait (bounded 1800s default timeout) because a tag
-    # pushed shortly after merge can race required checks that are still
-    # running on the tagged commit (e.g. Security/CodeQL). Leave headroom for
-    # polling/fetch overhead on top of the wait budget.
-    timeout-minutes: 40
+    # The gate waits because a tag pushed shortly after merge races checks that
+    # are still running on the tagged commit (e.g. Security/CodeQL). The v0.6.0
+    # gate failed this way: CodeQL Analysis took 30m46s and `Security Complete`
+    # landed 6s after the default 1800s budget expired, so the release needed a
+    # rerun. Wait 45 minutes instead and keep the job timeout above the budget.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -44,7 +45,8 @@ jobs:
             --required "Security Complete" \
             --required "dco-check" \
             --required "Backend Integration Tests" \
-            --wait
+            --wait \
+            --wait-timeout 2700
 
   validate:
     name: Validate release
