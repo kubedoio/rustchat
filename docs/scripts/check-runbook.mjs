@@ -1371,7 +1371,7 @@ function main() {
     [
       "published-ports",
       "published production ports",
-      (ctx) => checkPublishedPorts(ctx, read),
+      checkPublishedPorts,
     ],
     ["required-env", "first-time .env recipe coverage", checkRequiredEnv],
     ["env-example", ".env.example coverage", checkEnvExample],
