@@ -5,7 +5,7 @@ use axum::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         State,
     },
-    http::HeaderMap,
+    http::{Extensions, HeaderMap},
     middleware,
     response::Response,
     routing::get,
@@ -14,6 +14,7 @@ use axum::{
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::Duration;
+use tracing::Instrument;
 
 use super::AppState;
 use crate::api::v4::websocket::map_envelope_to_mm;
@@ -43,11 +44,18 @@ async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    // Read the id from request extensions rather than the task-local: the
+    // upgrade callback runs in a new task that does not inherit task-locals.
+    let request_id = websocket_core::handshake_correlation_id(&extensions)
+        .unwrap_or_else(|| "unknown".to_string());
+
     let requested_protocol = websocket_core::requested_protocol(&headers);
     let token = websocket_core::resolve_auth_token(&headers, requested_protocol.as_deref());
 
     tracing::info!(
+        request_id = %request_id,
         "WS Handshake - Token present: {}, Protocol: {:?}",
         token.is_some(),
         requested_protocol
@@ -55,14 +63,24 @@ async fn ws_handler(
 
     let auth = match websocket_core::validate_auth_context(token.as_deref(), &state).await {
         Ok(Some(auth)) => auth,
-        Ok(None) => return reject(401),
-        Err(error) => return reject(error.status_code().as_u16()),
+        Ok(None) => {
+            tracing::debug!(request_id = %request_id, "WS Handshake rejected: no authentication token");
+            return reject(401);
+        }
+        Err(error) => {
+            tracing::warn!(
+                request_id = %request_id,
+                status = error.status_code().as_u16(),
+                "WS Handshake rejected: authentication failed"
+            );
+            return reject(error.status_code().as_u16());
+        }
     };
 
     // Check user is active and not deleted
     if let Err(err) = crate::auth::middleware::ensure_user_access_active(&state, auth.user_id).await
     {
-        tracing::warn!(user_id = %auth.user_id, error = %err, "WS Handshake failed: user inactive or deleted");
+        tracing::warn!(request_id = %request_id, user_id = %auth.user_id, error = %err, "WS Handshake failed: user inactive or deleted");
         return reject(err.status_code().as_u16());
     }
 
@@ -70,6 +88,11 @@ async fn ws_handler(
         .await
         .is_err()
     {
+        tracing::warn!(
+            request_id = %request_id,
+            user_id = %auth.user_id,
+            "WS Handshake rejected: connection limit exceeded"
+        );
         return Response::builder()
             .status(429)
             .body("Too many connections".into())
@@ -80,7 +103,17 @@ async fn ws_handler(
         .await
         .unwrap_or_else(|_| "Unknown".to_string());
 
-    let mut response = ws.on_upgrade(move |socket| handle_socket(socket, auth, username, state));
+    // The connection outlives the HTTP request, so carry the correlation id in
+    // a per-connection span instead of relying on the request span.
+    let connection_span = tracing::info_span!(
+        "ws.connection",
+        request_id = %request_id,
+        user_id = %auth.user_id,
+        connection_id = tracing::field::Empty,
+    );
+    let mut response = ws.on_upgrade(move |socket| {
+        handle_socket(socket, auth, username, state).instrument(connection_span)
+    });
 
     // Spec compliance: if client requested a protocol, we MUST return it
     if let Some(p) = requested_protocol {
@@ -122,6 +155,7 @@ async fn handle_socket(
         .add_connection_with_close(user_id, username.clone(), auth.sid, close_tx)
         .await;
     let connection_id_str = connection_id.to_string();
+    tracing::Span::current().record("connection_id", connection_id_str.as_str());
     websocket_core::register_presence_connection(&state, user_id, &connection_id_str).await;
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;

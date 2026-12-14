@@ -464,6 +464,17 @@ pub fn requested_protocol(headers: &HeaderMap) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
+/// Correlation id for a WebSocket handshake.
+///
+/// The request-id middleware inserts the id into request extensions; the
+/// task-local is only a fallback for handshake code that did not extract the
+/// extensions. The upgrade callback runs in a new task, so callers must keep
+/// the returned value and attach it to the connection span themselves.
+pub fn handshake_correlation_id(extensions: &axum::http::Extensions) -> Option<String> {
+    crate::middleware::request_id::request_id_from_extensions(extensions)
+        .or_else(crate::middleware::request_id::current_request_id)
+}
+
 pub fn normalize_auth_token(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("undefined") {
