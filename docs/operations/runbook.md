@@ -340,7 +340,7 @@ labelling. Every query below uses those labels.
 
 | Metric | Query | Alert Threshold |
 |--------|-------|-----------------|
-| Error Rate | `sum(rate(rustchat_http_requests_total{status="5xx"}[5m]))` | > 1% of total |
+| Error Rate | `sum(rate(rustchat_http_requests_total{status="5xx"}[5m])) / sum(rate(rustchat_http_requests_total[5m]))` (recording rule `rustchat:http_5xx_ratio:rate5m`) | > 1% of total |
 | Latency p99 | `histogram_quantile(0.99, sum by (le) (rate(rustchat_http_request_duration_seconds_bucket[5m])))` | > 500ms |
 | Slowest routes | `topk(5, histogram_quantile(0.99, sum by (le, route) (rate(rustchat_http_request_duration_seconds_bucket[5m]))))` | Per-route SLO |
 | In-flight requests | `rustchat_http_active_connections` | Host capacity |
@@ -348,8 +348,8 @@ labelling. Every query below uses those labels.
 | DB Pool Saturation | `rustchat_db_pool_saturation_ratio` | > 0.8 |
 | WS Connections | `rustchat_websocket_active_connections` | Per-node limit |
 | Circuit Breaker | `rustchat_circuit_breaker_state_changes_total` | Any state change |
-| RAG Indexing Duration | `rustchat_rag_indexing_duration_seconds` | Sustained increase |
-| RAG Search Duration | `rustchat_rag_search_duration_seconds` | p99 > 500ms |
+| RAG Indexing Duration | `histogram_quantile(0.95, sum by (le) (rate(rustchat_rag_indexing_duration_seconds_bucket[5m])))` | Sustained increase |
+| RAG Search Duration | `histogram_quantile(0.99, sum by (le) (rate(rustchat_rag_search_duration_seconds_bucket[5m])))` | p99 > 500ms |
 
 ### Health Checks
 
@@ -498,6 +498,10 @@ docker compose -f docker-compose.prod.yml restart backend frontend
 ### P2: High Error Rate
 
 **Symptoms**: > 5% 5xx errors
+
+Confirm the ratio, not the raw rate:
+`sum(rate(rustchat_http_requests_total{status="5xx"}[5m])) / sum(rate(rustchat_http_requests_total[5m])) > 0.05`
+(this is what `RustchatHttp5xxRateCritical` evaluates).
 
 ```bash
 # 1. Identify error types
