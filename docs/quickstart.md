@@ -32,13 +32,23 @@ docker compose up -d --build
 
 That's it. The stack builds and starts in the background.
 
-For a production-oriented single-host deployment, use:
+For a production-oriented single-host deployment, use the published-image Compose file:
 
 ```bash
-docker compose -f docker-compose.prod.yml up -d --build
+# Set required secrets and public URLs in .env first, then pin the release:
+# RUSTCHAT_VERSION=0.5.1
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+# Optional push sidecar (FCM/APNs):
+# docker compose -f docker-compose.prod.yml --profile push pull
+# docker compose -f docker-compose.prod.yml --profile push up -d
 ```
 
-See [Deployment Guide](deployment.md) before exposing the service publicly.
+Unlike the development stack, the production file does not build locally: it
+pulls the `ghcr.io/kubedoio/rustchat` images for the `RUSTCHAT_VERSION` tag and
+exposes the web UI on port `8080` (API health through
+`http://localhost:8080/api/v1/health/live`). See
+[Deployment Guide](deployment.md) before exposing the service publicly.
 
 ### What the setup script does
 
@@ -75,6 +85,9 @@ RUSTFS_SECRET_KEY=rustchat-local-secret
 # First admin user (created automatically on first startup)
 RUSTCHAT_ADMIN_USER=admin@rustchat.local
 RUSTCHAT_ADMIN_PASSWORD=changeme-strong-password
+
+# Bundled PostgreSQL password (required by docker-compose.prod.yml)
+POSTGRES_PASSWORD=changeme-strong-postgres-password
 ```
 
 > **Evaluation only:** The example values above are safe for local testing. For production, generate cryptographically random secrets.

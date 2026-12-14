@@ -56,6 +56,30 @@ For a quick local or small-scale setup:
    ```
    This starts the backend, frontend, PostgreSQL, Redis, and RustFS.
 
+### Production Images with Docker Compose
+For a production-oriented single-host deployment, use `docker-compose.prod.yml`.
+It runs published release images instead of building from source:
+
+```bash
+cp .env.example .env
+# Set every required secret and public URL (see section 4), then pin the release:
+# RUSTCHAT_VERSION=0.5.1
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+# Optional push sidecar (FCM/APNs):
+# docker compose -f docker-compose.prod.yml --profile push pull
+# docker compose -f docker-compose.prod.yml --profile push up -d
+```
+
+- Images are `${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-<service>:${RUSTCHAT_VERSION:-<VERSION>}`
+  for `backend`, `frontend`, and `push-proxy`. `RUSTCHAT_VERSION` defaults to
+  the repository `VERSION` file.
+- PostgreSQL, Redis, and RustFS are pinned by version tag and digest and publish
+  no host ports.
+- The web UI is served on port `8080`; verify with
+  `curl -fsS http://localhost:8080/api/v1/health/live`.
+- Every service has explicit CPU/memory limits in the Compose file.
+
 ### Deployment Targets
 
 #### Kubernetes (self-managed, no official chart)
@@ -107,10 +131,10 @@ We recommend using **Nginx**, **Traefik**, or **Caddy** for TLS termination and 
 
 ```
 ┌─────────────────┐     HTTPS      ┌─────────────────┐     HTTP       ┌─────────────────┐
-│   Web Browser   │───────────────▶│  Reverse Proxy  │───────────────▶│  RustChat API   │
-│                 │                │  (TLS Termination)               │   (Port 3000)   │
+│   Web Browser   │───────────────▶│  Reverse Proxy  │───────────────▶│ RustChat Web    │
+│                 │                │  (TLS Termination)               │  (Port 8080)    │
 └─────────────────┘                └─────────────────┘                └─────────────────┘
-       https://chat.example.com         proxy_pass http://rustchat:3000
+       https://chat.example.com         proxy_pass http://frontend:8080
 ```
 
 ### CORS Configuration Behind Proxy
