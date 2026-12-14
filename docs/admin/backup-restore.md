@@ -337,18 +337,29 @@ fi
 
 # 5. Reconcile the dump's files rows with the mirrored object keys. This is the
 #    guard for online mode and also catches a half-empty local snapshot; a
-#    matching count alone cannot detect a swapped or missing object. Refuse to
-#    write last-success unless the key sets are identical.
+#    matching count alone cannot detect a swapped or missing object. Every row
+#    that references S3 must have its object in the snapshot. Orphan objects
+#    (an interrupted upload left an object without a row) are reported, not
+#    fatal: they do not make the recovery point incomplete and retention
+#    cleans them up, so refusing to back up would be a self-inflicted outage.
 docker compose -f "${COMPOSE_FILE}" exec -T postgres \
-  psql -U rustchat -d rustchat -Atc "SELECT key FROM files ORDER BY key" \
+  psql -U rustchat -d rustchat -Atc \
+  "SELECT key FROM files WHERE backend = 's3' ORDER BY key" \
   > "${OBJ_DIR}/.db-keys"
 ( cd "${OBJ_DIR}/${BUCKET}" && find . -type f -printf '%P\n' | sort ) \
   > "${OBJ_DIR}/.object-keys"
-if ! diff -u "${OBJ_DIR}/.db-keys" "${OBJ_DIR}/.object-keys" \
-  > "${OBJ_DIR}/.reconcile.diff"; then
-  sed -n '1,40p' "${OBJ_DIR}/.reconcile.diff" >&2
-  echo "files rows and mirrored objects disagree; refusing this recovery point" >&2
+comm -23 "${OBJ_DIR}/.db-keys" "${OBJ_DIR}/.object-keys" \
+  > "${OBJ_DIR}/.missing-objects"
+if [[ -s "${OBJ_DIR}/.missing-objects" ]]; then
+  sed -n '1,40p' "${OBJ_DIR}/.missing-objects" >&2
+  echo "files rows reference objects missing from the snapshot; refusing this recovery point" >&2
   exit 1
+fi
+comm -13 "${OBJ_DIR}/.db-keys" "${OBJ_DIR}/.object-keys" \
+  > "${OBJ_DIR}/.orphan-objects"
+orphan_count="$(wc -l < "${OBJ_DIR}/.orphan-objects" | tr -d '[:space:]')"
+if [[ "${orphan_count}" != "0" ]]; then
+  echo "note: ${orphan_count} object(s) have no files row (orphans; not fatal)"
 fi
 
 # 6. Manifest: the dump checksum and the reconciled destination count.
