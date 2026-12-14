@@ -46,10 +46,9 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::{
     extract::DefaultBodyLimit,
-    extract::MatchedPath,
     http::Request,
     http::{HeaderValue, Method},
-    Router,
+    middleware, Router,
 };
 use tower_http::{
     catch_panic::CatchPanicLayer,
@@ -58,7 +57,6 @@ use tower_http::{
     cors::{Any, CorsLayer},
     trace::TraceLayer,
 };
-use tracing::Level;
 
 /// Handle panics by converting them to 500 responses
 fn handle_panic(
@@ -141,10 +139,11 @@ pub use crate::state::AppState;
 
 /// Build the main application router.
 ///
-/// Pure composition: routes, request body limits, middleware (panic
-/// catching, compression, security headers, tracing, CORS). The state (and
-/// everything it references — databases, providers, workers) is constructed
-/// by [`crate::bootstrap::build_application`] before this is called.
+/// Pure composition: routes, request body limits, middleware (request
+/// correlation, panic catching, compression, security headers, tracing, CORS).
+/// The state (and everything it references — databases, providers, workers) is
+/// constructed by [`crate::bootstrap::build_application`] before this is
+/// called.
 pub fn build_router(state: AppState) -> Router {
     // CORS configuration
     let cors = build_cors_layer(&state.config);
@@ -216,23 +215,13 @@ pub fn build_router(state: AppState) -> Router {
         .layer(CompressionLayer::new())
         .layer(SecurityHeadersLayer::new(security_config))
         .layer(
+            // The `http.request` span — including the correlation id — is
+            // created by the request-id middleware, which is layered outside
+            // this one so the id is known before the span opens. TraceLayer
+            // still drives the response/failure callbacks, but it must not
+            // open a second request span, hence the disabled span.
             TraceLayer::new_for_http()
-                .make_span_with(|request: &Request<Body>| {
-                    let matched_path = request
-                        .extensions()
-                        .get::<MatchedPath>()
-                        .map(MatchedPath::as_str)
-                        .unwrap_or("<unknown>");
-                    // Do not log the raw URI: paths such as
-                    // /api/v4/hooks/<token> embed credentials. matched_path is
-                    // the route template (e.g. /api/v4/hooks/{token}).
-                    tracing::span!(
-                        Level::INFO,
-                        "http.request",
-                        method = %request.method(),
-                        matched_path = matched_path
-                    )
-                })
+                .make_span_with(|_request: &Request<Body>| tracing::Span::none())
                 .on_request(|_request: &Request<Body>, _span: &tracing::Span| {
                     tracing::debug!("request started");
                 })
@@ -260,5 +249,11 @@ pub fn build_router(state: AppState) -> Router {
                 ),
         )
         .layer(cors)
+        // Outermost: every response — CORS, auth, panic and unmatched-route
+        // responses included — carries the resolved correlation id, and the
+        // inner `http.request` span already carries it as a field.
+        .layer(middleware::from_fn(
+            crate::middleware::request_id::middleware,
+        ))
         .with_state(state)
 }
