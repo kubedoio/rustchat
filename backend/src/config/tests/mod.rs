@@ -51,6 +51,63 @@ fn test_auth_session_enforcement_parses_env() {
 }
 
 #[test]
+fn test_metrics_token_env_override() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let minimal = || -> Config {
+        serde_json::from_str(
+            r#"{"database_url":"postgres://x:x@localhost/x","jwt_secret":"s","encryption_key":"k"}"#,
+        )
+        .expect("minimal config")
+    };
+
+    std::env::remove_var("RUSTCHAT_METRICS_TOKEN");
+    let mut config = minimal();
+    config.apply_metrics_env_overrides();
+    assert!(
+        config.security.metrics_token.is_none(),
+        "metrics token must have no default"
+    );
+
+    std::env::set_var("RUSTCHAT_METRICS_TOKEN", "  metrics-token-for-test  "); // pragma: allowlist secret
+    let mut config = minimal();
+    config.apply_metrics_env_overrides();
+    assert_eq!(
+        config.security.metrics_token.as_deref(),
+        Some("metrics-token-for-test"),
+        "surrounding whitespace must be trimmed"
+    );
+
+    std::env::set_var("RUSTCHAT_METRICS_TOKEN", "   ");
+    let mut config = minimal();
+    config.apply_metrics_env_overrides();
+    assert!(
+        config.security.metrics_token.is_none(),
+        "a blank token must behave like an unset one (routes 404)"
+    );
+
+    // The token must never reach a log line or error report through `Debug`.
+    std::env::set_var("RUSTCHAT_METRICS_TOKEN", "super-secret-scrape-token"); // pragma: allowlist secret
+    let mut config = minimal();
+    config.apply_metrics_env_overrides();
+    let rendered = format!("{:?}", config.security);
+    assert!(
+        !rendered.contains("super-secret-scrape-token"),
+        "Debug output must not contain the metrics token: {rendered}"
+    );
+    assert!(
+        rendered.contains("<redacted>"),
+        "Debug output must mark the token as redacted: {rendered}"
+    );
+    let whole_config = format!("{config:?}");
+    assert!(
+        !whole_config.contains("super-secret-scrape-token"),
+        "the whole config's Debug output must not contain the metrics token"
+    );
+
+    std::env::remove_var("RUSTCHAT_METRICS_TOKEN");
+}
+
+#[test]
 fn test_retention_job_defaults() {
     let config = RetentionJobConfig::default();
     assert!(!config.orphan_scan_enabled);

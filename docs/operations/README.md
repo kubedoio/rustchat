@@ -6,6 +6,7 @@ This section contains operational runbooks and procedures for running RustChat i
 
 ### Runbooks
 - [Operations Runbook](./runbook.md) - Common operational tasks and procedures
+- [Runbook Verification Evidence](./runbook-verification.md) - What was executed for each procedure and what depends on CI
 - [Docs Site Deployment](./docs-site-deployment.md) - CI/CD deployment for `docs.rustchat.io`
 
 ### Topics Covered
@@ -38,15 +39,20 @@ This section contains operational runbooks and procedures for running RustChat i
 
 ### Health Checks
 ```bash
-# Backend liveness (process is up)
-curl http://localhost:3000/api/v1/health/live
+# Backend liveness (through the published frontend proxy)
+curl http://localhost:8080/api/v1/health/live
 
 # Backend readiness (database, Redis, S3, migrations)
-curl http://localhost:3000/api/v1/health/ready
+curl http://localhost:8080/api/v1/health/ready
 
 # Full stack (through the frontend/Nginx proxy)
 curl http://localhost:8080/api/v4/system/ping
 ```
+
+The development `docker-compose.yml` also publishes the backend directly on
+`http://localhost:3000` for debugging; the production file publishes only
+`8080` (plus `8443` for calls), so the health endpoints above go through the
+frontend proxy.
 
 ### Log Locations
 ```

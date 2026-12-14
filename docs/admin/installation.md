@@ -41,7 +41,8 @@ RustChat follows a modern, decoupled architecture designed for speed and horizon
 ## 3. Installation & Deployment
 
 ### Quick Start with Docker Compose
-For a quick local or small-scale setup:
+For a quick local or small-scale setup, the development Compose file
+(`docker-compose.yml`) builds the images locally:
 
 1. **Clone the Repo:**
    ```bash
@@ -52,9 +53,11 @@ For a quick local or small-scale setup:
    Copy `.env.example` to `.env` and adjust the variables.
 3. **Launch Services:**
    ```bash
+   # docker-compose.yml — builds from source
    docker compose up -d
    ```
-   This starts the backend, frontend, PostgreSQL, Redis, and RustFS.
+   This starts the backend, frontend, PostgreSQL, Redis, and RustFS, and
+   publishes the backend on `3000` for local debugging.
 
 ### Production Images with Docker Compose
 For a production-oriented single-host deployment, use `docker-compose.prod.yml`.
@@ -155,6 +158,11 @@ RUSTCHAT_CORS_ALLOWED_ORIGINS=https://chat.example.com
 
 ### Nginx Example Config
 
+Point the proxy at the **frontend** service — the published Compose stack exposes
+only the frontend on port `8080`, and the frontend serves the SPA and proxies
+`/api/*` to the backend internally. The backend's port `3000` is container-internal
+and is not published.
+
 Crucially, ensure your proxy supports WebSockets:
 ```nginx
 server {
@@ -165,7 +173,9 @@ server {
     ssl_certificate_key /path/to/key.pem;
     
     location / {
-        proxy_pass http://rustchat_backend;  # Internal HTTP backend
+        # Frontend container published by docker-compose.prod.yml (8080:8080).
+        # It serves the SPA and proxies /api/* to backend:3000 internally.
+        proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";

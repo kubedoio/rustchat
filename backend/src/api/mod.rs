@@ -83,6 +83,7 @@ fn handle_panic(
 
 use crate::config::Config;
 use crate::middleware::security_headers::{cors_compatible_config, SecurityHeadersLayer};
+use crate::telemetry::metrics;
 
 fn parse_cors_allowed_origins(raw: &str) -> Vec<HeaderValue> {
     raw.split(',')
@@ -156,7 +157,7 @@ pub fn build_router(state: AppState) -> Router {
     // API v1 routes with appropriate body limits
     // Routes that don't handle file uploads get smaller limits
     let api_v1 = Router::new()
-        .nest("/health", health::router())
+        .nest("/health", health::router(state.clone()))
         .nest(
             "/auth",
             auth::router(state.clone()).layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT)),
@@ -255,5 +256,12 @@ pub fn build_router(state: AppState) -> Router {
         .layer(middleware::from_fn(
             crate::middleware::request_id::middleware,
         ))
+        // Outermost still: RED metrics (`rustchat_http_requests_total`,
+        // `rustchat_http_request_duration_seconds`) plus the in-flight gauge.
+        // Sitting outside `CatchPanicLayer` means panics are observed as the
+        // 500 the client actually received; sitting on the router (not a
+        // route-specific layer) means unmatched requests are counted on the
+        // bounded `unmatched` route label.
+        .layer(middleware::from_fn(metrics::http_metrics_middleware))
         .with_state(state)
 }

@@ -6,6 +6,7 @@ use anyhow::anyhow;
 use serde::Deserialize;
 
 pub mod security;
+pub use security::SecurityConfig;
 
 mod realtime_replay;
 
@@ -683,63 +684,6 @@ fn default_db_pool_max_lifetime() -> u64 {
         .unwrap_or(1800)
 }
 
-/// Security policy configuration
-#[derive(Debug, Clone, Deserialize)]
-pub struct SecurityConfig {
-    /// OAuth token delivery method. Only `cookie` is supported.
-    #[serde(default = "default_oauth_token_delivery")]
-    pub oauth_token_delivery: String,
-
-    /// Enable global rate limiting for auth endpoints
-    #[serde(default = "default_rate_limit_enabled")]
-    pub rate_limit_enabled: bool,
-
-    /// Rate limit: requests per minute per IP for auth endpoints
-    #[serde(default = "default_rate_limit_auth_per_minute")]
-    pub rate_limit_auth_per_minute: u32,
-
-    /// Rate limit: WebSocket connection attempts per minute per IP
-    #[serde(default = "default_rate_limit_ws_per_minute")]
-    pub rate_limit_ws_per_minute: u32,
-
-    /// Trusted reverse-proxy addresses/CIDRs whose `X-Forwarded-For` /
-    /// `X-Real-IP` headers are honored for per-IP rate limiting. When empty
-    /// (the default), forwarding headers are ignored and the immediate peer
-    /// address is used, so a directly-reachable client cannot spoof its IP to
-    /// bypass throttling. Example: ["127.0.0.1", "10.0.0.0/8"].
-    #[serde(default)]
-    pub trusted_proxies: Vec<String>,
-}
-
-impl Default for SecurityConfig {
-    fn default() -> Self {
-        Self {
-            oauth_token_delivery: default_oauth_token_delivery(),
-            rate_limit_enabled: default_rate_limit_enabled(),
-            rate_limit_auth_per_minute: default_rate_limit_auth_per_minute(),
-            rate_limit_ws_per_minute: default_rate_limit_ws_per_minute(),
-            trusted_proxies: Vec::new(),
-        }
-    }
-}
-
-fn default_oauth_token_delivery() -> String {
-    // Secure-by-default: one-time code exchange flow.
-    "cookie".to_string()
-}
-
-fn default_rate_limit_enabled() -> bool {
-    true
-}
-
-fn default_rate_limit_auth_per_minute() -> u32 {
-    10
-}
-
-fn default_rate_limit_ws_per_minute() -> u32 {
-    30
-}
-
 /// Cloudflare Turnstile configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct TurnstileConfig {
@@ -1032,6 +976,23 @@ impl Config {
         Ok(())
     }
 
+    /// Populate the `/metrics` + `/stats` bearer token.
+    ///
+    /// `RUSTCHAT_METRICS_TOKEN` is read explicitly (rather than through the
+    /// `config` crate's nested-key mapping) so the documented name maps to
+    /// exactly one field. Empty values are treated as unset, which keeps both
+    /// routes returning `404` instead of exposing them with an empty secret.
+    fn apply_metrics_env_overrides(&mut self) {
+        if let Ok(raw) = std::env::var("RUSTCHAT_METRICS_TOKEN") {
+            let trimmed = raw.trim();
+            self.security.metrics_token = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+    }
+
     /// Populate agent runtime credentials from the environment.
     ///
     /// Keeps the historically supported variable names:
@@ -1102,6 +1063,7 @@ impl Config {
         settings.apply_retention_env_overrides()?;
         settings.apply_realtime_replay_env_overrides()?;
         settings.apply_auth_env_overrides()?;
+        settings.apply_metrics_env_overrides();
         settings.apply_agent_env_overrides()?;
         settings.apply_integrations_env_overrides()?;
 

@@ -14,6 +14,11 @@ RUN npm run build
 # Production stage
 FROM openresty/openresty:alpine@sha256:99b32fe3e411c98033114dd471440fb702992d0953ce8b6e6b5c016285ac2ab9
 
+# Pick up patched Alpine packages (OpenSSL, expat, libxml2, brotli, ...) so the
+# published image stays clear of the image scan barrier in
+# docker-build-push.yml even when the pinned index is older than the fixes.
+RUN apk upgrade --no-cache
+
 # Create a dedicated non-root user and group for running the frontend server.
 RUN addgroup -S rustchat && adduser -S rustchat -G rustchat
 

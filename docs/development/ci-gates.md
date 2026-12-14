@@ -27,7 +27,7 @@ status-check contexts pass:
 
 | Context | Workflow | Proven property |
 |---|---|---|
-| `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, production compose smoke, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
+| `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, production compose smoke, release build, migration matrix (RI-C07), backup/restore + object recovery evidence (P006) |
 | `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review, gitleaks secret scan, image/secret scanning policy |
 | `Backend Integration Tests` | `integration.yml` (always-running gate) | backend integration suite on backend/compose changes; fails closed when a required suite is skipped, failed, cancelled, or missing |
 | `Compatibility Complete` | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift, documented mobile paths missing from the router |
@@ -38,7 +38,9 @@ The required set is `CI Complete`, `Security Complete`,
 applied to live `main` protection on 2026-12-13 (RI-C06) and
 `scripts/verify-protection.sh` passes against the live repository; see
 [`docs/github-protection.md`](../github-protection.md) for the verification
-record.
+record. `Upgrade Rehearsal` is path-filtered/scheduled evidence and is **not** a
+member of `CI Complete` or any required context
+([details](#upgrade-rehearsal-not-a-ci-complete-member)).
 
 `Backend Integration Tests` is the stable merge context from `integration.yml`
 (RI-C06). The workflow starts on every pull request, but the heavy
@@ -77,6 +79,71 @@ path-filtered, not an opt-out.
 against the real files, and renders
 `docker compose -f docker-compose.prod.yml --profile push config` with a
 complete generated `.env`.
+
+### Upgrade Rehearsal (not a `CI Complete` member)
+
+`ci.yml` runs an `Upgrade Rehearsal` job on pull requests whose change filter
+matches the upgrade surface:
+
+- `backend/migrations/**`
+- `scripts/upgrade-rehearsal.sh`, `scripts/test-upgrade-rehearsal.sh`
+- `docs/operations/runbook.md`, `docs/release-process.md`, `docs/deployment.md`,
+  `docs/admin/installation.md`
+- `docker-compose.prod.yml`, `docker/backend.Dockerfile`
+- `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`
+
+The job always runs `bash scripts/test-upgrade-rehearsal.sh` first (database
+free: argument/env validation, version/port/downtime parsing, exact image-ref
+resolution and fail-closed stubs). It then builds the HEAD backend image, tags
+it `upgrade-rehearsal-backend:0.0.0-head`
+(`RUSTCHAT_UPGRADE_TARGET_IMAGE`), logs in to GHCR read-only, and runs
+`scripts/upgrade-rehearsal.sh` with the published base
+`ghcr.io/kubedoio/rustchat-backend:0.5.1` (`RUSTCHAT_UPGRADE_BASE_IMAGE`):
+pinned Postgres/Redis/RustFS, base → HEAD, seeded user/channel/message, a
+pre-upgrade dump, measured stop → target-ready downtime, seeded-data and
+migration-count assertions, a smoke request, then dump restore and base-image
+restart. The two image references are independent, so the local
+`RUSTCHAT_IMAGE_PREFIX=upgrade-rehearsal` used to tag the build never becomes
+the base pull target. The run fails when the outage exceeds
+`RUSTCHAT_UPGRADE_MAX_DOWNTIME_SECONDS` (default 120 seconds). The summary and
+log directory are uploaded as an artifact.
+
+`nightly.yml` runs the same script on every scheduled `main` run, so the
+procedure is proven even when no upgrade-related paths changed, and uploads the
+summary/log artifact.
+
+`Upgrade Rehearsal` is deliberately **not** a member of the `CI Complete`
+aggregate and is not a required merge context. It needs Docker images, a
+database, the container network and a wall-clock timing budget, so it is slower
+and less deterministic than the static/unit jobs; making it merge-required
+would put every PR behind an image build and a real Compose stack. It is
+change-level feedback plus scheduled evidence, while the existing required
+contexts and their counts are unchanged. No `CI_COMPLETE`/aggregate wiring was
+added, so `scripts/test-gate-propagation.sh` keeps its existing member set.
+
+### DR Drill (nightly, not a gate member)
+
+`nightly.yml` runs a `DR Drill` job on every scheduled `main` run with **no**
+path filter. It provisions the same tag-pinned PostgreSQL 16 image and the
+digest-pinned RustFS service container as the merge-time `Backup Restore` job, runs the database-free drill
+tests (`scripts/test-dr-consistency-check.sh`), then executes
+`scripts/dr-consistency-check.sh`: seed a scratch database and two objects,
+mirror to the backup target, delete the primary source object, corrupt the
+secondary, restore from the backup, and verify size, sha256 and the `files`
+rows. It fails closed on a missing object, an empty backup, checksum drift, a
+mismatched row or an unreachable endpoint, and uploads the log, summary and
+mirrored backup as a `dr-drill` artifact.
+
+The drill is evidence for the documented **RPO 24 hours**, which holds only when
+the operator's daily job runs both the database dump and the object mirror
+([backup and restore](../admin/backup-restore.md)). Like `Upgrade Rehearsal`, it
+is deliberately **not** a `CI Complete` member and not a required merge context:
+it needs a real object store, a database and wall-clock time, so it is scheduled
+evidence rather than per-PR feedback. Gate membership and the required contexts
+are unchanged. A measured local run on 2026-12-14 (PostgreSQL 16.16,
+digest-pinned RustFS `1.0.0-alpha.99`, pinned `mc`) reported 6/6 checks passed;
+the result and environment are recorded in
+[backup and restore](../admin/backup-restore.md#measured-drill-result-2026-12-14).
 
 ### Secret Scan (`Security Complete` member)
 
@@ -246,6 +313,71 @@ python3 tools/mm-compat/check_contract_schemas.py \
 The compat tooling unit tests exercise the same negative cases:
 `python3 -m unittest discover -s tools/mm-compat/tests`.
 
+### Observability endpoints
+
+`backend/tests/observability.rs` runs in the `Backend Integration Suite` (part
+of the required `Backend Integration Tests` context) and enforces the
+operational-surface contract:
+
+| Route | Access |
+|---|---|
+| `/api/v1/health/live`, `/api/v1/health/ready` | public, unchanged |
+| `/api/v1/health/metrics` (Prometheus), `/api/v1/health/stats` (JSON) | `Authorization: Bearer $RUSTCHAT_METRICS_TOKEN` |
+
+When `RUSTCHAT_METRICS_TOKEN` is unset both operational routes return `404`
+rather than `401`, so an unconfigured deployment does not advertise them.
+With a token configured, a missing or wrong credential returns `401` with a
+`WWW-Authenticate: Bearer` challenge, and scrapes must send the bearer header.
+The same test file asserts that parameterised routes are labelled by router
+template (one bounded label set, never the raw URI) and that a `/metrics`
+scrape refreshes the DB-pool gauges. This changes no API contract beyond
+authentication of those two operational routes.
+
+### Observability asset checker (non-member)
+
+`deploy/observability/` contains deploy-only Prometheus recording/alerting
+rules, an Alertmanager example, a Grafana dashboard and a scrape README. None
+of it is wired into the application; the assets are examples an operator copies
+into their own Prometheus/Grafana stack.
+
+`scripts/check-observability-assets.sh` is a fail-closed static checker for
+those assets. It validates YAML/JSON syntax, asserts that every metric
+referenced by `rules.yml`, `alerts.yml` or the dashboard is registered in
+`backend/src/telemetry/metrics.rs` (histogram `_bucket`/`_sum`/`_count` names
+map to the base name), requires the stable `${DS_PROMETHEUS}` datasource
+variable with no hard-coded UID, requires the named alerts to carry
+`severity`, `for` and a `runbook_url`, and requires the scrape README to carry
+the Bearer-token/404/401 and Alertmanager guidance. It also checks the
+PromQL shape used by these assets: `status` must use an exact class value
+(not `status=~"5.."`), `histogram_quantile` must aggregate with
+`sum by (le, ...)`, selector and aggregation labels must exist on the
+referenced metric family, and alert annotation placeholders must be produced
+by the alert expression.
+`scripts/test-observability-assets.sh` is its database-free mutation suite:
+23 cases cover a renamed/missing metric, recording-rule drift, a
+`status=~"5.."` selector, a `histogram_quantile` without `sum by (le)`, a
+selector/aggregation label missing from the metric family, an annotation
+referencing a dropped label, invalid YAML/JSON, a malformed rule group, a
+hard-coded datasource UID, missing alerts/severity/`for`/runbook, missing auth
+guidance, a missing Alertmanager sample, an undocumented readiness gap and a
+missing rules file.
+
+The checker and its tests are also run locally as:
+
+```bash
+bash scripts/check-observability-assets.sh
+bash scripts/test-observability-assets.sh
+```
+
+The observability asset checker is **not** a required `CI Complete` member:
+no new job or required status-check context is added, and the `ci-complete`
+`needs:` list is unchanged. It runs as additional steps inside the existing
+`Repository Integrity` job, so a regression surfaces through that
+already-required member without changing gate membership. The readiness alert
+is intentionally absent from `alerts.yml` because the backend exports no
+readiness metric; the documented fallback (external blackbox probe) is covered
+by the checker so the gap cannot silently turn into an invented metric name.
+
 ## Promotion gate
 
 Required before a moving development alias (`main`, `nightly`, `nightly-*`) or
@@ -306,7 +438,7 @@ exact candidate commit. Enforced by `.github/workflows/release.yml`:
 | version/changelog validation | VERSION/Cargo.toml/package.json/CHANGELOG agreement |
 | alias policy (`scripts/check-alias-policy.sh`) | prereleases cannot move `X.Y`/`latest`; promotions serialize |
 | migration upgrade matrix (RI-C07, P006) | empty→HEAD and latest-stable→HEAD readiness |
-| restore evidence (P006) | `Restore Evidence (P006)` in `release.yml` runs `scripts/backup-restore-check.sh` on the exact `v*.*.*` tag regardless of changed paths; image publication and the GitHub Release depend on it |
+| restore + object evidence (P006, D9) | `Restore Evidence (P006)` in `release.yml` runs `scripts/backup-restore-check.sh --with-objects` on the exact `v*.*.*` tag regardless of changed paths, proving the database dump/restore and an object round trip; image publication and the GitHub Release depend on it |
 | image scan barrier (E5-T2a) | `docker-release` calls `docker-build-push.yml` with `scan: true`; every service platform digest is Trivy-scanned (HIGH/CRITICAL, fixed only) before `merge` creates the staging index. A failed scan blocks signing and therefore both `image-evidence` and the GitHub Release |
 | image signing and provenance (E5-T2b) | `docker-release` defers tags; `image-sign` calls `docker-sign.yml`, which re-scans the staged index, signs and attests the index digest keyless, and applies every tag with `crane tag` only after all services verified. `image-evidence` needs `image-sign` and the GitHub Release needs `image-evidence`, so an unsigned or mismatched digest cannot be released. Tags may be applied only when `crane digest` equals the signed index digest and `cosign verify`/`verify-attestation` pass on the final tag |
 | Buzz deterministic compatibility (RI-C08, P007) | **Planned — not yet enforced in the release gate.** No Buzz compatibility job exists in `release.yml` or `ci.yml` at this revision. |
@@ -320,18 +452,24 @@ repository-critical column readiness checks. The upgrade base follows the
 repository `VERSION` file (default `v<version>`), so it moves with each
 release; `MIGRATION_MATRIX_TAG` remains an explicit override.
 
-Backup/restore recovery evidence (P006) is proven at two levels. For
-change-level feedback, the path-filtered `Backup Restore` job in `ci.yml` runs
-`scripts/backup-restore-check.sh` on every change to `backend/migrations/**`,
-the script, or the CI workflow. Independently, the `Restore Evidence (P006)`
-job in `release.yml` runs the same check on every `v*.*.*` tag push, against
-the exact tagged commit, regardless of which paths changed; `docker-release`
-and the GitHub Release job depend on it, so a failed restore blocks the
-release. The check applies all migrations, seeds representative data, takes a
-custom-format `pg_dump`, restores it into a fresh database, and asserts that
-schema objects, sqlx migration bookkeeping, row counts, content checksums, and
-referential integrity are identical after the round trip — the same procedure
-documented for operators in `docs/operations/runbook.md`.
+Backup/restore recovery evidence (P006) is proven at three levels and covers
+both recovery legs (database and objects). For change-level feedback, the
+path-filtered `Backup Restore` job in `ci.yml` runs
+`scripts/backup-restore-check.sh --with-objects` on every change to
+`backend/migrations/**`, the drill scripts, or the CI workflow, against a
+tag-pinned PostgreSQL 16 image and the digest-pinned RustFS service container. Independently, the
+`Restore Evidence (P006)` job in `release.yml` runs the same check on every
+`v*.*.*` tag push, against the exact tagged commit, regardless of which paths
+changed; `docker-release` and the GitHub Release job depend on it, so a failed
+restore blocks the release. On a schedule, the nightly `DR Drill` (above) runs
+`scripts/dr-consistency-check.sh` on every `main` revision. The database leg
+applies all migrations, seeds representative data, takes a custom-format
+`pg_dump`, restores it into a fresh database, and asserts that schema objects,
+sqlx migration bookkeeping, row counts, content checksums, and referential
+integrity are identical after the round trip. The object leg seeds an object and
+its `files` row, restores the dump, and re-fetches the object to compare size and
+sha256 — the same procedure documented for operators in
+`docs/operations/runbook.md` and `docs/admin/backup-restore.md`.
 
 Buzz deterministic compatibility (RI-C08, P007) is **planned but not yet
 enforced**: at this revision neither `release.yml` nor `ci.yml` contains a Buzz
@@ -352,6 +490,14 @@ scripts/test-migration-matrix-diagnostics.sh
 # Both run in the `Image Security Policy` job in security.yml.
 scripts/check-image-security-policy.sh
 scripts/test-image-security-policy.sh
+
+# Database-free upgrade/rollback rehearsal validation (the real rehearsal runs
+# path-filtered in ci.yml and nightly on main).
+scripts/test-upgrade-rehearsal.sh
+
+# Database-free DR drill validation (the real object drill runs in nightly.yml;
+# the CI `Backup Restore` job runs the object round trip).
+scripts/test-dr-consistency-check.sh
 ```
 
 `scripts/test-gate-propagation.sh` runs in CI as part of the

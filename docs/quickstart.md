@@ -16,7 +16,8 @@ Get RustChat running locally in under 5 minutes.
 
 ## One-Command Start
 
-The fastest way to evaluate RustChat:
+The fastest way to evaluate RustChat. These commands use the **development**
+Compose file, `docker-compose.yml`, which builds the images from source:
 
 ```bash
 # 1. Clone and enter the repository
@@ -26,13 +27,13 @@ cd rustchat
 # 2. Run the automated setup (creates .env, starts dependencies, installs tools)
 ./scripts/dev-setup.sh
 
-# 3. Start all services
+# 3. Start all services from docker-compose.yml (builds locally)
 docker compose up -d --build
 ```
 
 That's it. The stack builds and starts in the background.
 
-For a production-oriented single-host deployment, use the published-image Compose file:
+For a production-oriented single-host deployment, use the published-image Compose file. These commands use `docker-compose.prod.yml` and **never** `--build` (the file has no `build:` sections):
 
 ```bash
 # Set required secrets and public URLs in .env first, then pin the release:
@@ -64,7 +65,7 @@ exposes the web UI on port `8080` (API health through
 ```bash
 cp .env.example .env
 # Edit .env and set required secrets (see below)
-docker compose up -d --build
+docker compose up -d --build          # docker-compose.yml (development)
 ```
 
 ## Required Secrets
@@ -94,12 +95,22 @@ POSTGRES_PASSWORD=changeme-strong-postgres-password
 
 ## Access the Application
 
+The table shows the **development** stack (`docker-compose.yml`). The production
+file (`docker-compose.prod.yml`) publishes only the frontend on `8080` (plus
+`8443/tcp` and `8443/udp` for calls), and its API is reached through the frontend
+proxy on that same port.
+
 | Service | URL | Description |
 |---------|-----|-------------|
 | **Web UI** | http://localhost:8080 | Main application |
-| **API** | http://localhost:3000 | REST API and WebSocket |
-| **API Health** | http://localhost:3000/api/v1/health/live | Liveness probe |
-| **RustFS Console** | http://localhost:9001 | S3-compatible storage UI |
+| **API** | http://localhost:8080/api/v1 | REST API (through the frontend proxy) |
+| **WebSocket** | ws://localhost:8080/api/v4/websocket | Realtime socket (only this path is upgraded by the frontend proxy) |
+| **API Health** | http://localhost:8080/api/v1/health/live | Liveness probe (public) |
+| **RustFS Console** | http://localhost:9001 | S3-compatible storage UI (development stack only) |
+
+The development file also publishes the backend directly on
+`http://localhost:3000` for debugging; nothing in the production stack is served
+from that port on the host.
 
 ### First Login
 
@@ -109,6 +120,9 @@ After the backend starts (wait for `docker compose logs -f backend` to show "Ser
 - **Password:** The value you set for `RUSTCHAT_ADMIN_PASSWORD`
 
 ## Check Service Status
+
+The following use the development `docker-compose.yml` (the default Compose
+file); add `-f docker-compose.prod.yml` for the production stack.
 
 ```bash
 # View all containers
@@ -124,7 +138,7 @@ docker compose logs -f
 ## Stop the Environment
 
 ```bash
-# Stop all containers (keeps data)
+# Stop all containers (keeps data), docker-compose.yml
 docker compose down
 
 # Stop and remove all data (full reset)
@@ -148,9 +162,9 @@ Check logs: `docker compose logs backend`
   - **Cause:** `.env` file is missing or the keys are empty.
   - **Fix:** Run `./scripts/dev-setup.sh` to initialize `.env` or run `cp .env.example .env` and edit `.env` to populate the secrets.
 - **Port conflicts:**
-  - **Symptom:** `Error starting userland proxy: listen tcp 0.0.0.0:3000: bind: address already in use` or similar for ports 8080, 5432, 6379, or 9000.
-  - **Cause:** Another local service (e.g. host Postgres, Redis, or Node.js) is already running and listening on that port.
-  - **Fix:** Identify and stop the conflicting service using `lsof -i :<port>` or edit the port mappings in `docker-compose.yml` (e.g. changing host port `3000:3000` to `3001:3000`).
+  - **Symptom:** `Error starting userland proxy: listen tcp 127.0.0.1:3000: bind: address already in use` or similar for ports `8080`, `5432`, `6379`, `9000` or `9001`.
+  - **Cause:** Another local service (e.g. host Postgres, Redis, or Node.js) is already listening on that port. Only the development `docker-compose.yml` publishes these ports; the production file publishes just `8080` and `8443`, so a `3000` conflict cannot come from `docker-compose.prod.yml`.
+  - **Fix:** Identify and stop the conflicting service with `lsof -i :<port>`, or change the host side of the mapping in `docker-compose.yml` (for example `"${RUSTCHAT_BIND_HOST:-127.0.0.1}:3001:3000"` for the backend, keeping the container port at `3000`).
 
 ### "Cannot log in — user not found"
 
@@ -158,7 +172,7 @@ The admin user is created **only on first startup**. If you started without `RUS
 
 1. Stop and remove data volumes: `docker compose down -v`
 2. Set `RUSTCHAT_ADMIN_USER` and `RUSTCHAT_ADMIN_PASSWORD` in `.env`
-3. Start: `docker compose up -d --build`
+3. Start: `docker compose up -d --build` (development `docker-compose.yml`)
 
 ### "File uploads fail" or S3 connection errors
 
@@ -174,7 +188,7 @@ The admin user is created **only on first startup**. If you started without `RUS
 
 - **Symptom:** The Web UI displays a connection error/reconnecting message on first page load.
 - **Cause:** The frontend container has started but the backend is still running migrations or waiting for Postgres.
-- **Fix:** Check backend logs via `docker compose logs -f backend`. Once you see `Server running on 0.0.0.0:3000`, refresh your browser.
+- **Fix:** Check backend logs via `docker compose logs -f backend`. The backend logs `Server running on 0.0.0.0:3000` from **inside its container** — `3000` is not published by the production file; the browser reaches the API through the frontend proxy on `8080`. Once that line appears, refresh your browser.
 
 ## Next Steps
 

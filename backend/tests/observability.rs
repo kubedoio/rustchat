@@ -568,3 +568,280 @@ fn worker_reads_valid_trace_context_and_falls_back_for_invalid() {
         drop(span);
     }
 }
+
+// =============================================================================
+// Metrics authentication and RED label cardinality (E5-T3a2)
+// =============================================================================
+
+/// Token configured for these tests; deliberately low entropy so secret
+/// scanners do not treat it as a credential. // pragma: allowlist secret
+const METRICS_TOKEN: &str = "metrics-token-for-observability-tests";
+
+fn health_url(app: &common::TestApp, endpoint: &str) -> String {
+    format!("{}/api/v1/health/{endpoint}", app.address)
+}
+
+async fn spawn_app_with_metrics_token(token: Option<&str>) -> common::TestApp {
+    let mut config = common::test_config();
+    config.security.metrics_token = token.map(str::to_owned);
+    common::spawn_app_with_config(config).await
+}
+
+fn metrics_family<'a>(
+    families: &'a [prometheus::proto::MetricFamily],
+    name: &str,
+) -> &'a prometheus::proto::MetricFamily {
+    families
+        .iter()
+        .find(|family| family.name() == name)
+        .unwrap_or_else(|| panic!("metric family {name} is not registered"))
+}
+
+fn metric_label<'a>(metric: &'a prometheus::proto::Metric, name: &str) -> Option<&'a str> {
+    metric
+        .get_label()
+        .iter()
+        .find(|pair| pair.name() == name)
+        .map(|pair| pair.value())
+}
+
+async fn assert_public_probes(app: &common::TestApp) {
+    let live = app
+        .api_client
+        .get(health_url(app, "live"))
+        .send()
+        .await
+        .expect("liveness request failed");
+    assert_eq!(
+        live.status(),
+        StatusCode::OK,
+        "/live must stay public regardless of metrics auth"
+    );
+
+    let ready = tokio::time::timeout(
+        Duration::from_secs(60),
+        app.api_client.get(health_url(app, "ready")).send(),
+    )
+    .await
+    .expect("readiness request timed out")
+    .expect("readiness request failed");
+    assert!(
+        ready.status() == StatusCode::OK || ready.status() == StatusCode::SERVICE_UNAVAILABLE,
+        "/ready must stay public and unchanged, got {}",
+        ready.status()
+    );
+}
+
+/// The pool gauges are process-global, so a successful `/metrics` or `/stats`
+/// scrape in any test can overwrite the sentinels another test just wrote.
+/// Every test that performs an authorized scrape takes this lock.
+async fn metrics_scrape_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
+#[tokio::test]
+async fn metrics_and_stats_require_the_configured_bearer_token() {
+    let _scrape = metrics_scrape_lock().await;
+    let app = spawn_app_with_metrics_token(Some(METRICS_TOKEN)).await;
+
+    for endpoint in ["metrics", "stats"] {
+        let missing = app
+            .api_client
+            .get(health_url(&app, endpoint))
+            .send()
+            .await
+            .unwrap_or_else(|err| panic!("{endpoint} request failed: {err}"));
+        assert_eq!(
+            missing.status(),
+            StatusCode::UNAUTHORIZED,
+            "/{endpoint} without a token must be rejected"
+        );
+        assert_eq!(
+            missing
+                .headers()
+                .get("www-authenticate")
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer"),
+            "/{endpoint} must advertise the Bearer scheme"
+        );
+
+        let wrong = app
+            .api_client
+            .get(health_url(&app, endpoint))
+            .bearer_auth("not-the-configured-token")
+            .send()
+            .await
+            .unwrap_or_else(|err| panic!("{endpoint} request failed: {err}"));
+        assert_eq!(
+            wrong.status(),
+            StatusCode::UNAUTHORIZED,
+            "/{endpoint} with a wrong token must be rejected"
+        );
+
+        let authorized = app
+            .api_client
+            .get(health_url(&app, endpoint))
+            .bearer_auth(METRICS_TOKEN)
+            .send()
+            .await
+            .unwrap_or_else(|err| panic!("{endpoint} request failed: {err}"));
+        assert_eq!(
+            authorized.status(),
+            StatusCode::OK,
+            "/{endpoint} with the configured token must succeed"
+        );
+    }
+
+    assert_public_probes(&app).await;
+}
+
+#[tokio::test]
+async fn metrics_and_stats_are_hidden_when_the_token_is_unset() {
+    let _scrape = metrics_scrape_lock().await;
+    let app = spawn_app_with_metrics_token(None).await;
+
+    for endpoint in ["metrics", "stats"] {
+        let response = app
+            .api_client
+            .get(health_url(&app, endpoint))
+            .send()
+            .await
+            .unwrap_or_else(|err| panic!("{endpoint} request failed: {err}"));
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "/{endpoint} must not advertise its existence without a configured token"
+        );
+
+        // Even a presented credential must not turn the route back on.
+        let with_bearer = app
+            .api_client
+            .get(health_url(&app, endpoint))
+            .bearer_auth(METRICS_TOKEN)
+            .send()
+            .await
+            .unwrap_or_else(|err| panic!("{endpoint} request failed: {err}"));
+        assert_eq!(with_bearer.status(), StatusCode::NOT_FOUND);
+    }
+
+    assert_public_probes(&app).await;
+}
+
+#[tokio::test]
+async fn metrics_scrape_refreshes_the_db_pool_gauges() {
+    let _scrape = metrics_scrape_lock().await;
+    let app = spawn_app_with_metrics_token(Some(METRICS_TOKEN)).await;
+
+    // Sentinels that only a live refresh can overwrite. `/stats` is not called
+    // first: the scrape itself must do the work.
+    rustchat::telemetry::metrics::DB_POOL_SATURATION.set(-1.0);
+    rustchat::telemetry::metrics::DB_CONNECTIONS_ACTIVE.set(i64::MAX);
+
+    let response = app
+        .api_client
+        .get(health_url(&app, "metrics"))
+        .bearer_auth(METRICS_TOKEN)
+        .send()
+        .await
+        .expect("metrics scrape failed");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await.expect("metrics body");
+
+    for name in [
+        "rustchat_db_pool_saturation_ratio",
+        "rustchat_db_connections_active",
+    ] {
+        assert!(
+            body.contains(name),
+            "/metrics must expose {name} after refreshing pool gauges"
+        );
+    }
+
+    let saturation = rustchat::telemetry::metrics::DB_POOL_SATURATION.get();
+    assert!(
+        (0.0..=1.0).contains(&saturation),
+        "a scrape must overwrite the sentinel with a real saturation ratio, got {saturation}"
+    );
+    let active = rustchat::telemetry::metrics::DB_CONNECTIONS_ACTIVE.get();
+    assert!(
+        active < i64::MAX,
+        "a scrape must overwrite the sentinel with a real connection count"
+    );
+}
+
+#[tokio::test]
+async fn parameterised_route_records_one_bounded_label_set() {
+    let app = spawn_app_with_metrics_token(Some(METRICS_TOKEN)).await;
+
+    // Two different ids on the same template: both must collapse onto the
+    // router template, never the raw URI.
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for id in ids {
+        let response = app
+            .api_client
+            .get(format!("{}/api/v1/users/{id}", app.address))
+            .send()
+            .await
+            .expect("user lookup request failed");
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "the probe request is unauthenticated by design"
+        );
+    }
+
+    let families = prometheus::gather();
+    let counter = metrics_family(&families, "rustchat_http_requests_total");
+
+    let series: Vec<_> = counter
+        .get_metric()
+        .iter()
+        .filter(|metric| metric_label(metric, "route") == Some("/api/v1/users/{id}"))
+        .collect();
+    assert_eq!(
+        series.len(),
+        1,
+        "a parameterised route must produce exactly one bounded label set"
+    );
+    assert_eq!(
+        series[0]
+            .get_label()
+            .iter()
+            .map(|pair| pair.name())
+            .collect::<Vec<_>>(),
+        ["method", "route", "status"]
+    );
+    assert_eq!(metric_label(series[0], "method"), Some("GET"));
+    assert_eq!(metric_label(series[0], "status"), Some("4xx"));
+    assert!(
+        series[0]
+            .get_counter()
+            .as_ref()
+            .expect("counter payload")
+            .value()
+            >= 2.0,
+        "both probe requests must land on the template series"
+    );
+
+    let id_labels: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    assert!(
+        counter
+            .get_metric()
+            .iter()
+            .all(|metric| metric_label(metric, "route")
+                .is_some_and(|route| !id_labels.iter().any(|id| route.contains(id)))),
+        "raw URI segments must never be used as a route label"
+    );
+
+    // The histogram must normalise identically.
+    let histogram = metrics_family(&families, "rustchat_http_request_duration_seconds");
+    let hist_series: Vec<_> = histogram
+        .get_metric()
+        .iter()
+        .filter(|metric| metric_label(metric, "route") == Some("/api/v1/users/{id}"))
+        .collect();
+    assert_eq!(hist_series.len(), 1);
+}
