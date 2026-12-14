@@ -684,7 +684,7 @@ fn default_db_pool_max_lifetime() -> u64 {
 }
 
 /// Security policy configuration
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct SecurityConfig {
     /// OAuth token delivery method. Only `cookie` is supported.
     #[serde(default = "default_oauth_token_delivery")]
@@ -709,6 +709,18 @@ pub struct SecurityConfig {
     /// bypass throttling. Example: ["127.0.0.1", "10.0.0.0/8"].
     #[serde(default)]
     pub trusted_proxies: Vec<String>,
+
+    /// Static bearer token guarding the operational `/metrics` and `/stats`
+    /// endpoints.
+    ///
+    /// Env: `RUSTCHAT_METRICS_TOKEN` (read by [`Config::load`] through
+    /// `apply_metrics_env_overrides`). Optional and without a default: when it
+    /// is unset (or empty) both routes return `404 Not Found` so an
+    /// unconfigured deployment never advertises a metrics surface. `/live` and
+    /// `/ready` stay public. Generate with `openssl rand -hex 32`; the value is
+    /// never logged.
+    #[serde(default)]
+    pub metrics_token: Option<String>,
 }
 
 impl Default for SecurityConfig {
@@ -719,7 +731,29 @@ impl Default for SecurityConfig {
             rate_limit_auth_per_minute: default_rate_limit_auth_per_minute(),
             rate_limit_ws_per_minute: default_rate_limit_ws_per_minute(),
             trusted_proxies: Vec::new(),
+            metrics_token: None,
         }
+    }
+}
+
+/// Hand-written so the metrics bearer token can never reach a log line through
+/// a derived `Debug` of the configuration tree.
+impl std::fmt::Debug for SecurityConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecurityConfig")
+            .field("oauth_token_delivery", &self.oauth_token_delivery)
+            .field("rate_limit_enabled", &self.rate_limit_enabled)
+            .field(
+                "rate_limit_auth_per_minute",
+                &self.rate_limit_auth_per_minute,
+            )
+            .field("rate_limit_ws_per_minute", &self.rate_limit_ws_per_minute)
+            .field("trusted_proxies", &self.trusted_proxies)
+            .field(
+                "metrics_token",
+                &self.metrics_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
     }
 }
 
@@ -1032,6 +1066,23 @@ impl Config {
         Ok(())
     }
 
+    /// Populate the `/metrics` + `/stats` bearer token.
+    ///
+    /// `RUSTCHAT_METRICS_TOKEN` is read explicitly (rather than through the
+    /// `config` crate's nested-key mapping) so the documented name maps to
+    /// exactly one field. Empty values are treated as unset, which keeps both
+    /// routes returning `404` instead of exposing them with an empty secret.
+    fn apply_metrics_env_overrides(&mut self) {
+        if let Ok(raw) = std::env::var("RUSTCHAT_METRICS_TOKEN") {
+            let trimmed = raw.trim();
+            self.security.metrics_token = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+    }
+
     /// Populate agent runtime credentials from the environment.
     ///
     /// Keeps the historically supported variable names:
@@ -1102,6 +1153,7 @@ impl Config {
         settings.apply_retention_env_overrides()?;
         settings.apply_realtime_replay_env_overrides()?;
         settings.apply_auth_env_overrides()?;
+        settings.apply_metrics_env_overrides();
         settings.apply_agent_env_overrides()?;
         settings.apply_integrations_env_overrides()?;
 
