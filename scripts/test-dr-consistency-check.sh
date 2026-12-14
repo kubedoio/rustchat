@@ -135,9 +135,16 @@ case "${cmd}" in
     exit 0
     ;;
   rm)
-    while [[ "${1:-}" == "--force" || "${1:-}" == "--recursive" ]]; do shift; done
+    recursive=0
+    while [[ "${1:-}" == "--force" || "${1:-}" == "--recursive" ]]; do
+      [[ "${1}" == "--recursive" ]] && recursive=1
+      shift
+    done
     if is_remote "$1"; then
-      [[ "${STUB_MC_RM_FAIL:-0}" == "1" ]] && exit 1
+      # STUB_MC_RM_FAIL models the EXIT-trap cleanup only. The object restore
+      # evidence also deletes one object with a non-recursive `mc rm`; that
+      # must still run when cleanup is made to fail.
+      [[ "${STUB_MC_RM_FAIL:-0}" == "1" && "${recursive}" == "1" ]] && exit 1
       rm -rf "${store}/$(rel "$1")"
     fi
     exit 0
