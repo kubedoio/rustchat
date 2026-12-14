@@ -234,6 +234,23 @@ perform interpolation.
 
 ### The job script
 
+The default job **quiesces writes** for the duration of the dump and object
+mirror: it stops the `backend` service and starts it again on exit. The frontend
+and push-proxy may stay up, but API requests fail while the backend is down, so
+run the job in a quiet window. A running backend can reconnect mid-dump, upload
+an object after the database dump was taken, or commit a `files` row that the
+mirror never sees; the resulting recovery point would not be internally
+consistent.
+
+If a nightly stop is unacceptable, set `QUIESCE=false` to run online. Online
+mode is **crash-consistent, not application-consistent**: the dump and the
+mirror are taken at different instants. The job therefore reconciles the
+`files` keys in the dumped database against the mirrored object keys and
+refuses to write `last-success` on any mismatch. A mismatch means take another
+recovery point (or quiesce); it is not a snapshot to trust. Even when
+reconciliation passes, a concurrent upload can be missing its bytes, which is
+why quiescing is the default recommendation.
+
 ```bash
 #!/usr/bin/env bash
 # /opt/rustchat/scripts/backup.sh
@@ -242,6 +259,7 @@ set -euo pipefail
 COMPOSE_FILE="${COMPOSE_FILE:-/opt/rustchat/docker-compose.prod.yml}"
 BACKUP_ROOT="${BACKUP_ROOT:-/backups/rustchat}"
 RETENTION_DAYS="${RETENTION_DAYS:-14}"
+QUIESCE="${QUIESCE:-true}"
 BUCKET="${RUSTCHAT_S3_BUCKET:-rustchat-uploads}"
 S3_ENDPOINT_INTERNAL="${S3_ENDPOINT_INTERNAL:-http://rustfs:9000}"
 PROJECT="${COMPOSE_PROJECT_NAME:-$(basename "$(cd "$(dirname "${COMPOSE_FILE}")" && pwd)")}"
@@ -258,14 +276,38 @@ OBJ_DIR="${BACKUP_ROOT}/objects/${STAMP}"
 umask 077
 mkdir -p "${DB_DIR}" "${OBJ_DIR}/${BUCKET}" "${BACKUP_ROOT}"
 
-# 1. Database: custom format via the Compose service. `exec` enters the
+backend_stopped=false
+restart_backend() {
+  local status=$?
+  if [[ "${backend_stopped}" == "true" ]]; then
+    # Always restore service, even when the backup itself failed, without
+    # masking the backup's exit status.
+    docker compose -f "${COMPOSE_FILE}" start backend >/dev/null \
+      || echo "WARN: failed to restart backend after the backup" >&2
+  fi
+  return "${status}"
+}
+trap restart_backend EXIT
+
+# 1. Quiesce application writes (default). PostgreSQL and RustFS stay up so the
+#    dump and the object mirror are taken from the same quiescent state.
+if [[ "${QUIESCE}" == "true" ]]; then
+  if docker compose -f "${COMPOSE_FILE}" ps --services --filter status=running \
+    | grep -qx backend; then
+    docker compose -f "${COMPOSE_FILE}" stop backend
+    backend_stopped=true
+    echo "quiesced: backend stopped for the duration of the backup"
+  fi
+fi
+
+# 2. Database: custom format via the Compose service. `exec` enters the
 #    container, so the unpublished port is not involved.
 DB_FILE="${DB_DIR}/rustchat-${STAMP}.dump"
 docker compose -f "${COMPOSE_FILE}" exec -T postgres \
   pg_dump -U rustchat -Fc -d rustchat > "${DB_FILE}"
 test -s "${DB_FILE}"
 
-# 2. Objects: RustFS is not published either, so mirror from inside the
+# 3. Objects: RustFS is not published either, so mirror from inside the
 #    Compose network with the pinned mc binary bind-mounted from the host.
 docker run --rm --network "${NETWORK}" \
   -v "${OBJ_DIR}:/backup" \
@@ -283,7 +325,7 @@ docker run --rm --network "${NETWORK}" \
       | wc -l | tr -d "[:space:]" > /backup/.source-count
   '
 
-# 3. Verify the destination against the source. An empty bucket is a valid
+# 4. Verify the destination against the source. An empty bucket is a valid
 #    snapshot (a new deployment with no uploads yet), so 0 == 0 passes; a
 #    failed transfer aborts under `set -e` before the marker.
 source_count="$(cat "${OBJ_DIR}/.source-count")"
@@ -293,29 +335,53 @@ if [[ "${object_count}" != "${source_count}" ]]; then
   exit 1
 fi
 
-# 4. Manifest: the dump checksum and the destination count.
+# 5. Reconcile the dump's files rows with the mirrored object keys. This is the
+#    guard for online mode and also catches a half-empty local snapshot; a
+#    matching count alone cannot detect a swapped or missing object. Refuse to
+#    write last-success unless the key sets are identical.
+docker compose -f "${COMPOSE_FILE}" exec -T postgres \
+  psql -U rustchat -d rustchat -Atc "SELECT key FROM files ORDER BY key" \
+  > "${OBJ_DIR}/.db-keys"
+( cd "${OBJ_DIR}/${BUCKET}" && find . -type f -printf '%P\n' | sort ) \
+  > "${OBJ_DIR}/.object-keys"
+if ! diff -u "${OBJ_DIR}/.db-keys" "${OBJ_DIR}/.object-keys" \
+  > "${OBJ_DIR}/.reconcile.diff"; then
+  sed -n '1,40p' "${OBJ_DIR}/.reconcile.diff" >&2
+  echo "files rows and mirrored objects disagree; refusing this recovery point" >&2
+  exit 1
+fi
+
+# 6. Manifest: the dump checksum and the reconciled destination count.
 {
   echo "stamp=${STAMP}"
   echo "database=$(basename "${DB_FILE}")"
   echo "database_sha256=$(sha256sum "${DB_FILE}" | cut -d' ' -f1)"
   echo "bucket=${BUCKET}"
   echo "object_count=${object_count}"
+  echo "quiesced=${QUIESCE}"
 } > "${BACKUP_ROOT}/manifest-${STAMP}.txt"
 cp "${BACKUP_ROOT}/manifest-${STAMP}.txt" "${BACKUP_ROOT}/manifest-latest.txt"
 
-# 5. Off-site copy: the same database + object pairing, to a target outside
-#    this failure domain. `offsite` is a second mc alias (https:// endpoint)
-#    configured on the host.
-mc mirror --overwrite "${DB_DIR}" "offsite/rustchat-db"
-mc mirror --overwrite "${OBJ_DIR}/${BUCKET}" "offsite/rustchat-objects/${BUCKET}"
+# 7. Off-site copy: the same database + object pairing, outside this failure
+#    domain. Each recovery point gets its own timestamped prefix so an older
+#    point is never overwritten. `--remove` makes the mirror authoritative for
+#    that prefix, so an object deleted at the source does not linger off-site.
+#    `offsite` is a second mc alias (https:// endpoint) configured on the host.
+mc cp "${DB_FILE}" "offsite/rustchat-db/${STAMP}/"
+mc mirror --overwrite --remove "${OBJ_DIR}/${BUCKET}" \
+  "offsite/rustchat-objects/${STAMP}/${BUCKET}"
+mc cp "${BACKUP_ROOT}/manifest-${STAMP}.txt" \
+  "offsite/rustchat-manifests/${STAMP}.txt"
 
-# 6. Retention: the same age for both legs, never touching the newest point.
+# 8. Local retention only. Off-site history is not pruned here; enforce weekly
+#    and monthly retention with the target's lifecycle policy (see Retention
+#    requirements). The newest point is today's and is never selected.
 find "${DB_DIR}" -type f -name 'rustchat-*.dump' \
   -mtime "+${RETENTION_DAYS}" -delete
 find "${BACKUP_ROOT}/objects" -mindepth 1 -maxdepth 1 -type d \
   -mtime "+${RETENTION_DAYS}" -exec rm -rf {} +
 
-# 7. Success marker for monitoring (alert when older than 26 hours). It is
+# 9. Success marker for monitoring (alert when older than 26 hours). It is
 #    written only after every leg above succeeded.
 date -u +%Y-%m-%dT%H:%M:%SZ > "${BACKUP_ROOT}/last-success"
 ```
@@ -332,14 +398,32 @@ If the job runs as a non-root user, add `--user "$(id -u):$(id -g)"` to the
 
 ## Retention requirements
 
-Retention is a policy you enforce, not something the scripts decide for you:
+The sample job implements **local retention only**. Off-site retention is a
+policy you must configure on the off-site target: the job cannot know which
+daily points are your weekly/monthly keepers.
 
-- **Minimum on the host:** 14 daily recovery points (database dump + object
-  snapshot), the sample job's default. Do not go below 7 days: one week covers a
-  fault discovered on Monday morning after a bad Friday release.
-- **Minimum off-site:** 4 weekly and 3 monthly recovery points, kept for 12
-  months where regulation requires it. Copy, do not move, so the local retention
-  does not delete the off-site history.
+- **Implemented on the host:** the job deletes local dump files and object
+  snapshot directories older than `RETENTION_DAYS` (default 14) and never
+  selects today's point. Do not go below 7 days: one week covers a fault
+  discovered on Monday morning after a bad Friday release.
+- **Off-site recovery points are append-only:** every run writes a new
+  timestamped prefix (`rustchat-db/<stamp>/`,
+  `rustchat-objects/<stamp>/<bucket>/`, and `rustchat-manifests/<stamp>.txt`)
+  and never overwrites an older one. The job does **not** delete off-site
+  history; without a lifecycle policy that target grows without bound.
+- **Weekly/monthly off-site retention must be enforced separately**, for
+  example 4 weekly and 3 monthly points (12 months where regulation requires
+  it). Use one of:
+  - the target's lifecycle rules (for example an S3 lifecycle policy on the
+    `rustchat-db/` and `rustchat-objects/` prefixes that expires non-keeper
+    objects), or
+  - `mc ilm` where the provider supports prefix-scoped lifecycle rules, or
+  - a reviewed operator prune that keeps the newest point in each weekly and
+    monthly bucket and removes the rest.
+  After the first month, prove the policy with
+  `mc ls --recursive offsite/rustchat-db/` and
+  `mc ls --recursive offsite/rustchat-objects/`; do not claim retention the
+  target does not show.
 - **Never prune the newest recovery point**, even when it is older than the
   policy: an ageing backup is a signal to fix the job, not to delete evidence.
 - **PostgreSQL WAL** (only if you added PITR): retain enough segments to cover
@@ -391,7 +475,7 @@ that host.
 
 | Frequency | Check | Command |
 |---|---|---|
-| Every run | Dump non-empty; the object mirror succeeds and the mirrored file count matches the source count (0 == 0 is a valid empty bucket); manifest written | the daily job above |
+| Every run | Dump non-empty; the object mirror succeeds; `files` keys match the mirrored object keys (0 == 0 is a valid empty bucket); manifest written | the daily job above |
 | Weekly | Dump restores into a fresh database **and** an object round trip | `scripts/backup-restore-check.sh --with-objects` |
 | Quarterly | Mirror → delete source → restore from backup → verify checksums and `files` rows | `scripts/dr-consistency-check.sh` |
 | Quarterly | Restore from the **off-site** copy | the restore procedure below |
@@ -483,46 +567,88 @@ run is green; this document does not assert a CI result that was not observed.
 
 ## Restore procedure: database → objects → reference verification
 
-Run the steps in this order. Do not start the application between steps: the
-backend's startup checks and background tasks will act on a half-restored state.
+Run the steps in this order. The live database is not touched until a scratch
+restore has passed its smoke checks, and the application stays stopped for the
+whole procedure: a running backend can reconnect between the drop and the
+rename, and its startup migrations would race the restore.
 
-**0. Prepare the host**
+**0. Prepare the host and preflight the recovery point**
 
 ```bash
 cd /opt/rustchat
 # .env restored from your secret manager; images pinned to the release you are
-# recovering (RUSTCHAT_VERSION), then start only the dependencies and wait
-# until their healthchecks pass.
+# recovering (RUSTCHAT_VERSION).
+DUMP=/backups/rustchat/db/rustchat-YYYYMMDDTHHMMSSZ.dump
+SNAPSHOT_TS=YYYYMMDDTHHMMSSZ
+
+# Preflight BOTH legs before any destructive command. `pg_restore --list`
+# reads the archive header over stdin and fails on a truncated or corrupt
+# custom-format dump; it never connects to PostgreSQL.
+test -s "$DUMP"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore --list < "$DUMP" > /dev/null
+test -d "/backups/rustchat/objects/${SNAPSHOT_TS}/${BUCKET}" \
+  || { echo "object snapshot ${SNAPSHOT_TS} is missing" >&2; exit 1; }
+
+# Stop the WHOLE application before restoring, then start only the
+# dependencies. A running backend reconnects and writes mid-restore.
 docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml stop backend frontend push-proxy
 docker compose -f docker-compose.prod.yml up -d --wait postgres rustfs
 ```
 
-`postgres` and `rustfs` are the Compose service names; keep the application
-services (`backend`, `frontend`, `push-proxy`) stopped. `--wait` blocks until
+`postgres` and `rustfs` are the Compose service names. `--wait` blocks until
 both healthchecks pass, so the restore never races a booting database.
 
-**1. Database**
+**1. Restore into a scratch database and smoke-check it**
 
 ```bash
-# Stop clients, then recreate an empty database from template0 and restore the
-# custom-format dump with pg_restore --exit-on-error.
+# Never drop the live database before the dump has restored and passed its
+# checks. `rustchat_restore` is scratch: replace it on every attempt.
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "DROP DATABASE IF EXISTS rustchat_restore;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "CREATE DATABASE rustchat_restore OWNER rustchat TEMPLATE template0;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U rustchat -d rustchat_restore --no-owner --no-privileges --exit-on-error \
+  < "$DUMP"
+
+# Smoke-check the restored copy before the swap. The counts must be non-zero
+# for an existing deployment.
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc "SELECT 1"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc \
+  "SELECT count(*) FROM _sqlx_migrations"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc \
+  "SELECT count(*) FROM users"
+```
+
+Only after the scratch restore and smoke checks pass, swap it into place. This
+is the first destructive step:
+
+```bash
+# Terminate connections to the live database, drop it, and rename the verified
+# scratch database into place.
 docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'rustchat' AND pid <> pg_backend_pid();"
 docker compose -f docker-compose.prod.yml exec -T postgres \
-  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c "DROP DATABASE IF EXISTS rustchat;"
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "DROP DATABASE IF EXISTS rustchat;"
 docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
-  "CREATE DATABASE rustchat OWNER rustchat TEMPLATE template0;"
-docker compose -f docker-compose.prod.yml exec -T postgres \
-  pg_restore -U rustchat -d rustchat --no-owner --no-privileges --exit-on-error \
-  < /backups/rustchat/db/rustchat-YYYYMMDDTHHMMSSZ.dump
+  "ALTER DATABASE rustchat_restore RENAME TO rustchat;"
 ```
 
 **2. Objects**
 
 ```bash
-# SNAPSHOT is the objects/<timestamp> directory that matches the dump.
+# SNAPSHOT is the objects/<timestamp> directory that matches the dump. The
+# preflight above already proved it exists; keep the same timestamp as the dump.
 SNAPSHOT=/backups/rustchat/objects/YYYYMMDDTHHMMSSZ
 docker run --rm --network "$NETWORK" \
   -v "${SNAPSHOT}:/backup:ro" \
@@ -602,26 +728,32 @@ curl -fsS http://localhost:8080/api/v1/health/ready
 the email outbox and the embedded migration set are healthy. Then confirm a file
 download from the UI and a channel history page.
 
-### Restore into a fresh database instead of replacing it
+### Rehearse without replacing the live database
 
-The drill scripts always restore into a fresh database with
-`CREATE DATABASE ... TEMPLATE template0` and
-`pg_restore --no-owner --no-privileges`. For a rehearsal, keep the live database
-untouched, restore under a new name, and run the verification queries against
-that name; switch the deployment during a maintenance window only once the
-checks pass.
+The procedure above already restores into `rustchat_restore` before touching
+the live database. For a rehearsal, stop after the scratch restore and smoke
+checks, run the verification queries against `rustchat_restore`, and do not run
+the terminate/drop/rename block. Drop the scratch database when you are done:
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "DROP DATABASE IF EXISTS rustchat_restore;"
+```
 
 ## Backup checklist
 
 - [ ] Environment loaded for the scheduler (systemd `EnvironmentFile` or the
       `set -a; . .env; set +a` wrapper), `.env` mode 600
 - [ ] Daily job runs **both** the `pg_dump -Fc` and the `mc mirror` on the
-      Compose network, and writes a success marker
+      Compose network (quiesced by default), reconciles `files` keys against
+      the mirrored keys, and writes a success marker only on success
 - [ ] Alert when `last-success` is older than 26 hours (RPO 24h depends on it)
 - [ ] Pinned `mc` installed (mounted into the client container); drills use
       their own pinned download or `RUSTCHAT_MC_BIN`
-- [ ] Retention: ≥14 daily recovery points locally, 4 weekly + 3 monthly
-      off-site
+- [ ] Local retention: ≥14 daily recovery points, pruned by the job
+- [ ] Off-site retention: 4 weekly + 3 monthly points enforced by a lifecycle
+      policy or reviewed prune (the sample job only appends new prefixes)
 - [ ] Encryption at rest on the local volume and the off-site target
 - [ ] Off-site traffic over `https://`/SSH; no `mc --insecure`
 - [ ] Off-site copy in a different failure domain, every successful run

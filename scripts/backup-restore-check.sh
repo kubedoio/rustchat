@@ -38,7 +38,9 @@ set -euo pipefail
 # databases are created and dropped; the dump file lives in a mktemp dir.
 # --with-objects writes only under a unique drills/e5-t5a-<run-id>/ prefix in
 # the configured bucket and removes that prefix on exit (success or failure),
-# so the drill leaves no orphan object behind.
+# so the drill leaves no orphan object behind. To prove a real object restore
+# it snapshots the bucket to a temp directory, deletes its own drill object,
+# and mirrors the snapshot back before verifying; no other object is deleted.
 
 WITH_OBJECTS=false
 usage() {
@@ -48,8 +50,9 @@ Usage: scripts/backup-restore-check.sh [--with-objects]
   (no flag)       database dump/restore evidence only; prints an explicit
                   SKIP line for object storage.
   --with-objects  also upload a deterministic object, insert the matching
-                  files row, restore the database and fetch the object back
-                  to compare size and sha256.
+                  files row, snapshot the bucket, delete the live object,
+                  restore it from the snapshot, and fetch it back to compare
+                  size and sha256 against the restored files row.
   -h, --help      show this help.
 
 Environment: PGHOST/PGPORT/PGUSER/PGPASSWORD, MIGRATIONS_DIR,
@@ -453,6 +456,33 @@ verify_object_storage() {
   [[ "${row}" == "${expected}" ]] \
     || fail "restored files row does not match the source (got: ${row:-<missing>})"
   note "PASS restored files row matches uploader, key, size and sha256"
+
+  # Deliberately destructive object restore evidence. The object leg must prove
+  # a real copy, not re-read the still-live upload left behind by setup:
+  #   1. snapshot the bucket after seeding,
+  #   2. delete the live object and assert it is gone (a no-op restore would
+  #      otherwise pass the fetch below),
+  #   3. mirror the snapshot back into the bucket,
+  #   4. verify the fetched bytes and the restored files row as before.
+  # The snapshot lives in this run's temp directory; the EXIT trap removes it.
+  local snapshot_dir="${WORK_DIR}/objects-snapshot"
+  "${MC[@]}" mirror --overwrite "${MC_ALIAS}/${S3_BUCKET}" "${snapshot_dir}" >/dev/null \
+    || fail "failed to snapshot bucket ${S3_BUCKET} before the destructive restore"
+  [[ -f "${snapshot_dir}/${OBJECT_KEY}" ]] \
+    || fail "snapshot does not contain ${OBJECT_KEY}; refusing a no-op restore"
+
+  "${MC[@]}" rm --force "${MC_ALIAS}/${S3_BUCKET}/${OBJECT_KEY}" >/dev/null \
+    || fail "failed to delete live drill object ${OBJECT_KEY}"
+  if "${MC[@]}" stat "${MC_ALIAS}/${S3_BUCKET}/${OBJECT_KEY}" >/dev/null 2>&1; then
+    fail "drill object ${OBJECT_KEY} still exists after delete; restore would be a no-op"
+  fi
+  note "PASS live object deleted before restore (a no-op restore cannot pass)"
+
+  "${MC[@]}" mirror --overwrite "${snapshot_dir}" "${MC_ALIAS}/${S3_BUCKET}" >/dev/null \
+    || fail "failed to restore bucket ${S3_BUCKET} from the snapshot"
+  "${MC[@]}" stat "${MC_ALIAS}/${S3_BUCKET}/${OBJECT_KEY}" >/dev/null 2>&1 \
+    || fail "restored object ${OBJECT_KEY} is missing after the snapshot mirror"
+  note "PASS object restored from the snapshot (deleted, then mirrored back)"
 
   local fetched="${WORK_DIR}/object.restored"
   "${MC[@]}" cp "${MC_ALIAS}/${S3_BUCKET}/${OBJECT_KEY}" "${fetched}" >/dev/null \
