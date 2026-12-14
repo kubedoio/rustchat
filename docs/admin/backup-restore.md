@@ -345,8 +345,8 @@ fi
 docker compose -f "${COMPOSE_FILE}" exec -T postgres \
   psql -U rustchat -d rustchat -Atc \
   "SELECT key FROM files WHERE backend = 's3' ORDER BY key" \
-  > "${OBJ_DIR}/.db-keys"
-( cd "${OBJ_DIR}/${BUCKET}" && find . -type f -printf '%P\n' | sort ) \
+  | LC_ALL=C sort > "${OBJ_DIR}/.db-keys"
+( cd "${OBJ_DIR}/${BUCKET}" && find . -type f -printf '%P\n' | LC_ALL=C sort ) \
   > "${OBJ_DIR}/.object-keys"
 comm -23 "${OBJ_DIR}/.db-keys" "${OBJ_DIR}/.object-keys" \
   > "${OBJ_DIR}/.missing-objects"
