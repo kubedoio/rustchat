@@ -325,15 +325,15 @@ docker manifest inspect ghcr.io/kubedoio/rustchat-backend:0.5.1
 # identity is mandatory (an unconstrained `cosign verify` proves nothing).
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/docker-sign\.yml@refs/tags/v[0-9].*$' \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release)\.yml@refs/tags/v[0-9].*$' \
   ghcr.io/kubedoio/rustchat-backend:0.5.1
 cosign verify-attestation \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/docker-sign\.yml@refs/tags/v[0-9].*$' \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release)\.yml@refs/tags/v[0-9].*$' \
   --type spdxjson ghcr.io/kubedoio/rustchat-backend:0.5.1
 cosign verify-attestation \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/docker-sign\.yml@refs/tags/v[0-9].*$' \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release)\.yml@refs/tags/v[0-9].*$' \
   --type slsaprovenance ghcr.io/kubedoio/rustchat-backend:0.5.1
 
 # Confirm the tag still resolves to the digest recorded in the release assets
@@ -342,7 +342,10 @@ crane digest ghcr.io/kubedoio/rustchat-backend:0.5.1
 
 **Identity policy.** Release artifacts are signed by the reusable
 `docker-sign.yml` workflow invoked from the `Release` workflow at a
-`refs/tags/v*` ref, so the commands above pin exactly that identity. Internally,
+`refs/tags/v*` ref. GitHub's OIDC identity for a reusable workflow can report
+either the called workflow (`docker-sign.yml`) or the caller (`release.yml`),
+so the commands above accept exactly those two workflows and only at a release
+tag; they cannot match a branch run or a dry run. Internally,
 `docker-sign.yml` and `release-dry-run.yml` verify with a broader regexp —
 `(docker-sign|release|release-dry-run)@refs/(heads|tags)/.+` — because the same
 signing workflow is reused for `main` rehearsals and branch runs. That broad
