@@ -8,6 +8,7 @@ const VARS: &[&str] = &[
     "RUSTCHAT_SECURITY_RATE_LIMIT_AUTH_PER_MINUTE",
     "RUSTCHAT_SECURITY_RATE_LIMIT_WS_PER_MINUTE",
     "RUSTCHAT_SECURITY_TRUSTED_PROXIES",
+    "RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY",
     "RUSTCHAT_DB_POOL_MAX_CONNECTIONS",
     "RUSTCHAT_DB_POOL_MIN_CONNECTIONS",
     "RUSTCHAT_DB_POOL_ACQUIRE_TIMEOUT",
@@ -91,6 +92,17 @@ fn security_env_overrides_reject_invalid_values() {
 }
 
 #[test]
+fn security_env_oauth_delivery_is_read_for_validation() {
+    let _guard = locked_clean_env();
+    std::env::set_var("RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY", " query ");
+    let mut security = SecurityConfig::default();
+    apply_security_env_overrides_to(&mut security).unwrap();
+    // `validate_security` lowercases and rejects anything but `cookie`; the
+    // override must propagate the raw value instead of dropping it.
+    assert_eq!(security.oauth_token_delivery, "query");
+}
+
+#[test]
 fn security_env_blank_values_are_ignored() {
     let _guard = locked_clean_env();
     for blank in ["", "   "] {
@@ -103,6 +115,7 @@ fn security_env_blank_values_are_ignored() {
         assert_eq!(security.rate_limit_auth_per_minute, 10);
         assert_eq!(security.rate_limit_ws_per_minute, 30);
         assert!(security.trusted_proxies.is_empty());
+        assert_eq!(security.oauth_token_delivery, "cookie");
     }
 }
 

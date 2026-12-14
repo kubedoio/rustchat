@@ -369,6 +369,12 @@ pub fn apply_security_env_overrides_to(security: &mut SecurityConfig) -> anyhow:
     if let Some(raw) = non_blank_env("RUSTCHAT_SECURITY_TRUSTED_PROXIES") {
         security.trusted_proxies = parse_csv_list(&raw);
     }
+    // The delivery switch is nested too. Read it so `validate_security` can
+    // reject the removed query-token delivery at startup instead of silently
+    // ignoring the documented variable.
+    if let Some(raw) = non_blank_env("RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY") {
+        security.oauth_token_delivery = raw.trim().to_string();
+    }
     Ok(())
 }
 
