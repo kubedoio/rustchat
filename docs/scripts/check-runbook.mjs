@@ -24,16 +24,20 @@
 //                       runbook's first-time `.env` recipe.
 //   6. env-example      Every RUSTCHAT_* variable that recipe sets exists in
 //                       .env.example (commented template entries count).
-//   7. prod-build       No command targeting docker-compose.prod.yml passes
+//   7. env-forwarded    Every variable documented in .env.example is forwarded
+//                       by docker-compose.prod.yml (its environment list is an
+//                       allowlist, so an unforwarded setting is silently
+//                       ignored instead of reaching the backend).
+//   8. prod-build       No command targeting docker-compose.prod.yml passes
 //                       --build (the file has no build sections).
-//   8. stale-ids        Retired production identifiers are gone: the
+//   9. stale-ids        Retired production identifiers are gone: the
 //                       `rustchat_backend` upstream, `systemctl restart
 //                       rustchat`, `ws_handler` span filters, a Compose
 //                       `version: '3'` key, `status=~"5.."` and `path=` metric
 //                       label selectors.
-//   9. k8s-notice       docs/admin/installation.md still states that Kubernetes
+//  10. k8s-notice       docs/admin/installation.md still states that Kubernetes
 //                       is unsupported and no Helm chart is shipped.
-//  10. metrics-auth     Every curl example for the token-gated
+//  11. metrics-auth     Every curl example for the token-gated
 //                       /api/v1/health/metrics or /stats endpoint sends
 //                       `Authorization: Bearer $RUSTCHAT_METRICS_TOKEN`.
 //
@@ -1134,6 +1138,49 @@ function checkEnvExample({ runbookText, envExample }) {
   };
 }
 
+function checkEnvForwarding(prodText, envExample) {
+  const problems = [];
+  const documented = [
+    ...new Set(
+      [...envExample.matchAll(/^#?\s*([A-Z][A-Z0-9_]*)=/gm)].map(
+        (match) => match[1],
+      ),
+    ),
+  ].sort();
+  // A variable mentioned only in a YAML comment is not forwarded to a container.
+  const composeBody = prodText
+    .split(/\r?\n/)
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+
+  for (const variable of documented) {
+    const forwarded = new RegExp(
+      `(^|[^A-Z0-9_])${variable}([^A-Z0-9_]|$)`,
+    ).test(composeBody);
+    if (forwarded) {
+      continue;
+    }
+    const line =
+      envExample
+        .split(/\r?\n/)
+        .findIndex((text) =>
+          new RegExp(`^#?\\s*${variable}=`).test(text),
+        ) + 1;
+    fail(problems, {
+      rule: "env-forwarded",
+      file: ENV_EXAMPLE,
+      line,
+      evidence: variable,
+      message: `${variable} is documented here but not forwarded by ${PROD_COMPOSE}; setting it in .env would be silently ignored`,
+    });
+  }
+
+  return {
+    problems,
+    detail: `${documented.length} documented variables forwarded`,
+  };
+}
+
 function checkProdBuild({ docFiles, prodServices }, readFile) {
   const problems = [];
   for (const service of prodServices.values()) {
@@ -1375,6 +1422,11 @@ function main() {
     ],
     ["required-env", "first-time .env recipe coverage", checkRequiredEnv],
     ["env-example", ".env.example coverage", checkEnvExample],
+    [
+      "env-forwarded",
+      ".env.example variables forwarded by Compose",
+      (ctx) => checkEnvForwarding(ctx.prodText, ctx.envExample),
+    ],
     [
       "prod-build",
       "no --build for the prod Compose file",
