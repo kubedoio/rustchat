@@ -408,6 +408,11 @@ but publish only the immutable `nightly-<sha>` tag, never the shared `main` /
 `nightly` aliases. The release/promotion alias policy is guarded statically by
 `scripts/check-alias-policy.sh`.
 
+The gate polls its required contexts for up to 45 minutes
+(`--wait-timeout 2700`) before failing closed, because a promotion starts as
+soon as integration finishes while security checks may still be running on the
+same commit.
+
 ### Workflow lint (PR level)
 
 Every pull request runs the `Workflow Lint` job in `ci.yml`, which is part of
@@ -442,6 +447,16 @@ exact candidate commit. Enforced by `.github/workflows/release.yml`:
 | image scan barrier (E5-T2a) | `docker-release` calls `docker-build-push.yml` with `scan: true`; every service platform digest is Trivy-scanned (HIGH/CRITICAL, fixed only) before `merge` creates the staging index. A failed scan blocks signing and therefore both `image-evidence` and the GitHub Release |
 | image signing and provenance (E5-T2b) | `docker-release` defers tags; `image-sign` calls `docker-sign.yml`, which re-scans the staged index, signs and attests the index digest keyless, and applies every tag with `crane tag` only after all services verified. `image-evidence` needs `image-sign` and the GitHub Release needs `image-evidence`, so an unsigned or mismatched digest cannot be released. Tags may be applied only when `crane digest` equals the signed index digest and `cosign verify`/`verify-attestation` pass on the final tag |
 | Buzz deterministic compatibility (RI-C08, P007) | **Planned — not yet enforced in the release gate.** No Buzz compatibility job exists in `release.yml` or `ci.yml` at this revision. |
+
+The gate polls for up to 45 minutes (`--wait-timeout 2700`) before failing,
+because the contexts come from separate workflows and a required check that has
+not been created yet looks identical to one that will never appear. The bound is
+a fail-closed budget, not an approval: when it expires the gate fails and
+nothing is published. It was raised from 30 to 45 minutes after the `v0.6.0`
+gate expired six seconds before `Security Complete` arrived (`CodeQL Analysis`
+had run 30m46s); that release completed by re-running the failed gate job once
+the context existed. A timeout always requires such a rerun with the evidence
+present — never a bypass.
 
 Migration/recovery evidence (RI-C07, P006) is continuously proven by jobs in
 `ci.yml` that feed the required `CI Complete` check. The migration matrix
