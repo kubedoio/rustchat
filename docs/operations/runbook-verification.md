@@ -13,6 +13,12 @@ and is validated instead by
 [`check-runbook.mjs`](../scripts/check-runbook.mjs) against the real Compose
 files and by the CI jobs named below.
 
+> Addendum (2026-12-14, after `v0.6.0`): the checker gained an `env-forwarded`
+> rule, because both Compose files use explicit environment allowlists and
+> `AUTH_SESSION_ENFORCEMENT` / `REALTIME_REPLAY_*` were documented yet never
+> reached the backend. It now reports **PASS (11 checks, 16 documents)** and the
+> mutation suite **46/46**. The table in §1 is the original T7b run.
+
 ## Environment used
 
 | Item | Value |

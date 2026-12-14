@@ -15,6 +15,7 @@ All configuration is done via environment variables with the `RUSTCHAT_` prefix.
 | `RUSTCHAT_JWT_SECRET` | Yes | - | Secret key for JWT signing (min 32 chars) |
 | `RUSTCHAT_JWT_ISSUER` | Yes | - | JWT issuer claim |
 | `RUSTCHAT_JWT_AUDIENCE` | Yes | - | JWT audience claim |
+| `RUSTCHAT_JWT_EXPIRY_HOURS` | No | `24` | Access-token lifetime in hours |
 | `AUTH_SESSION_ENFORCEMENT` | No | `false` | Reject legacy JWTs without `sid`/`jti`/`ver`. Temporary migration window; remove before GA |
 | `RUSTCHAT_ENCRYPTION_KEY` | Yes | - | 32-byte key for sensitive data encryption |
 
@@ -65,16 +66,12 @@ RUSTCHAT_CORS_ALLOWED_ORIGINS=https://chat.example.com,https://app.example.com
 
 Cross-origin requests are denied by default. For local development you must either set `RUSTCHAT_ALLOW_DEV_CORS=true` (never in production) or configure `RUSTCHAT_CORS_ALLOWED_ORIGINS` with the exact origins your frontend uses (e.g. `http://localhost:8080,http://localhost:5173`).
 
-### Email (SMTP)
+### Email delivery
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `RUSTCHAT_SMTP_HOST` | No | - | SMTP server hostname |
-| `RUSTCHAT_SMTP_PORT` | No | `587` | SMTP server port |
-| `RUSTCHAT_SMTP_USER` | No | - | SMTP username |
-| `RUSTCHAT_SMTP_PASSWORD` | No | - | SMTP password |
-| `RUSTCHAT_SMTP_FROM` | No | - | From address for emails |
-| `RUSTCHAT_SMTP_TLS` | No | `true` | Use TLS for SMTP |
+Email is **not configured through environment variables**. SMTP/SES/SendGrid
+settings are stored in the server configuration (mail provider settings) and
+managed from the admin console or the admin email API. This keeps credentials
+out of `.env` and lets an operator change the provider without a restart.
 
 ### Push Notifications
 
@@ -105,12 +102,51 @@ Both spellings are accepted; the prefixed name wins when both are set.
 | `RUSTCHAT_DB_POOL_IDLE_TIMEOUT` / `DB_POOL_IDLE_TIMEOUT` | No | `600` | Idle connection timeout, seconds |
 | `RUSTCHAT_DB_POOL_MAX_LIFETIME` / `DB_POOL_MAX_LIFETIME` | No | `1800` | Maximum connection lifetime, seconds |
 
+### Feature flags
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `RUSTCHAT_UNREAD_V2_ENABLED` | No | `false` | Unread-count v2 dual-write rollout |
+| `RUSTCHAT_POST_UNREAD_WS_ENABLED` | No | `true` | Emit unread updates over WebSocket |
+| `RUSTCHAT_TEAM_UNREAD_V2_ENABLED` | No | `true` | Team-level unread v2 |
+| `RUSTCHAT_COLLAPSED_THREADS_ENABLED` | No | `true` | Collapse threads in channel view |
+| `RUSTCHAT_POST_PRIORITY_ENABLED` | No | `false` | Post priority labels |
+| `RUSTCHAT_THREAD_AUTO_FOLLOW` | No | `true` | Auto-follow threads you participate in |
+
+### Retention
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `RUSTCHAT_RETENTION_ORPHAN_SCAN_ENABLED` | No | `false` | Periodically delete S3 objects without a `files` row |
+| `RUSTCHAT_RETENTION_ORPHAN_SCAN_INTERVAL_HOURS` | No | `24` | Scan interval |
+| `RUSTCHAT_RETENTION_ORPHAN_SCAN_PAGE_SIZE` | No | `1000` | S3 keys per list request |
+| `RUSTCHAT_RETENTION_ORPHAN_SCAN_PAGE_DELAY_MS` | No | `100` | Delay between list pages |
+| `RUSTCHAT_RETENTION_ORPHAN_SCAN_MIN_AGE_SECONDS` | No | `300` | Age before an object can be treated as orphaned |
+
+### Realtime replay
+
+Durable replay is opt-in (ADR-009). Off by default; enable it in staging for
+the burn-in before changing the default.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `REALTIME_REPLAY_ENABLED` | No | `false` | Persist and replay WebSocket events |
+| `REALTIME_REPLAY_RETENTION_HOURS` | No | `24` | Compaction cutoff |
+| `REALTIME_REPLAY_MAX_EVENTS_PER_CONNECTION` | No | `10000` | Per-connection event cap |
+| `REALTIME_REPLAY_FLUSH_INTERVAL_MS` | No | `250` | Max non-durable tail |
+| `REALTIME_REPLAY_FLUSH_BATCH` | No | `128` | Rows per flush |
+
+With replay enabled, a reconnect inside the retention window resumes without
+loss; an unavoidable gap produces an explicit `resync_required` event. Watch
+`realtime_replay_*` metrics and the replay alerts before enabling it in
+production.
+
 ### Logging
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `RUST_LOG` | No | `info` | Log level (error, warn, info, debug, trace) |
-| `RUSTCHAT_LOG_FORMAT` | No | `json` | Log format: `json` or `pretty` |
+| `RUST_LOG` | No | `info` | `tracing` filter; overrides the setting below |
+| `RUSTCHAT_LOG_LEVEL` | No | `info` | Log level (error, warn, info, debug, trace) used when `RUST_LOG` is unset |
 
 ## Production Configuration
 
@@ -137,6 +173,11 @@ See [Installation Guide](./installation.md) for complete Docker Compose configur
 ## Configuration Validation
 
 The backend validates configuration at startup and will fail fast with clear error messages if required variables are missing or invalid.
+
+Every variable documented here is forwarded by both Compose files. A new
+backend setting that is not added to the Compose environment lists will fail
+the executable-docs check (`docs:check-runbook`), because an operator setting
+it in `.env` would otherwise be silently ignored.
 
 ---
 

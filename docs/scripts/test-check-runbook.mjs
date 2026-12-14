@@ -162,6 +162,12 @@ const cases = [
       ),
   },
   {
+    name: "documented variable absent from the prod Compose file fails env-forwarded",
+    expected: 1,
+    match: /RUSTCHAT_NOT_FORWARDED.*silently ignored/,
+    mutate: (root) => append(root, ".env.example", "RUSTCHAT_NOT_FORWARDED=true"),
+  },
+  {
     name: "--build on the prod Compose file fails prod-build",
     expected: 1,
     match: /remove --build/,
