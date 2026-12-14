@@ -259,6 +259,27 @@ else
   fail "cannot verify required variables without .env.example"
 fi
 
+# 9. Optional operational variables must reach the container through an
+# empty-default passthrough, never a baked literal and never a required
+# ${VAR:?} (an unconfigured deployment must still start). A value in `.env`
+# that the service does not forward silently never arrives, which turns the
+# token-gated endpoints into permanent 404s.
+EXPECTED_OPTIONAL_PASSTHROUGH=(
+  RUSTCHAT_METRICS_TOKEN
+)
+backend_block="$(service_block backend)"
+optional_failures=""
+for var in "${EXPECTED_OPTIONAL_PASSTHROUGH[@]}"; do
+  if ! grep -qF -- "- ${var}=\${${var}:-}" <<<"${backend_block}"; then
+    optional_failures+="${var} "
+  fi
+done
+if [[ -z "${optional_failures}" ]]; then
+  pass "optional operational variables are forwarded with empty defaults (${EXPECTED_OPTIONAL_PASSTHROUGH[*]})"
+else
+  fail "backend does not forward optional variables as \${VAR:-}: ${optional_failures% }"
+fi
+
 echo ""
 echo "compose-hardening: ${PASS} passed, ${FAIL} failed"
 [[ "${FAIL}" -eq 0 ]]

@@ -6,12 +6,20 @@ on:
     paths:
       - "docs/**"
       - "README.md"
+      - "docker-compose.prod.yml"
+      - "docker-compose.yml"
+      - ".env.example"
+      - "VERSION"
       - ".github/workflows/docs-ci-cd.yml"
   push:
     branches: ["main"]
     paths:
       - "docs/**"
       - "README.md"
+      - "docker-compose.prod.yml"
+      - "docker-compose.yml"
+      - ".env.example"
+      - "VERSION"
       - ".github/workflows/docs-ci-cd.yml"
 
 permissions:
@@ -47,6 +55,12 @@ jobs:
 
       - name: Validate repository/documentation hygiene
         run: npm run docs:check-hygiene
+
+      - name: Validate runbook against deployment inputs
+        run: npm run docs:check-runbook
+
+      - name: Test the runbook checker (mutation cases)
+        run: npm run docs:test-check-runbook
 
       - name: Build docs site
         run: npm run docs:build

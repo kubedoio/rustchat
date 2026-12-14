@@ -19,9 +19,14 @@ This guide covers setting up a reverse proxy for RustChat.
 
 ### Basic Setup
 
+The shipped `docker-compose.prod.yml` publishes **only the frontend** on host
+port `8080`; it serves the SPA and proxies `/api/*` to the backend on the
+Compose network. Point Nginx at the frontend, not at the backend: the backend's
+port `3000` is internal and not published.
+
 ```nginx
-upstream rustchat_backend {
-    server 127.0.0.1:3000;
+upstream rustchat_frontend {
+    server 127.0.0.1:8080;
 }
 
 server {
@@ -45,9 +50,9 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-XSS-Protection "1; mode=block" always;
     
-    # Proxy to backend
+    # Proxy to the frontend container (the frontend proxies /api itself)
     location / {
-        proxy_pass http://rustchat_backend;
+        proxy_pass http://rustchat_frontend;
         proxy_http_version 1.1;
         
         # WebSocket support
@@ -68,6 +73,9 @@ server {
 }
 ```
 
+If your Nginx runs as a container on the same Compose network, use
+`proxy_pass http://frontend:8080;` and drop the `upstream` block.
+
 ### Rate Limiting (Optional)
 
 ```nginx
@@ -81,13 +89,13 @@ server {
     # Apply stricter limits to auth endpoints
     location /api/v4/users/login {
         limit_req zone=auth burst=5 nodelay;
-        proxy_pass http://rustchat_backend;
+        proxy_pass http://rustchat_frontend;
         # ...
     }
     
     location /api/ {
         limit_req zone=api burst=20 nodelay;
-        proxy_pass http://rustchat_backend;
+        proxy_pass http://rustchat_frontend;
         # ...
     }
 }
@@ -97,9 +105,11 @@ server {
 
 ### Docker Compose with Traefik
 
-```yaml
-version: '3.8'
+Traefik routes to the **frontend** service on its container port `8080`. Add the
+labels to the `frontend` service in `docker-compose.prod.yml` (or an override
+file); do not point Traefik at the backend's internal port `3000`.
 
+```yaml
 services:
   traefik:
     image: traefik:v3.0
@@ -118,26 +128,32 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./letsencrypt:/letsencrypt
 
-  backend:
-    image: rustchat/backend
+  frontend:
+    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-frontend:${RUSTCHAT_VERSION:-0.5.1}
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.backend.rule=Host(`chat.example.com`)"
-      - "traefik.http.routers.backend.tls=true"
-      - "traefik.http.routers.backend.tls.certresolver=letsencrypt"
-      - "traefik.http.services.backend.loadbalancer.server.port=3000"
-      # WebSocket headers
-      - "traefik.http.middlewares.backend-ws.headers.customRequestHeaders.Connection=upgrade"
-      - "traefik.http.middlewares.backend-ws.headers.customRequestHeaders.Upgrade=websocket"
+      - "traefik.http.routers.rustchat.rule=Host(`chat.example.com`)"
+      - "traefik.http.routers.rustchat.entrypoints=websecure"
+      - "traefik.http.routers.rustchat.tls=true"
+      - "traefik.http.routers.rustchat.tls.certresolver=letsencrypt"
+      # The frontend container listens on 8080 and proxies /api itself.
+      - "traefik.http.services.rustchat.loadbalancer.server.port=8080"
 ```
+
+Keep the shipped frontend `8080:8080` host publish only when Traefik runs
+outside the Compose network and reaches the stack through it. When Traefik is
+attached to the Compose network it reaches `frontend:8080` directly, so you can
+drop the frontend's `ports:` entry and stop exposing `8080` on the host.
 
 ## Caddy Configuration
 
 ### Caddyfile
 
+A host-installed Caddy proxies to the published frontend port:
+
 ```
 chat.example.com {
-    reverse_proxy localhost:3000 {
+    reverse_proxy 127.0.0.1:8080 {
         # WebSocket support
         header_up Connection {>Connection}
         header_up Upgrade {>Upgrade}
@@ -153,6 +169,9 @@ chat.example.com {
     tls admin@example.com
 }
 ```
+
+If Caddy runs as a container on the Compose network, use
+`reverse_proxy frontend:8080` instead.
 
 ## WebSocket Considerations
 
@@ -170,14 +189,20 @@ WebSocket connections require special handling:
 
 ## Health Checks
 
-Configure health checks in your proxy:
+Configure passive failure detection for the frontend upstream, and probe the
+public health endpoints through the proxy:
 
 ```nginx
-# Nginx upstream health check
-upstream rustchat_backend {
-    server 127.0.0.1:3000 max_fails=3 fail_timeout=30s;
-    server 127.0.0.1:3001 max_fails=3 fail_timeout=30s backup;
+# Passive failure detection (Nginx OSS has no active upstream health checks)
+upstream rustchat_frontend {
+    server 127.0.0.1:8080 max_fails=3 fail_timeout=30s;
 }
+```
+
+```bash
+# Readiness through the public proxy: 200 only when PostgreSQL, Redis, object
+# storage, the email outbox and the embedded migrations are healthy.
+curl -fsS https://chat.example.com/api/v1/health/ready
 ```
 
 ## Testing Your Setup
@@ -186,13 +211,54 @@ upstream rustchat_backend {
 # Test HTTP
 curl -I https://chat.example.com/api/v4/system/ping
 
-# Test WebSocket
+# Test readiness through the proxy
+curl -fsS https://chat.example.com/api/v1/health/ready
+
+# Test WebSocket (the shipped frontend upgrades /api/v4/websocket only;
+# /api/v1/ws is a direct backend route and is not proxied)
 wss_url="wss://chat.example.com/api/v4/websocket"
 # Use a WebSocket client to test connection
 
 # Test with Mattermost mobile app
 # Configure server URL: https://chat.example.com
 ```
+
+## Object Storage
+
+File uploads and downloads use presigned URLs built from
+`RUSTCHAT_S3_PUBLIC_ENDPOINT`, so that origin must reach RustFS directly. The
+shipped Compose stack keeps RustFS internal (`http://rustfs:9000`) and the
+frontend Nginx configuration has no `/s3` location — do not point the public
+endpoint at a path under the web UI host, because those presigned requests
+would land on the SPA.
+
+Give RustFS its own hostname and proxy it to the RustFS service. Nginx running
+on the same host as the Compose network:
+
+```nginx
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name files.example.com;
+
+    client_max_body_size 0;          # uploads stream straight through
+    proxy_request_buffering off;
+    proxy_buffering off;
+
+    location / {
+        proxy_pass http://127.0.0.1:9000;   # published RustFS S3 API
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Set `RUSTCHAT_S3_PUBLIC_ENDPOINT=https://files.example.com` and keep
+`RUSTCHAT_S3_ENDPOINT=http://rustfs:9000` for backend-to-RustFS traffic. The
+Compose file does not publish port 9000; expose it only through this proxy, or
+bind it to loopback (`127.0.0.1:9000:9000`) if the proxy runs on the same host.
+Terminate TLS here: presigned URLs inherit the scheme, and `http://` endpoints
+in a browser will be blocked as mixed content.
 
 ---
 
