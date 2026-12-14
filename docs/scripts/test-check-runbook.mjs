@@ -19,6 +19,14 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
+// Fixtures must follow the real release version, otherwise every version bump
+// turns these mutation cases into "fixture text not found" harness errors.
+const currentVersion = fs
+  .readFileSync(path.join(repoRoot, "VERSION"), "utf8")
+  .trim();
+const driftVersion = "9.9.9";
+const canonicalImage = "${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}";
+const versionDefault = "${RUSTCHAT_VERSION:-" + currentVersion + "}";
 const checkerRel = "docs/scripts/check-runbook.mjs";
 const runbookRel = "docs/operations/runbook.md";
 const operationsReadmeRel = "docs/operations/README.md";
@@ -125,10 +133,10 @@ const cases = [
   {
     name: "runbook version default drift fails image-version",
     expected: 1,
-    match: /RUSTCHAT_VERSION default "0\.5\.2"/,
+    match: /RUSTCHAT_VERSION default "9\.9\.9"/,
     mutate: (root) =>
       edit(root, runbookRel, (text) =>
-        replaceOnce(text, "${RUSTCHAT_VERSION:-0.5.1}", "${RUSTCHAT_VERSION:-0.5.2}"),
+        replaceOnce(text, versionDefault, "${RUSTCHAT_VERSION:-" + driftVersion + "}"),
       ),
   },
   {
@@ -148,8 +156,8 @@ const cases = [
       edit(root, runbookRel, (text) =>
         replaceOnce(
           text,
-          "RUSTCHAT_VERSION=0.5.1\nEOF",
-          "RUSTCHAT_VERSION=0.5.1\nRUSTCHAT_NOT_A_REAL_SETTING=x\nEOF",
+          `RUSTCHAT_VERSION=${currentVersion}\nEOF`,
+          `RUSTCHAT_VERSION=${currentVersion}\nRUSTCHAT_NOT_A_REAL_SETTING=x\nEOF`,
         ),
       ),
   },
@@ -174,8 +182,8 @@ const cases = [
       edit(root, "docker-compose.prod.yml", (text) =>
         replaceOnce(
           text,
-          "  backend:\n    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend:${RUSTCHAT_VERSION:-0.5.1}",
-          "  backend:\n    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend:${RUSTCHAT_VERSION:-0.5.1}\n    build: .",
+          "  backend:\n    image: " + canonicalImage + "-backend:" + versionDefault,
+          "  backend:\n    image: " + canonicalImage + "-backend:" + versionDefault + "\n    build: .",
         ),
       ),
   },
@@ -381,8 +389,8 @@ const cases = [
       edit(root, "docker-compose.prod.yml", (text) =>
         replaceOnce(
           text,
-          "  backend:\n    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend:${RUSTCHAT_VERSION:-0.5.1}",
-          "  backend:\n    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend:${RUSTCHAT_VERSION:-0.5.1}\n    build : .",
+          "  backend:\n    image: " + canonicalImage + "-backend:" + versionDefault,
+          "  backend:\n    image: " + canonicalImage + "-backend:" + versionDefault + "\n    build : .",
         ),
       ),
   },
@@ -458,8 +466,8 @@ const cases = [
       edit(root, "docker-compose.prod.yml", (text) =>
         replaceOnce(
           text,
-          "-backend:${RUSTCHAT_VERSION:-0.5.1}",
-          "-api:${RUSTCHAT_VERSION:-0.5.1}",
+          "-backend:" + versionDefault,
+          "-api:" + versionDefault,
         ),
       ),
   },
@@ -490,10 +498,10 @@ const cases = [
   {
     name: "admin reverse-proxy version default drift fails image-version",
     expected: 1,
-    match: /RUSTCHAT_VERSION default "0\.5\.2"/,
+    match: /RUSTCHAT_VERSION default "9\.9\.9"/,
     mutate: (root) =>
       edit(root, reverseProxyRel, (text) =>
-        replaceOnce(text, "${RUSTCHAT_VERSION:-0.5.1}", "${RUSTCHAT_VERSION:-0.5.2}"),
+        replaceOnce(text, versionDefault, "${RUSTCHAT_VERSION:-" + driftVersion + "}"),
       ),
   },
   {

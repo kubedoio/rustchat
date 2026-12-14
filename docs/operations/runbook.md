@@ -32,7 +32,7 @@ stack is the separate `docker-compose.yml` file, which builds from source.
 | `rustfs` | none | `http://rustfs:9000` on the Compose network |
 | `push-proxy` | none | Optional, profile `push`; `http://push-proxy:3000` on the Compose network |
 
-Images are `${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend|frontend|push-proxy:${RUSTCHAT_VERSION:-0.5.1}`.
+Images are `${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend|frontend|push-proxy:${RUSTCHAT_VERSION:-0.6.0}`.
 The production file has **no `build:` sections**: never add `--build` to a
 `docker compose -f docker-compose.prod.yml` command. Reach the API through the
 published frontend port (`http://localhost:8080/api/v1/...`), or enter the
@@ -100,7 +100,7 @@ PUSH_PROXY_AUTH_KEY=${PUSH_PROXY_AUTH_KEY}
 RUSTCHAT_METRICS_TOKEN=${RUSTCHAT_METRICS_TOKEN}
 
 # Pin the release (leave unset to use the image default)
-RUSTCHAT_VERSION=0.5.1
+RUSTCHAT_VERSION=0.6.0
 EOF
 chmod 600 .env
 
@@ -160,7 +160,7 @@ CI and nightly on `main`.
 #    the RUSTCHAT_VERSION default in docker-compose.prod.yml) and pick the
 #    published target release.
 export RUSTCHAT_PREVIOUS_VERSION=0.5.1
-export RUSTCHAT_VERSION=0.5.2
+export RUSTCHAT_VERSION=0.6.0
 
 # This deployment also runs the mobile push sidecar. Keep `--profile push` on
 # every Compose command below so push-proxy is pulled, stopped, upgraded,

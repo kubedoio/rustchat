@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
+Production-readiness release: revocable sessions and personal access tokens,
+durable realtime replay (feature-flagged), a validated Mattermost capability
+manifest, real verification gates, and an operability/observability stack with
+signed, attested, digest-bound release evidence.
+
+> Upgrade note: database migrations are additive for this release. Durable
+> replay and strict session enforcement are **off by default**; both are
+> documented opt-ins so a burn-in can happen on staging first. Run the dump,
+> object snapshot and scratch-restore procedure in
+> `docs/admin/backup-restore.md` before upgrading a production deployment.
+
+### Security
+- Revocable sessions: every login mints a durable session token (`sid`/`jti`/`ver`), logout revokes the current session, password change/reset revokes all sessions, and admin deactivation revokes atomically. Claim validation uses a Redis cache with fail-closed revocation; `AUTH_SESSION_ENFORCEMENT` (default `false`) rejects legacy JWTs without the new claims during the migration window.
+- Personal access tokens: CRUD, bearer authentication, admin listing/search, and per-token revocation, with the same session-revocation semantics.
+- WebSocket sessions are revalidated and force-closed on revocation even under backpressure, with a five-minute authoritative backstop.
+- Mattermost compatibility stubs now return the standard `501` instead of fake success payloads, and admin-only stubs are gated on `SYSTEM_MANAGE`.
+- Authorization fixes: pin/unpin is authorized by the post's channel, typing and reminders require membership, and team membership is enforced on mark-all-threads-read.
+- Email notifications are enqueued for posts and honour push notification preferences.
+- Documented `RUSTCHAT_SECURITY_*` and `RUSTCHAT_DB_POOL_*` variables are now actually applied. Invalid values fail startup instead of being silently ignored, including `RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY` (only `cookie` is accepted).
+- Image indexes are scanned (Trivy, HIGH/CRITICAL fixed) before any tag is applied, then signed with cosign keyless and attested (SPDX + SLSA provenance); release evidence is bound to the signed digests. Secret scanning and CodeQL cover the tree and workflows.
+- Release restore evidence (P006) now proves a real object restore: the drill snapshots its own prefix, deletes its object, verifies it is gone, mirrors it back, and re-checks size/sha256 and the `files` row.
+- Dependency refresh across backend, frontend, push-proxy, and GitHub Actions (grouped Dependabot updates), with `cargo deny` and npm audits kept clean.
+
+### Added
+- Durable realtime replay behind `REALTIME_REPLAY_ENABLED` (default `false`): replay schema and repository, writer with bounded retention, durable resume with an explicit `resync_required` contract and queue-full signalling, a retention backstop, multi-user broadcast audience routing, and presence updates scoped to shared-team audiences.
+- Mattermost capability manifest, validated against the route inventory, with per-route contract tests and honest client configuration.
+- Personal access token and session administration in the v4 API; admin PAT listing/search.
+- Live-stack end-to-end tests for auth, composer, settings, DMs and WebSocket flows, plus a backend integration gate and a compatibility merge gate on pull requests.
+- Observability: RED metrics with gated `/metrics` and `/stats`, OTLP trace export with email-outbox and HTTP/WebSocket request correlation, 30-day SLO recording rules, and 50/75/100% error-budget alerts.
+- Production Compose runs published, digest-pinned images; CI validates the production Compose file and smoke-tests the published stack, and the upgrade rehearsal is a required gate.
+- Operator tooling: quiesced daily backup with `files`-key reconciliation and per-recovery-point off-site prefixes, non-destructive scratch-database restore and rollback procedures, and `.env` release pinning.
+- Release pipeline: manual backfills build the requested commit (`source_sha`), image builds are `--locked`, and the dry-run workflow rehearses scan/sign/attest with run-scoped tags.
+
+### Changed
+- Alert `runbook_url`s now point at GitHub's rendered SLO anchors; the runbook error-rate query uses the 5xx ratio and RAG latency uses histogram quantiles.
+- Restore and rollback preflight the dump, restore into a scratch database and smoke-check it before the live database is touched.
+- `docker-compose.prod.yml` forwards the documented pool, rate-limit, trusted-proxy, metrics-token, OpenAI and Tavily variables; unread `RUSTCHAT_OPENAI_MODEL`/`MAX_TOKENS` examples were removed.
+- Release documentation now states the real backfill, evidence-binding, tag-application and consumer-identity behavior (including that dry-run signatures are rehearsal-only).
+- Deployment guidance records the Compose-only decision instead of a Helm chart.
+
+### Fixed
+- WebSocket resync handling resets stale sequences, session-revocation closes are delivered under backpressure, and v4 session/ack routes no longer return fake payloads.
+- Push deep links encode `post_id`; empty push device ids are rejected; notification email templates are upgrade-safe.
+- v4 contract fixes for incoming webhooks, notification acks, hooks, team images, group deletion, user preferences, user images and logout links; custom emoji update triggers and emoji deletion repaired.
+- Mattermost WebSocket events that were previously dropped are mapped and delivered.
+
+### Known limitations
+- **Durable replay is off by default** until a staging burn-in completes; with the flag off, reconnect replay remains in-memory and bounded, and events missed beyond that window or across a restart require a reload.
+- **Strict session enforcement is off by default** (`AUTH_SESSION_ENFORCEMENT=false`) for the migration window; legacy tokens without `sid`/`jti`/`ver` are still accepted until it is enabled.
+- **User deactivation does not yet revoke the deactivated user's sessions in every path** (`soft_delete_user` remains the documented gap); admin session revocation is the supported workaround.
+- **No timed production-scale RTO drill** — the release evidence proves object mirror/delete/restore and the scratch-database procedure, not a measured recovery window.
+- **Remaining npm advisories are dev-only** (test tooling); production dependencies (`npm audit --omit=dev`) are clean.
+
 ## [0.5.1] - 2026-12-06
 
 > Note: `0.5.1` has been the source-tree version since 2026-06-19. This section
