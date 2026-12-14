@@ -97,13 +97,6 @@ const ALLOWLIST = [
     reason:
       "The runbook must record that the ws_handler span was removed; this negative sentence is the only permitted mention.",
   },
-  {
-    rule: "env-example",
-    file: ENV_EXAMPLE,
-    pattern: /^RUSTCHAT_METRICS_TOKEN$/,
-    reason:
-      "Known gap outside this task's scope: T1a rewrote .env.example and dropped the T3a2 metrics-token block, while the runbook still documents the optional token. Restore the block (and delete this entry) in a follow-up.",
-  },
 ];
 
 function allowlistEntry(rule, file, evidence) {
