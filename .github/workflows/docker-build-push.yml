@@ -24,6 +24,14 @@ on:
         description: 'Push images to registry'
         type: boolean
         default: true
+      scan:
+        # Scan barrier (E5-T2a): when true, every pushed platform digest of
+        # every service is scanned (Trivy HIGH/CRITICAL) before `merge` is
+        # allowed to create any tag. Every `push: true` caller passes true;
+        # PR check builds run with `push: false` and never push or scan.
+        description: 'Scan pushed platform digests before applying tags'
+        type: boolean
+        default: false
       tags:
         description: 'Metadata tags (multiline string for docker/metadata-action)'
         type: string
@@ -218,9 +226,115 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # All-services scan barrier (E5-T2a). `build` pushes one by-digest image per
+  # platform; this job scans each of those digests for all three services
+  # before `merge` may tag anything. It needs the whole build matrix and runs
+  # only on the publishing path when the caller opted in (`scan: true`).
+  #
+  # Failure semantics: a HIGH/CRITICAL finding in any service on any platform
+  # fails this job, so `merge` never runs and the untagged digests expire —
+  # no release tag, no moving alias and no diagnostic `sha-<sha>` tag is
+  # created from a failing image. Because `merge` needs this job, a
+  # `push: true` call that forgets `scan: true` also produces no tags (the
+  # scan job is skipped): tagging without a scan is impossible by construction.
+  # scripts/check-image-security-policy.sh asserts every push caller opts in.
+  security:
+    name: Scan ${{ matrix.service }} image
+    needs: [prepare, build]
+    if: ${{ inputs.push && inputs.scan }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: backend
+            image_suffix: -backend
+          - service: frontend
+            image_suffix: -frontend
+          - service: push-proxy
+            image_suffix: -push-proxy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Read-only registry access to pull the digests that were just pushed.
+      packages: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Same artifact shape the build job uploads:
+      #   digests-<service>-<platform_id>
+      - name: Download digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.service }}-*
+          merge-multiple: true
+
+      # Pinned Trivy release with an explicit SHA-256 check: no unpinned
+      # `curl | sh` installer, and a swapped/tampered archive fails here.
+      - name: Install Trivy (pinned, checksum verified)
+        env:
+          TRIVY_VERSION: 0.77.0
+          TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL -o "${archive}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}/bin" trivy
+          "${RUNNER_TEMP}/bin/trivy" --version
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
+      # Every downloaded digest file is a bare sha256 hex string (see the build
+      # job). Scanning all of them means a missing artifact yields an empty set
+      # and fails closed instead of silently passing.
+      - name: Scan every platform digest
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          REPOSITORY: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.image_suffix }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          digests=(*)
+          if [[ ! -e "${digests[0]}" ]]; then
+            echo "ERROR: no digests downloaded for ${SERVICE}; refusing to pass an empty scan" >&2
+            exit 1
+          fi
+          status=0
+          for digest_file in "${digests[@]}"; do
+            image="${REPOSITORY}@sha256:${digest_file}"
+            echo "::group::Scanning ${SERVICE} ${image}"
+            if ! trivy image \
+                --severity HIGH,CRITICAL \
+                --exit-code 1 \
+                --ignore-unfixed \
+                --no-progress \
+                "${image}"; then
+              echo "::error::${SERVICE} image ${image} has HIGH/CRITICAL vulnerabilities with a fix available" >&2
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "${status}"
+
   merge:
     name: Merge ${{ matrix.service }} manifest
-    needs: [prepare, build]
+    needs: [prepare, build, security]
+    # `security` completes the all-services barrier: with a skipped security
+    # job (no scan requested) this job is skipped too, so a manifest is only
+    # ever tagged after every service's digests passed the scan.
     if: ${{ inputs.push }}
     strategy:
       fail-fast: false

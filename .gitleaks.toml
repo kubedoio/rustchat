@@ -1,0 +1,47 @@
+title = "RustChat secret scanning policy"
+
+# Used by the `Secret Scan` job in .github/workflows/security.yml:
+#
+#   gitleaks dir --redact --no-banner --exit-code 1 --config .gitleaks.toml .
+#
+# The upstream default rule set is extended, not replaced, so new gitleaks
+# releases add provider patterns without a change here. GitGuardian runs
+# alongside this as the complementary history scanner; this configuration only
+# governs the deterministic, fail-closed working-tree scan.
+[extend]
+useDefault = true
+
+# Deliberate, non-secret values only.
+#
+# Every entry is either an exact committed fixture literal or a literal
+# placeholder marker — never a shape that a real credential could match. In
+# particular there is no `rck_` prefix/character-class rule: a real RustChat
+# API key (which is `rck_` + 64 random hex) must still be reported unless it is
+# byte-for-byte one of the fixture strings below.
+# scripts/check-image-security-policy.sh rejects any allowlist value that is a
+# broad API-key pattern, and scripts/test-image-security-policy.sh proves with
+# the real gitleaks binary (when available) that a novel `rck_...` key is still
+# detected.
+[allowlist]
+description = "RustChat deliberate placeholder values (documentation and test fixtures)"
+regexes = [
+  # .env.example: "replace-me-with-..." / "replace-with-your-..." values.
+  '''replace-(me|with)-with-[A-Za-z0-9-]+''',
+  # Exact synthetic API keys committed as fixtures (backend/tests/test_api_key.rs
+  # boundary cases and the doc example in backend/src/auth/api_key.rs /
+  # docs/archive/2026-03-entity-foundation/phase1-completion-report.md).
+  '''rck_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
+  '''rck_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde''',
+  '''rck_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0''',
+  '''rck_7a9f3c8b2d1e4c6f89a12b34567890abcdef1234567890abcdef1234567890abcd''',
+  # Legacy (unprefixed) API-key fixture in backend/tests/test_api_key_auth.rs.
+  '''abc123def456890abc123def456890abc123def456890abc123def456890abcd''',
+  # CI-only JWT secret from .github/workflows/ci.yml.
+  '''test-jwt-secret-min-32-chars-long''',
+  # Structurally-valid but fake JWT used by the WebSocket auth unit test.
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjMifQ\.signature''',
+  # Documentation shell variable holding an operator-supplied admin token.
+  '''\$\{?ADMIN_JWT\}?''',
+  # Documentation token placeholders (not credentials).
+  '''(BOT_ACCESS_TOKEN|YOUR_ADMIN_TOKEN|YOUR_ACCESS_TOKEN|YOUR_TOKEN)''',
+]
