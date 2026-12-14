@@ -894,6 +894,82 @@ else
   fail "dry-run evidence job must record digests and verify the signed index/verification logs"
 fi
 
+# --- 13. backfill source SHA + release evidence binding ------------------
+# A manual backfill must build the requested commit, not whatever the caller's
+# workflow ref happens to be. The input is validated before any build job and
+# feeds both the checkout ref and VCS_REF; promote.yml supplies the resolved
+# target SHA while the tag/dispatch callers keep relying on github.sha.
+SOURCE_INPUT="$(input_block "${BUILD_PUSH}" source_sha)"
+if [[ -n "${SOURCE_INPUT}" ]] \
+  && has "${SOURCE_INPUT}" "type: string" \
+  && scalar_is "${SOURCE_INPUT}" default "''"; then
+  pass "docker-build-push.yml exposes an empty-by-default string 'source_sha' input"
+else
+  fail "docker-build-push.yml must define a string workflow_call 'source_sha' input defaulting to ''"
+fi
+
+# shellcheck disable=SC2016  # Literal shell/workflow expressions, not shell expansion.
+if has "${PREPARE_JOB}" 'SOURCE_SHA: ${{ inputs.source_sha }}' \
+  && has "${PREPARE_JOB}" 'COMMIT_SHA: ${{ github.sha }}' \
+  && has "${PREPARE_JOB}" '^[0-9a-f]{40}$' \
+  && has "${PREPARE_JOB}" 'resolved="${SOURCE_SHA:-$COMMIT_SHA}"'; then
+  pass "prepare validates a requested source SHA as a full 40-character commit SHA"
+else
+  fail "prepare must validate source_sha (^[0-9a-f]{40}\$) and resolve empty to github.sha"
+fi
+
+# shellcheck disable=SC2016  # Literal workflow expressions, not shell expansion.
+if has "${BUILD_JOB}" 'ref: ${{ inputs.source_sha || github.sha }}'; then
+  pass "build checks out the requested source SHA (empty falls back to github.sha)"
+else
+  fail "build checkout must use 'ref: \${{ inputs.source_sha || github.sha }}'"
+fi
+vcs_ref_count="$(grep -cF 'VCS_REF=${{ inputs.source_sha || github.sha }}' <<<"${BUILD_JOB}" || true)"
+if [[ "${vcs_ref_count}" -eq 2 ]]; then
+  pass "both build steps label the image with the requested source SHA"
+else
+  fail "both build steps must set VCS_REF=\${{ inputs.source_sha || github.sha }} (found ${vcs_ref_count})"
+fi
+
+PROMOTE_CALL="$(docker_call_block "${PROMOTE}")"
+# shellcheck disable=SC2016  # Literal workflow expressions, not shell expansion.
+if has "${PROMOTE_CALL}" 'source_sha: ${{ needs.gate.outputs.sha }}' \
+  && has "${PROMOTE_CALL}" 'expected_main_sha: ${{ needs.gate.outputs.expected_main_sha }}'; then
+  pass "promote builds the gate-resolved SHA while keeping the tip check input"
+else
+  fail "promote must pass 'source_sha: \${{ needs.gate.outputs.sha }}' and keep expected_main_sha"
+fi
+
+# release.yml and release-dry-run.yml already build the tagged/dispatched
+# commit via github.sha; an explicit source_sha there would be redundant and
+# could point the build away from the released ref.
+for ref_caller in "${RELEASE}:release.yml" "${RELEASE_DRY_RUN}:release-dry-run.yml"; do
+  ref_file="${ref_caller%%:*}"
+  ref_label="${ref_caller#*:}"
+  if has "$(strip_comments <"${ref_file}")" "source_sha"; then
+    fail "${ref_label} must not pass source_sha (github.sha is the tagged/dispatched commit)"
+  else
+    pass "${ref_label} keeps building github.sha (no source_sha override)"
+  fi
+done
+
+# shellcheck disable=SC2016  # Literal shell/workflow expressions, not shell expansion.
+if has "${REL_EVIDENCE_JOB}" 'signing/digest-' \
+  && has "${REL_EVIDENCE_JOB}" 'version tag ${VERSION}: ${IMAGE_PREFIX}-${service}@${signed}' \
+  && has "${REL_EVIDENCE_JOB}" 'signing/verify-final-signature-'; then
+  pass "release evidence is bound to the signed digests and final-tag verification logs"
+else
+  fail "release image-evidence must require signing/digest-<service>.txt, compare the final tag digest and require the final-signature log"
+fi
+
+verify_line="$(grep -nF -- 'Verify recorded digests match the signed indexes' <<<"${REL_EVIDENCE_JOB}" | head -1 | cut -d: -f1)"
+upload_line="$(grep -nF -- '- name: Upload image evidence' <<<"${REL_EVIDENCE_JOB}" | head -1 | cut -d: -f1)"
+if [[ -n "${verify_line}" && -n "${upload_line}" && "${verify_line}" -lt "${upload_line}" ]]; then
+  pass "release evidence digest binding fails before the evidence is uploaded"
+else
+  fail "image-evidence must verify the signed digests before uploading evidence"
+fi
+
 echo ""
 echo "image-security policy: ${PASS} passed, ${FAIL} failed"
 [[ "${FAIL}" -eq 0 ]]

@@ -218,7 +218,24 @@ docker compose -f docker-compose.prod.yml --profile push exec -T push-proxy \
   wget -qO- http://localhost:3000/health
 docker compose -f docker-compose.prod.yml --profile push logs --tail=100 backend \
   | grep -i migration
+
+# 5. Persist the release you actually started. Compose reads RUSTCHAT_VERSION
+#    from the shell or .env. A later `docker compose up -d` from a fresh shell
+#    without it falls back to the image default and silently reintroduces the
+#    old images.
+if grep -q '^RUSTCHAT_VERSION=' .env; then
+  sed -i "s/^RUSTCHAT_VERSION=.*/RUSTCHAT_VERSION=${RUSTCHAT_VERSION}/" .env
+else
+  printf 'RUSTCHAT_VERSION=%s\n' "${RUSTCHAT_VERSION}" >> .env
+fi
+# Prove the rendered tags instead of trusting the shell.
+docker compose -f docker-compose.prod.yml --profile push config | grep 'image:'
 ```
+
+If you keep a dedicated `release.env` instead of `.env`, source it before every
+Compose command (or pass `--env-file release.env`); an unsourced file has the
+same effect as no pin at all. Persisting the tag is not a zero-downtime claim:
+the stop/start above is still the maintenance window.
 
 Record the measured outage (stop → `/ready`). The rehearsal fails above
 `RUSTCHAT_UPGRADE_MAX_DOWNTIME_SECONDS` (default 120 seconds).
@@ -236,12 +253,41 @@ traffic.
 # reaches `docker compose up` with the previous image.
 set -euo pipefail
 
+# Preflight the exact pre-upgrade dump before any destructive command. Use the
+# STAMP from the pre-upgrade dump taken "Before the window".
+DUMP="rustchat-pre-upgrade-${STAMP}.dump"
+test -s "$DUMP"
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  pg_restore --list < "$DUMP" > /dev/null
+
 # 1. Stop every target application container, keeping the database service.
 docker compose -f docker-compose.prod.yml --profile push stop \
   backend frontend push-proxy
 
-# 2. Restore the pre-upgrade dump into a fresh database. The shell and psql
-#    both stop on the first error, and pg_restore uses --exit-on-error.
+# 2. Restore the pre-upgrade dump into a scratch database and smoke-check it.
+#    The live database is not dropped until this succeeds.
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "DROP DATABASE IF EXISTS rustchat_restore;"
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "CREATE DATABASE rustchat_restore OWNER rustchat TEMPLATE template0;"
+if ! docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  pg_restore -U rustchat -d rustchat_restore --no-owner --no-privileges --exit-on-error \
+  < "$DUMP"; then
+  echo "pg_restore into rustchat_restore failed; live database untouched" >&2
+  exit 1
+fi
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc "SELECT 1"
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc \
+  "SELECT count(*) FROM _sqlx_migrations"
+docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc \
+  "SELECT count(*) FROM users"
+
+# 3. Only now swap the verified scratch database into place.
 docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'rustchat' AND pid <> pg_backend_pid();"
@@ -250,17 +296,19 @@ docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
   "DROP DATABASE IF EXISTS rustchat;"
 docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
-  "CREATE DATABASE rustchat OWNER rustchat;"
-if ! docker compose -f docker-compose.prod.yml --profile push exec -T postgres \
-  pg_restore -U rustchat -d rustchat --no-owner --no-privileges --exit-on-error \
-  < "rustchat-pre-upgrade-${STAMP}.dump"; then
-  echo "pg_restore failed; not starting the previous image" >&2
-  exit 1
-fi
+  "ALTER DATABASE rustchat_restore RENAME TO rustchat;"
 
-# 3. Pin the previous image tag and start it. The old binary will not contain
-#    the newer migrations, so the restored schema is the one it expects.
+# 4. Pin the previous image tag, persist it, and start it. The old binary will
+#    not contain the newer migrations, so the restored schema is the one it
+#    expects. Without the .env pin, a later `up -d` from a fresh shell falls
+#    back to the image default and reintroduces the bad release.
 export RUSTCHAT_VERSION="${RUSTCHAT_PREVIOUS_VERSION}"
+if grep -q '^RUSTCHAT_VERSION=' .env; then
+  sed -i "s/^RUSTCHAT_VERSION=.*/RUSTCHAT_VERSION=${RUSTCHAT_VERSION}/" .env
+else
+  printf 'RUSTCHAT_VERSION=%s\n' "${RUSTCHAT_VERSION}" >> .env
+fi
+docker compose -f docker-compose.prod.yml --profile push config | grep 'image:'
 docker compose -f docker-compose.prod.yml --profile push up -d
 deadline=$((SECONDS + 180))
 until curl -fsS http://localhost:8080/api/v1/health/live >/dev/null 2>&1 \
@@ -292,7 +340,7 @@ labelling. Every query below uses those labels.
 
 | Metric | Query | Alert Threshold |
 |--------|-------|-----------------|
-| Error Rate | `sum(rate(rustchat_http_requests_total{status="5xx"}[5m]))` | > 1% of total |
+| Error Rate | `sum(rate(rustchat_http_requests_total{status="5xx"}[5m])) / sum(rate(rustchat_http_requests_total[5m]))` (recording rule `rustchat:http_5xx_ratio:rate5m`) | > 1% of total |
 | Latency p99 | `histogram_quantile(0.99, sum by (le) (rate(rustchat_http_request_duration_seconds_bucket[5m])))` | > 500ms |
 | Slowest routes | `topk(5, histogram_quantile(0.99, sum by (le, route) (rate(rustchat_http_request_duration_seconds_bucket[5m]))))` | Per-route SLO |
 | In-flight requests | `rustchat_http_active_connections` | Host capacity |
@@ -300,8 +348,8 @@ labelling. Every query below uses those labels.
 | DB Pool Saturation | `rustchat_db_pool_saturation_ratio` | > 0.8 |
 | WS Connections | `rustchat_websocket_active_connections` | Per-node limit |
 | Circuit Breaker | `rustchat_circuit_breaker_state_changes_total` | Any state change |
-| RAG Indexing Duration | `rustchat_rag_indexing_duration_seconds` | Sustained increase |
-| RAG Search Duration | `rustchat_rag_search_duration_seconds` | p99 > 500ms |
+| RAG Indexing Duration | `histogram_quantile(0.95, sum by (le) (rate(rustchat_rag_indexing_duration_seconds_bucket[5m])))` | Sustained increase |
+| RAG Search Duration | `histogram_quantile(0.99, sum by (le) (rate(rustchat_rag_search_duration_seconds_bucket[5m])))` | p99 > 500ms |
 
 ### Health Checks
 
@@ -451,6 +499,10 @@ docker compose -f docker-compose.prod.yml restart backend frontend
 
 **Symptoms**: > 5% 5xx errors
 
+Confirm the ratio, not the raw rate:
+`sum(rate(rustchat_http_requests_total{status="5xx"}[5m])) / sum(rate(rustchat_http_requests_total[5m])) > 0.05`
+(this is what `RustchatHttp5xxRateCritical` evaluates).
+
 ```bash
 # 1. Identify error types
 docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
@@ -490,10 +542,11 @@ docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -U rustchat -d rustchat -c \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state='idle in transaction' AND age(now(), query_start) > interval '5 minutes';"
 
-# 4. Temporary fix: raise the pool size. DB_POOL_MAX_CONNECTIONS is read from
-#    the process environment and is not in the shipped Compose environment block,
-#    so add it there (or in an override file), then recreate the backend.
-export DB_POOL_MAX_CONNECTIONS=100
+# 4. Temporary fix: raise the pool size. docker-compose.prod.yml forwards the
+#    pool variables into the backend. Put the prefixed name in .env (preferred;
+#    the bare DB_POOL_MAX_CONNECTIONS is also accepted), then recreate the
+#    backend. An exported shell value alone does not survive a fresh shell.
+export RUSTCHAT_DB_POOL_MAX_CONNECTIONS=100
 docker compose -f docker-compose.prod.yml up -d backend
 
 # 5. Permanent fix: Check for connection leaks in code
@@ -563,8 +616,9 @@ docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
   | jq -r '.fields.remote_addr // .ip // empty' | sort | uniq -c | sort -rn | head -10
 
 # 2. Tune the per-account login sliding window. This only affects per-account
-#    auth throttling, not the IP-based middleware. The variable must be in the
-#    backend's Compose environment (it is not shipped there), then recreate it.
+#    auth throttling, not the IP-based middleware. The Compose file forwards
+#    RUSTCHAT_SECURITY_RATE_LIMIT_AUTH_PER_MINUTE and
+#    RUSTCHAT_SECURITY_RATE_LIMIT_WS_PER_MINUTE; set it in .env, then recreate.
 export RUSTCHAT_SECURITY_RATE_LIMIT_AUTH_PER_MINUTE=20
 docker compose -f docker-compose.prod.yml up -d backend
 
@@ -598,7 +652,7 @@ docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
 docker compose -f docker-compose.prod.yml restart backend
 ```
 
-If the backend logs `No LLM providers configured; agent runtime disabled`, configure `RUSTCHAT_OPENAI_API_KEY` or `OPENAI_API_KEY` and restart the backend.
+If the backend logs `No LLM providers configured; agent runtime disabled`, set `RUSTCHAT_OPENAI_API_KEY` in `.env` (the Compose file forwards it) and restart the backend.
 
 ### P8: Knowledge Base Indexing Failure
 
@@ -783,10 +837,18 @@ Inside the network the S3 endpoint is the `rustfs` service, **not** the
 browser-facing `RUSTCHAT_S3_ENDPOINT` from `.env`. The client image contains
 `psql`/`pg_dump`/`pg_restore` but no `mc`, so bind-mount the pinned host client.
 
-**Back up both legs**, paired under one timestamp:
+**Back up both legs**, paired under one timestamp. The default is **quiesced**:
+stop the backend for the duration so no write or upload lands between the dump
+and the mirror. The admin guide's script does this with an `EXIT` trap that
+always restarts the backend; the summary below restarts it explicitly. An
+online backup (`QUIESCE=false`) is crash-consistent only; the reconciliation
+step is then mandatory and the job must not write `last-success` on a mismatch.
 
 ```bash
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+
+# 0. Quiesce application writes (default). Dependencies stay up.
+docker compose -f docker-compose.prod.yml stop backend
 
 # 1. Database: custom format — the format the restore procedure and the
 #    backup/restore drills are validated against.
@@ -808,15 +870,30 @@ docker run --rm --network "$NETWORK" \
     mc mirror --overwrite "rustfs/${BUCKET}" "/backup/${BUCKET}"
   '
 
-# 3. Record the dump checksum, then copy both legs off-site (host-side mc to
-#    the https:// off-site alias: same pairing, outside this failure domain).
-sha256sum "rustchat-${STAMP}.dump" > "rustchat-${STAMP}.dump.sha256"
-mc cp "rustchat-${STAMP}.dump" "offsite/rustchat-db/"
-mc mirror --overwrite "/backups/rustchat/objects/${STAMP}/${BUCKET}" \
-  "offsite/rustchat-objects/${BUCKET}"
+# 3. Reconcile: the dumped files rows and the mirrored keys must match. A
+#    count-only check cannot detect a swapped or missing object; a mismatch
+#    means this recovery point is not safe to mark successful.
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -Atc "SELECT key FROM files ORDER BY key" \
+  > "db-keys-${STAMP}.txt"
+( cd "/backups/rustchat/objects/${STAMP}/${BUCKET}" \
+  && find . -type f -printf '%P\n' | sort ) > "object-keys-${STAMP}.txt"
+diff -u "db-keys-${STAMP}.txt" "object-keys-${STAMP}.txt" \
+  || { echo "files rows and mirrored objects disagree" >&2; exit 1; }
 
-# 4. Redis needs no backup (cache/sessions/pub-sub rebuild from PostgreSQL).
-# 5. Back up .env, TLS keys and reverse-proxy config through your secret
+# 4. Copy both legs off-site under the SAME timestamped prefix. A new prefix
+#    per recovery point is never overwritten; --remove makes the mirror
+#    authoritative, so a deleted object does not linger in the copy.
+sha256sum "rustchat-${STAMP}.dump" > "rustchat-${STAMP}.dump.sha256"
+mc cp "rustchat-${STAMP}.dump" "offsite/rustchat-db/${STAMP}/"
+mc mirror --overwrite --remove "/backups/rustchat/objects/${STAMP}/${BUCKET}" \
+  "offsite/rustchat-objects/${STAMP}/${BUCKET}"
+
+# 5. Restart the application once the recovery point is complete.
+docker compose -f docker-compose.prod.yml start backend
+
+# 6. Redis needs no backup (cache/sessions/pub-sub rebuild from PostgreSQL).
+# 7. Back up .env, TLS keys and reverse-proxy config through your secret
 #    manager — never inside the object bucket.
 ```
 
@@ -826,44 +903,78 @@ systemd `EnvironmentFile=/opt/rustchat/.env`, or a `chmod 700` wrapper doing
 `set -a; . /opt/rustchat/.env; set +a`. `.env` holds the Postgres password and
 S3/JWT keys — keep it mode 600. Retention, encryption (encrypted volume at rest,
 `https://`/SSH in transit, never `mc --insecure`) and the off-site copy
-requirement are defined in the admin guide; the sample daily job there enforces
-14 local days and writes a `last-success` marker (alert at 26 hours). An empty
-bucket is a valid snapshot: the job records `object_count=0` and still succeeds.
+requirement are defined in the admin guide. The sample job implements 14 days
+of **local** pruning and writes `last-success` only after both legs and the
+reconciliation pass (alert at 26 hours); off-site prefixes are append-only and
+weekly/monthly retention must be enforced by the target's lifecycle policy or a
+reviewed prune. An empty bucket is a valid snapshot: the job records
+`object_count=0`, the key reconciliation is empty on both sides, and it still
+succeeds.
 
 ### Restore Procedure and Verification
 
 Restore in this order: **database → objects → reference verification**, with the
-application still stopped. Restore the custom-format dump into a **fresh
-database**, never over the live one:
+application still stopped. The live database is not dropped until a scratch
+restore has passed its smoke checks.
 
 ```bash
 # NETWORK, CLIENT_IMAGE, S3_ENDPOINT_INTERNAL and BUCKET are exported above.
 
-# 0. Start only the dependencies and wait for their healthchecks; keep
-#    backend/frontend/push-proxy stopped.
+# 0. Preflight the exact recovery point, then stop the WHOLE application and
+#    start only the dependencies. The dump and object snapshot share one
+#    timestamp. `pg_restore --list` reads the archive header over stdin and
+#    fails on a corrupt/truncated dump without touching PostgreSQL.
+DUMP=/backups/rustchat/db/rustchat-YYYYMMDDTHHMMSSZ.dump
+SNAPSHOT=YYYYMMDDTHHMMSSZ
+test -s "$DUMP"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore --list < "$DUMP" > /dev/null
+test -d "/backups/rustchat/objects/${SNAPSHOT}/${BUCKET}" \
+  || { echo "object snapshot ${SNAPSHOT} is missing" >&2; exit 1; }
+# A running backend reconnects and writes between the drop and the rename.
+docker compose -f docker-compose.prod.yml stop backend frontend push-proxy
 docker compose -f docker-compose.prod.yml up -d --wait postgres rustfs
 
-# 1. Database: recreate empty from template0 and restore the dump.
+# 1. Restore into a scratch database and smoke-check it. Never drop the live
+#    database before this passes.
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "DROP DATABASE IF EXISTS rustchat_restore;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "CREATE DATABASE rustchat_restore OWNER rustchat TEMPLATE template0;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U rustchat -d rustchat_restore --no-owner --no-privileges --exit-on-error \
+  < "$DUMP"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc "SELECT 1"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc \
+  "SELECT count(*) FROM _sqlx_migrations"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc \
+  "SELECT count(*) FROM users"
+
+# Only now replace the live database with the verified scratch copy.
 docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'rustchat' AND pid <> pg_backend_pid();"
 docker compose -f docker-compose.prod.yml exec -T postgres \
-  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c "DROP DATABASE IF EXISTS rustchat;"
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "DROP DATABASE IF EXISTS rustchat;"
 docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
-  "CREATE DATABASE rustchat OWNER rustchat TEMPLATE template0;"
-docker compose -f docker-compose.prod.yml exec -T postgres \
-  pg_restore -U rustchat -d rustchat --no-owner --no-privileges --exit-on-error \
-  < rustchat-YYYYMMDDTHHMMSSZ.dump
+  "ALTER DATABASE rustchat_restore RENAME TO rustchat;"
 
 # 2. Objects: restore the snapshot with the SAME timestamp as the dump; create
-#    the bucket first, as the drill scripts do.
+#    the bucket first, as the drill scripts do. The preflight above already
+#    proved the snapshot directory exists.
 docker run --rm --network "$NETWORK" \
   -v "/backups/rustchat/objects:/backup:ro" \
   -v "$(command -v mc):/usr/local/bin/mc:ro" \
   -e RUSTCHAT_S3_ENDPOINT="$S3_ENDPOINT_INTERNAL" \
   -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
-  -e BUCKET="$BUCKET" -e SNAPSHOT="YYYYMMDDTHHMMSSZ" \
+  -e BUCKET="$BUCKET" -e SNAPSHOT="$SNAPSHOT" \
   --entrypoint bash "$CLIENT_IMAGE" -c '
     set -euo pipefail
     mc alias set rustfs "$RUSTCHAT_S3_ENDPOINT" "$RUSTCHAT_S3_ACCESS_KEY" \
@@ -991,9 +1102,11 @@ LIMIT 10;
 # Formula: max_connections = (CPU cores * 2) + effective_spindle_count
 # For cloud: max_connections = vCPU * 4
 
-# Example for 4 vCPU instance
-export DB_POOL_MAX_CONNECTIONS=16
-export DB_POOL_MIN_CONNECTIONS=4
+# Example for a 4 vCPU instance. Prefixed names are preferred; the bare
+# DB_POOL_* names are accepted as a fallback. docker-compose.prod.yml forwards
+# both, so set these in .env and recreate the backend.
+export RUSTCHAT_DB_POOL_MAX_CONNECTIONS=16
+export RUSTCHAT_DB_POOL_MIN_CONNECTIONS=4
 ```
 
 ### WebSocket Optimization

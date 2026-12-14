@@ -320,6 +320,36 @@ jobs:
           path: signing
           merge-multiple: true
 
+      # Bind the evidence to the signed digests: the recorded final version tag
+      # must resolve to exactly the index the signing job signed, and the
+      # signature must have been re-verified on that final tag. A missing digest
+      # record or verification log fails here, before any evidence is uploaded
+      # or attached to the GitHub Release.
+      - name: Verify recorded digests match the signed indexes
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          for service in backend frontend push-proxy; do
+            digest_file="signing/digest-${service}.txt"
+            if [ ! -f "$digest_file" ]; then
+              echo "ERROR: the signing job recorded no digest for ${service}" >&2
+              exit 1
+            fi
+            signed="$(sed -n 's/^digest=//p' "$digest_file")"
+            if ! grep -qF "version tag ${VERSION}: ${IMAGE_PREFIX}-${service}@${signed}" \
+                "image-digests-${VERSION}.txt"; then
+              echo "ERROR: ${service}:${VERSION} does not resolve to the signed index ${signed}" >&2
+              exit 1
+            fi
+            if [ ! -f "signing/verify-final-signature-${service}.log" ]; then
+              echo "ERROR: no final-tag signature verification log for ${service}" >&2
+              exit 1
+            fi
+            echo "${service}: ${IMAGE_PREFIX}-${service}:${VERSION} -> ${signed} (verified)"
+          done
+
       - name: Stage versioned SBOM assets
         run: |
           set -euo pipefail

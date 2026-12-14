@@ -400,7 +400,7 @@ jobs:
         run: cargo test --no-fail-fast -- --nocapture
 
       - name: Build release
-        run: cargo build --release
+        run: cargo build --release --locked
 
   docker-validate:
     name: Docker Validate

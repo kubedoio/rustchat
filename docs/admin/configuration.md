@@ -90,6 +90,20 @@ Cross-origin requests are denied by default. For local development you must eith
 | `RUSTCHAT_SECURITY_RATE_LIMIT_ENABLED` | No | `true` | Enable rate limiting |
 | `RUSTCHAT_SECURITY_RATE_LIMIT_AUTH_PER_MINUTE` | No | `10` | Auth endpoint rate limit |
 | `RUSTCHAT_SECURITY_RATE_LIMIT_WS_PER_MINUTE` | No | `30` | WebSocket rate limit |
+| `RUSTCHAT_SECURITY_TRUSTED_PROXIES` | No | - | Comma-separated proxy addresses/CIDRs whose `X-Forwarded-For`/`X-Real-IP` headers are trusted for per-IP rate limiting. Empty ignores forwarding headers. |
+| `RUSTCHAT_METRICS_TOKEN` | No | - | Static bearer token for `/metrics` and `/stats`; unset or empty keeps both routes at `404`. |
+
+### Database pool
+
+Both spellings are accepted; the prefixed name wins when both are set.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `RUSTCHAT_DB_POOL_MAX_CONNECTIONS` / `DB_POOL_MAX_CONNECTIONS` | No | `20` | Maximum connections in the pool |
+| `RUSTCHAT_DB_POOL_MIN_CONNECTIONS` / `DB_POOL_MIN_CONNECTIONS` | No | `5` | Minimum idle connections |
+| `RUSTCHAT_DB_POOL_ACQUIRE_TIMEOUT` / `DB_POOL_ACQUIRE_TIMEOUT` | No | `3` | Connection acquire timeout, seconds |
+| `RUSTCHAT_DB_POOL_IDLE_TIMEOUT` / `DB_POOL_IDLE_TIMEOUT` | No | `600` | Idle connection timeout, seconds |
+| `RUSTCHAT_DB_POOL_MAX_LIFETIME` / `DB_POOL_MAX_LIFETIME` | No | `1800` | Maximum connection lifetime, seconds |
 
 ### Logging
 
