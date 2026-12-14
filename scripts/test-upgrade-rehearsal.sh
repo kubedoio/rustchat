@@ -207,7 +207,8 @@ check_image_refs() {
   shift 3
   local refs base target
   # shellcheck disable=SC2016 # The sourced snippet expands "${BASE_IMAGE}" itself.
-  refs="$(env "$@" "${BASH_BIN}" -c \
+  refs="$(env -u RUSTCHAT_UPGRADE_BASE_IMAGE -u RUSTCHAT_UPGRADE_TARGET_IMAGE \
+    -u RUSTCHAT_IMAGE_PREFIX -u RUSTCHAT_VERSION "$@" "${BASH_BIN}" -c \
     'source "$1"; printf "%s\n%s\n" "${BASE_IMAGE}" "${TARGET_IMAGE}"' _ "${REAL}")" \
     || { bad "${desc} (sourcing failed)"; return; }
   base="$(sed -n '1p' <<<"${refs}")"
