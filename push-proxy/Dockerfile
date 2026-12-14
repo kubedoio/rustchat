@@ -16,7 +16,10 @@ RUN cargo build --release --bin push-proxy
 # We use debian:bookworm-slim for the runtime image
 FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime
 WORKDIR /app
-RUN apt-get update && apt-get install -y ca-certificates libssl3 wget && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libssl3 wget \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/release/push-proxy /usr/local/bin
 
 # Run as non-root user
