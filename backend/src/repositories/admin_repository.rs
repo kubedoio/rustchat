@@ -630,22 +630,66 @@ impl<'a> AdminRepository<'a> {
         Ok(count)
     }
 
-    /// Soft delete a user
-    pub async fn soft_delete_user(
+    /// Soft delete a user, bump the token version, and revoke every active
+    /// session in one transaction, refusing to delete the final active
+    /// `system_admin`; the shared advisory lock serializes the guard against
+    /// concurrent deactivations and deletions.
+    ///
+    /// The version bump and row revocation commit together with the soft
+    /// delete. This transaction does not delete warm `sess:{sid}` entries;
+    /// once the caller publishes the new version, those entries stop
+    /// validating against the token-version fence. Returns the deleted user and
+    /// the new `token_version` so the caller can publish that fence.
+    pub async fn soft_delete_user_and_revoke_sessions(
         &self,
         id: Uuid,
         deleted_by: Uuid,
         reason: Option<&str>,
-    ) -> ApiResult<crate::models::User> {
+    ) -> ApiResult<(crate::models::User, i64)> {
         let mut tx = self.pool.begin().await?;
 
-        let deleted_user: crate::models::User = sqlx::query_as(
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(ADMIN_DEACTIVATION_GUARD_LOCK)
+            .execute(&mut *tx)
+            .await?;
+
+        let target: Option<(String, bool)> =
+            sqlx::query_as("SELECT role, is_active FROM users WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+        let Some((role, is_active)) = target else {
+            return Err(AppError::UserNotFound);
+        };
+
+        let is_system_admin = role
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|role| role == "system_admin");
+
+        if is_active && is_system_admin {
+            let active_admins: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM users WHERE is_active = true AND deleted_at IS NULL \
+                 AND role ~ '(^|[[:space:],])system_admin([[:space:],]|$)'",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+
+            if active_admins <= 1 {
+                return Err(AppError::Forbidden(
+                    "Cannot delete the last active system administrator".to_string(),
+                ));
+            }
+        }
+
+        let deleted_user: Option<crate::models::User> = sqlx::query_as(
             r#"
             UPDATE users
             SET is_active = false,
                 deleted_at = NOW(),
                 deleted_by = $2,
                 delete_reason = $3,
+                token_version = token_version + 1,
                 updated_at = NOW()
             WHERE id = $1 AND deleted_at IS NULL
             RETURNING *
@@ -654,7 +698,27 @@ impl<'a> AdminRepository<'a> {
         .bind(id)
         .bind(deleted_by)
         .bind(reason)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let deleted_user = deleted_user.ok_or(AppError::UserNotFound)?;
+
+        // The row was updated and locked in this transaction; reading the
+        // guarded counter back is the same value the `UPDATE` produced.
+        let new_version: i64 = sqlx::query_scalar("SELECT token_version FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            r#"
+            UPDATE user_sessions
+            SET revoked_at = NOW(), revoked_reason = 'delete'
+            WHERE user_id = $1 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(id)
+        .execute(&mut *tx)
         .await?;
 
         sqlx::query("DELETE FROM upload_sessions WHERE user_id = $1")
@@ -663,7 +727,7 @@ impl<'a> AdminRepository<'a> {
             .await?;
 
         tx.commit().await?;
-        Ok(deleted_user)
+        Ok((deleted_user, new_version))
     }
 
     /// Count posts by a user

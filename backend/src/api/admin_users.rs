@@ -19,7 +19,7 @@ use crate::models::validate_username_token;
 use crate::repositories::AdminRepository;
 use crate::services::audit::{audit, AuditAction};
 use crate::services::membership_policies::apply_auto_membership_for_new_user;
-use crate::services::session_revocation::deactivate_admin_user;
+use crate::services::session_revocation::{deactivate_admin_user, soft_delete_admin_user};
 
 /// Roles accepted by admin user endpoints (the canonical role set). Rejects
 /// arbitrary role strings that could otherwise be stored and later interpreted
@@ -298,28 +298,18 @@ pub async fn delete_admin_user(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
-    let deleted_user = AdminRepository::new(&state.db)
-        .soft_delete_user(id, auth.user_id, reason.as_deref())
-        .await?;
-
-    insert_admin_audit_log(
-        &state.db,
-        Some(auth.user_id),
-        "user.soft_delete",
-        "user",
-        Some(id),
-        serde_json::json!({
-            "username": target.username,
-            "email": target.email,
-            "reason": reason,
-        }),
-    )
-    .await?;
+    // The deletion, version bump, and session-row revocation commit together;
+    // the audit is attempted afterwards and its failures are only logged. The
+    // version fence makes warm cache entries fail validation; it does not
+    // physically remove them.
+    let (deleted_user, new_version) =
+        soft_delete_admin_user(&state, auth.user_id, id, reason.as_deref()).await?;
 
     Ok(Json(serde_json::json!({
         "status": "deleted",
         "user_id": deleted_user.id,
         "deleted_at": deleted_user.deleted_at,
+        "token_version": new_version,
     })))
 }
 

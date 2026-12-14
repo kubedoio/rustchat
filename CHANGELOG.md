@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Soft-deleting a user now revokes every session, bumps `token_version` and publishes the `auth:revoke` version fence in the same transaction as the deletion, mirroring admin deactivation. Previously a deleted user's cached token or open WebSocket could keep working for up to the 60-second auth-cache TTL. The delete response also returns the new `token_version`.
+
 ## [0.6.1] - 2026-12-14
 
 Patch release for two defects found while running the `v0.6.0` release and
