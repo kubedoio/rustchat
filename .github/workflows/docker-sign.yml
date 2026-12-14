@@ -1,0 +1,432 @@
+name: Sign and Tag Images
+
+# Keyless (Sigstore) signing of the multi-arch image index produced by
+# docker-build-push.yml (E5-T2b).
+#
+# `docker-build-push.yml` `merge` always publishes the merged index under an
+# immutable `staging-<run-id>-<attempt>-<service>` tag and uploads its ref and
+# registry digest as a `staging-ref-<service>` artifact. This workflow:
+#
+#   1. resolves every staging index ref/digest from those artifacts;
+#   2. re-scans the staging index (all platforms, Trivy HIGH/CRITICAL, fixed
+#      only) — a second barrier on exactly what will be published;
+#   3. generates an SPDX SBOM with syft from the linux/amd64 variant;
+#   4. signs the index **digest** and attaches SPDX and SLSA provenance
+#      attestations with cosign keyless (GitHub OIDC);
+#   5. verifies signature and attestations against the pinned OIDC issuer and
+#      this repository's signing workflows;
+#   6. only after *every* requested service succeeded, applies the rendered
+#      tags to the same digest with `crane tag`, then asserts
+#      `crane digest repo:<tag>` equals the signed index digest and
+#      `cosign verify`/`verify-attestation` succeed on the final tag.
+#
+# Keyless signing needs `id-token: write`, which is why signing lives here and
+# not in docker-build-push.yml: only release.yml and release-dry-run.yml call
+# this workflow and both grant the permission, so the promotion, diagnostic
+# publish and pull-request callers keep their current (no OIDC) ceiling.
+#
+# No secret or credential literal is used: the OIDC token is minted per job and
+# registry access uses the job's GITHUB_TOKEN.
+#
+# This workflow is not a pull-request gate: it is only reachable from
+# release.yml and release-dry-run.yml.
+
+on:
+  workflow_call:
+    inputs:
+      tags:
+        description: >-
+          metadata-action tag lines (literal block) rendered and applied after
+          signing. Rendered with docker/metadata-action so the semver/alias
+          gates evaluate exactly as they do in docker-build-push.yml.
+        type: string
+        required: true
+      services:
+        description: 'Comma-separated services to sign'
+        type: string
+        default: 'backend,frontend,push-proxy'
+      timeout-minutes:
+        description: 'Job timeout in minutes'
+        type: number
+        default: 60
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  # Tools are pinned to a full release version and verified against the
+  # checksum published with that release before use.
+  TRIVY_VERSION: '0.77.0'
+  TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+  CRANE_VERSION: '0.22.1'
+  CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+  SYFT_VERSION: '1.57.2'
+  SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+  COSIGN_VERSION: '3.1.6'
+  COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+  # Signature verification is pinned to GitHub's OIDC issuer. The identity is
+  # the certificate subject of the workflow that requested the token: the
+  # reusable signing workflow when GitHub reports `job_workflow_ref`, otherwise
+  # one of the two callers. The regexp is limited to this repository and those
+  # three workflow files.
+  OIDC_ISSUER: https://token.actions.githubusercontent.com
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+jobs:
+  sign:
+    name: Sign and tag images
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+
+    steps:
+      # Same artifact shape docker-build-push.yml `merge` uploads:
+      #   staging-ref-<service>  ->  service=/ref=/digest= lines
+      - name: Download staging refs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/staging
+          pattern: staging-ref-*
+          merge-multiple: true
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install pinned signing tools (checksum verified)
+        run: |
+          set -euo pipefail
+          bin="${RUNNER_TEMP}/bin"
+          mkdir -p "${bin}"
+
+          trivy_archive="${RUNNER_TEMP}/trivy_${TRIVY_VERSION}.tar.gz"
+          curl -fsSL -o "${trivy_archive}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  ${trivy_archive}" | sha256sum -c -
+          tar -xzf "${trivy_archive}" -C "${bin}" trivy
+
+          crane_archive="${RUNNER_TEMP}/crane_${CRANE_VERSION}.tar.gz"
+          curl -fsSL -o "${crane_archive}" \
+            "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${CRANE_SHA256}  ${crane_archive}" | sha256sum -c -
+          tar -xzf "${crane_archive}" -C "${bin}" crane
+
+          syft_archive="${RUNNER_TEMP}/syft_${SYFT_VERSION}.tar.gz"
+          curl -fsSL -o "${syft_archive}" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256}  ${syft_archive}" | sha256sum -c -
+          tar -xzf "${syft_archive}" -C "${bin}" syft
+
+          cosign_bin="${bin}/cosign"
+          curl -fsSL -o "${cosign_bin}" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  ${cosign_bin}" | sha256sum -c -
+          chmod +x "${cosign_bin}"
+
+          echo "${bin}" >> "$GITHUB_PATH"
+          "${bin}/trivy" --version
+          "${bin}/crane" version
+          "${bin}/syft" version
+          "${bin}/cosign" version
+
+      # The tag renderer: the *only* place a dynamic `tags:` input is evaluated
+      # for a caller of this workflow. Its value always comes from one of the
+      # two allowlisted callers (release.yml, release-dry-run.yml), which
+      # scripts/check-alias-policy.sh proves; this workflow never invents a tag.
+      - name: Render tag names
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: ${{ inputs.tags }}
+
+      # Scan, SBOM, sign, attest and verify one service at a time. A failure
+      # here aborts before any tag exists (set -e plus the signed-services
+      # marker the tagging step re-checks).
+      - name: Scan, sign and attest every service
+        env:
+          SERVICES: ${{ inputs.services }}
+          STAGING_DIR: ${{ runner.temp }}/staging
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          mkdir -p "${EVIDENCE_DIR}"
+          : > "${EVIDENCE_DIR}/signed-services.txt"
+
+          IFS=',' read -r -a services <<< "$SERVICES"
+          if [ "${#services[@]}" -eq 0 ]; then
+            echo "ERROR: no services requested" >&2
+            exit 1
+          fi
+          signed_count=0
+
+          for raw_service in "${services[@]}"; do
+            service="$(echo "$raw_service" | tr -d '[:space:]')"
+            if [ -z "$service" ]; then
+              continue
+            fi
+            signed_count=$((signed_count + 1))
+            ref_file="${STAGING_DIR}/staging-ref-${service}.txt"
+            if [ ! -f "$ref_file" ]; then
+              echo "ERROR: no staging-ref artifact for ${service}; refusing to sign or tag anything" >&2
+              exit 1
+            fi
+            ref="$(sed -n 's/^ref=//p' "$ref_file")"
+            digest="$(sed -n 's/^digest=//p' "$ref_file")"
+            if [ -z "$ref" ] || [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: malformed staging ref for ${service}: ref='${ref}' digest='${digest}'" >&2
+              exit 1
+            fi
+            # repo@digest is the identity that is signed, tagged and verified.
+            repo="${ref%:*}"
+            image="${repo}@${digest}"
+            echo "::group::${service}: ${image}"
+
+            # Scan every concrete platform in the index. Attestation manifests
+            # (unknown/unknown) are skipped; a single-manifest push falls back
+            # to the runner platform. The manifest read and the jq filter are
+            # checked explicitly: a registry/parse failure must abort, not
+            # silently degrade to the amd64 fallback.
+            if ! index_json="$(crane manifest "$image")"; then
+              echo "ERROR: could not read the index manifest for ${service} (${image})" >&2
+              exit 1
+            fi
+            platform_list="$(jq -r '
+              if .manifests then
+                [ .manifests[]
+                  | select(.platform != null)
+                  | select((.platform.os // "unknown") != "unknown")
+                  | select((.platform.architecture // "unknown") != "unknown")
+                  | "\(.platform.os)/\(.platform.architecture)" ]
+                | unique[]
+              else empty end' <<< "$index_json")"
+            platforms=()
+            while IFS= read -r platform; do
+              if [ -n "$platform" ]; then
+                platforms+=("$platform")
+              fi
+            done <<< "$platform_list"
+            if [ "${#platforms[@]}" -eq 0 ]; then
+              platforms=("linux/amd64")
+            fi
+            for platform in "${platforms[@]}"; do
+              echo "Scanning ${service} ${platform}"
+              if ! trivy image \
+                  --platform "$platform" \
+                  --severity HIGH,CRITICAL \
+                  --exit-code 1 \
+                  --ignore-unfixed \
+                  --no-progress \
+                  "$image"; then
+                echo "::error::${service} index ${image} (${platform}) has HIGH/CRITICAL vulnerabilities with a fix available" >&2
+                exit 1
+              fi
+            done
+
+            # SPDX SBOM of the linux/amd64 variant: the same variant the
+            # release SBOMs have always described, and the platform most
+            # consumers run.
+            syft scan "$image" \
+              --platform linux/amd64 \
+              --output "spdx-json=${EVIDENCE_DIR}/sbom-${service}.spdx.json"
+
+            cosign sign --yes "$image"
+
+            cosign attest --yes \
+              --type spdxjson \
+              --predicate "${EVIDENCE_DIR}/sbom-${service}.spdx.json" \
+              "$image"
+
+            # SLSA provenance predicate from the GitHub context: who built,
+            # from which commit/ref, for which index digest. No secret or
+            # credential is included.
+            jq -n \
+              --arg repo "$GITHUB_REPOSITORY" \
+              --arg sha "$GITHUB_SHA" \
+              --arg ref "$GITHUB_REF" \
+              --arg workflow_ref "$GITHUB_WORKFLOW_REF" \
+              --arg run_id "$GITHUB_RUN_ID" \
+              --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+              --arg service "$service" \
+              --arg digest "$digest" \
+              '{
+                builder: { id: "https://github.com/actions/runner" },
+                buildType: ("https://github.com/" + $repo
+                  + "/blob/main/docs/release-process.md#image-signing-provenance-and-release-dry-runs"),
+                invocation: {
+                  configSource: {
+                    uri: ("git+" + $repo + "@" + $ref),
+                    digest: { sha1: $sha },
+                    entryPoint: $workflow_ref
+                  },
+                  parameters: { service: $service, indexDigest: $digest }
+                },
+                metadata: {
+                  buildInvocationId: ($run_id + "-" + $run_attempt),
+                  completeness: {
+                    parameters: true,
+                    environment: false,
+                    materials: false
+                  },
+                  reproducible: false
+                },
+                materials: [
+                  {
+                    uri: ("git+" + $repo + "@" + $ref),
+                    digest: { sha1: $sha }
+                  }
+                ]
+              }' > "${EVIDENCE_DIR}/provenance-${service}.json"
+            cosign attest --yes \
+              --type slsaprovenance \
+              --predicate "${EVIDENCE_DIR}/provenance-${service}.json" \
+              "$image"
+
+            identity_regexp="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/(docker-sign|release|release-dry-run)\\.yml@refs/(heads|tags)/.+$"
+            cosign verify \
+              --certificate-oidc-issuer "$OIDC_ISSUER" \
+              --certificate-identity-regexp "$identity_regexp" \
+              "$image" > "${EVIDENCE_DIR}/verify-staging-signature-${service}.log"
+            cosign verify-attestation \
+              --certificate-oidc-issuer "$OIDC_ISSUER" \
+              --certificate-identity-regexp "$identity_regexp" \
+              --type spdxjson \
+              "$image" > "${EVIDENCE_DIR}/verify-staging-spdx-${service}.log"
+            cosign verify-attestation \
+              --certificate-oidc-issuer "$OIDC_ISSUER" \
+              --certificate-identity-regexp "$identity_regexp" \
+              --type slsaprovenance \
+              "$image" > "${EVIDENCE_DIR}/verify-staging-provenance-${service}.log"
+
+            printf 'service=%s\nrepo=%s\nref=%s\ndigest=%s\n' \
+              "$service" "$repo" "$ref" "$digest" \
+              > "${EVIDENCE_DIR}/digest-${service}.txt"
+            echo "$service" >> "${EVIDENCE_DIR}/signed-services.txt"
+            echo "::endgroup::"
+          done
+          if [ "${signed_count}" -eq 0 ]; then
+            echo "ERROR: the services input named no service; refusing to tag anything" >&2
+            exit 1
+          fi
+
+      # Tagging is a separate step *after* the whole loop. It re-checks the
+      # signed-services marker first, so a partial signing run can never move a
+      # release tag: no `crane tag` runs unless every requested service was
+      # scanned, signed, attested and verified above.
+      - name: Apply tags to the signed digests
+        env:
+          SERVICES: ${{ inputs.services }}
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence
+          TAGS: ${{ steps.meta.outputs.tags }}
+          META_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+
+          IFS=',' read -r -a services <<< "$SERVICES"
+          requested=0
+          for raw_service in "${services[@]}"; do
+            service="$(echo "$raw_service" | tr -d '[:space:]')"
+            if [ -z "$service" ]; then
+              continue
+            fi
+            requested=$((requested + 1))
+            if ! grep -qxF -- "$service" "${EVIDENCE_DIR}/signed-services.txt"; then
+              echo "ERROR: ${service} was not signed; refusing to apply any tag" >&2
+              exit 1
+            fi
+          done
+          if [ "${requested}" -eq 0 ]; then
+            echo "ERROR: the services input named no service; refusing to apply any tag" >&2
+            exit 1
+          fi
+
+          # Rendered tags (full image refs) -> bare tag names. metadata-action
+          # lowercases the image name, so compare against the lowercased
+          # repository. A ref that does not start with the rendered repository
+          # is a renderer bug and fails closed rather than producing a stray
+          # tag.
+          meta_image="${META_IMAGE,,}"
+          tags=()
+          while read -r full_ref; do
+            full_ref="${full_ref%$'\r'}"
+            if [ -z "$full_ref" ]; then
+              continue
+            fi
+            tag="${full_ref#"${meta_image}:"}"
+            if [ "$tag" = "$full_ref" ] || [ -z "$tag" ]; then
+              echo "ERROR: unexpected rendered tag reference: ${full_ref}" >&2
+              exit 1
+            fi
+            tags+=("$tag")
+          done <<< "$TAGS"
+          if [ "${#tags[@]}" -eq 0 ]; then
+            echo "ERROR: the tag renderer produced no tags; refusing to promote an untagged index" >&2
+            exit 1
+          fi
+
+          identity_regexp="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/(docker-sign|release|release-dry-run)\\.yml@refs/(heads|tags)/.+$"
+          for raw_service in "${services[@]}"; do
+            service="$(echo "$raw_service" | tr -d '[:space:]')"
+            if [ -z "$service" ]; then
+              continue
+            fi
+            repo="$(sed -n 's/^repo=//p' "${EVIDENCE_DIR}/digest-${service}.txt")"
+            digest="$(sed -n 's/^digest=//p' "${EVIDENCE_DIR}/digest-${service}.txt")"
+            if [ -z "$repo" ] || [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: missing signed digest for ${service}" >&2
+              exit 1
+            fi
+
+            for tag in "${tags[@]}"; do
+              echo "Tagging ${repo}@${digest} as ${tag}"
+              crane tag "${repo}@${digest}" "$tag"
+            done
+
+            # The tag must resolve to exactly the signed index digest, and the
+            # signature/attestations must verify on the final tag (not only on
+            # the staging ref).
+            for tag in "${tags[@]}"; do
+              actual="$(crane digest "${repo}:${tag}")"
+              if [ "$actual" != "$digest" ]; then
+                echo "ERROR: ${repo}:${tag} resolves to ${actual}, not the signed index ${digest}" >&2
+                exit 1
+              fi
+              cosign verify \
+                --certificate-oidc-issuer "$OIDC_ISSUER" \
+                --certificate-identity-regexp "$identity_regexp" \
+                "${repo}:${tag}" >> "${EVIDENCE_DIR}/verify-final-signature-${service}.log"
+              cosign verify-attestation \
+                --certificate-oidc-issuer "$OIDC_ISSUER" \
+                --certificate-identity-regexp "$identity_regexp" \
+                --type spdxjson \
+                "${repo}:${tag}" >> "${EVIDENCE_DIR}/verify-final-spdx-${service}.log"
+              cosign verify-attestation \
+                --certificate-oidc-issuer "$OIDC_ISSUER" \
+                --certificate-identity-regexp "$identity_regexp" \
+                --type slsaprovenance \
+                "${repo}:${tag}" >> "${EVIDENCE_DIR}/verify-final-provenance-${service}.log"
+              echo "Verified ${repo}:${tag} -> ${digest}"
+            done
+          done
+
+      # Evidence is uploaded even when signing/tagging failed earlier so a
+      # partial run still leaves the scan/SBOM/verification logs for triage.
+      - name: Upload signing evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/*
+          if-no-files-found: warn
+          retention-days: 7

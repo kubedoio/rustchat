@@ -211,32 +211,51 @@ jobs:
       # Trivy HIGH/CRITICAL scan barrier: no release tag is created until every
       # service's platform digests passed (E5-T2a).
       scan: true
+      # The multi-arch index is only staged here; `image-sign` signs and
+      # verifies it and only then applies the release tags to the same digest
+      # (E5-T2b).
+      defer_tags: true
       runner: ubuntu-latest
       platforms: linux/amd64,linux/arm64
-      # Only stable releases own the rolling aliases. The immutable
-      # `{{version}}` tag is always published (so an RC such as
-      # v0.5.1-rc.1 still produces 0.5.1-rc.1), while `{{major}}.{{minor}}`
-      # and `latest` are enabled only when the tag carries no prerelease
-      # suffix (anything containing `-`, e.g. `-rc.1`). metadata-action
-      # evaluates `enable=` per tag, so a prerelease run simply omits the
-      # alias tags instead of moving them.
-      #
-      # Regression guard: scripts/check-alias-policy.sh (run by `validate`)
-      # fails if these `enable=` gates are removed.
-      tags: |
-        type=semver,pattern={{version}}
-        type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
-        type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
       timeout-minutes: 120
     permissions:
       contents: read
       packages: write
 
+  # The tag block lives here, not in docker-release: docker-sign.yml renders
+  # it with docker/metadata-action and applies the result with `crane tag` only
+  # after every service's index digest was scanned, signed, attested and
+  # verified. Only stable releases own the rolling aliases: the immutable
+  # `{{version}}` tag is always published (so an RC such as v0.5.1-rc.1 still
+  # produces 0.5.1-rc.1), while `{{major}}.{{minor}}` and `latest` are enabled
+  # only when the tag carries no prerelease suffix (anything containing `-`).
+  #
+  # Regression guard: scripts/check-alias-policy.sh (run by `validate`) fails
+  # if these `enable=` gates are removed or an extra tag line appears.
+  image-sign:
+    name: Sign and tag release images
+    needs: [docker-release]
+    uses: ./.github/workflows/docker-sign.yml
+    with:
+      tags: |
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+        type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+      timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      # Keyless (Sigstore) signing needs the job's OIDC token. Granting it here
+      # (and in release-dry-run.yml) is why signing is a separate reusable
+      # workflow: docker-build-push.yml never requests id-token, so promotion,
+      # diagnostic-publish and PR callers keep their existing ceiling.
+      id-token: write
+
   image-evidence:
     name: Record image digests and SBOMs
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [validate, gate, docker-release]
+    needs: [validate, gate, image-sign]
     permissions:
       contents: read
       packages: read
@@ -252,7 +271,9 @@ jobs:
 
       # Resolves the immutable digest of every published service image and,
       # for stable releases, fails the run on rolling-alias drift (X.Y or
-      # latest pointing anywhere but this release's manifest).
+      # latest pointing anywhere but this release's manifest). These are the
+      # final tags applied by `image-sign`, so a mismatch means the signed
+      # index is not what the release advertises.
       - name: Record image digests and verify alias consistency
         env:
           REGISTRY_USER: ${{ github.actor }}
@@ -266,37 +287,32 @@ jobs:
           fi
           scripts/record-image-digests.sh "${args[@]}"
 
-      # SPDX SBOMs are generated from the published multi-arch images; syft
-      # scans the linux/amd64 variant of each index.
-      - name: Generate SBOM (backend)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      # The SPDX SBOMs and verification logs are produced by the signing job
+      # from the signed index; the release attaches the same SBOMs under the
+      # versioned asset name used by earlier releases.
+      - name: Download signing evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          image: ${{ env.IMAGE_PREFIX }}-backend:${{ steps.version.outputs.VERSION }}
-          format: spdx-json
-          output-file: sbom-backend-${{ steps.version.outputs.VERSION }}.spdx.json
-          upload-artifact: false
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          pattern: image-security-*
+          path: signing
+          merge-multiple: true
 
-      - name: Generate SBOM (frontend)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: ${{ env.IMAGE_PREFIX }}-frontend:${{ steps.version.outputs.VERSION }}
-          format: spdx-json
-          output-file: sbom-frontend-${{ steps.version.outputs.VERSION }}.spdx.json
-          upload-artifact: false
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Generate SBOM (push-proxy)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: ${{ env.IMAGE_PREFIX }}-push-proxy:${{ steps.version.outputs.VERSION }}
-          format: spdx-json
-          output-file: sbom-push-proxy-${{ steps.version.outputs.VERSION }}.spdx.json
-          upload-artifact: false
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stage versioned SBOM assets
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit nullglob
+          version="${{ steps.version.outputs.VERSION }}"
+          sboms=(signing/sbom-*.spdx.json)
+          if [ "${#sboms[@]}" -eq 0 ]; then
+            echo "ERROR: the signing job produced no SPDX SBOMs" >&2
+            exit 1
+          fi
+          for sbom in "${sboms[@]}"; do
+            service="$(basename "$sbom" .spdx.json)"
+            service="${service#sbom-}"
+            cp "$sbom" "sbom-${service}-${version}.spdx.json"
+          done
+          ls -l sbom-*.spdx.json
 
       - name: Upload image evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -311,7 +327,7 @@ jobs:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [validate, gate, recovery-evidence, docker-release, image-evidence]
+    needs: [validate, gate, recovery-evidence, image-evidence]
     permissions:
       contents: write
     steps:

@@ -25,24 +25,33 @@ set -euo pipefail
 #
 # Three complementary guards, all fail-closed:
 #
-#   1. `release.yml`'s `docker-release` tag input must match an allowlist: the
+#   1. `release.yml`'s `image-sign` call tag input must match an allowlist: the
 #      normalised set of tag lines is exactly the immutable `{{version}}` tag,
 #      the gated `{{major}}.{{minor}}` alias and the gated raw `latest`. Any
 #      extra line (unknown `type=raw`/`type=match` emitter, duplicate YAML
 #      `tags:` key, repeated attribute such as two `enable=`) fails closed.
-#   2. `promote.yml`'s `build-and-push` tag input is allowlisted too, which
+#      (Before E5-T2b the same block lived in `release.yml`'s `docker-release`
+#      job; the release tags now move to the signing call so they are applied
+#      only after the index is signed.)
+#   2. `release-dry-run.yml`'s signing tag input is allowlisted to exactly one
+#      immutable `dryrun-<run-id>-<attempt>` raw tag. A dry run can therefore
+#      never emit `latest`, a rolling `X.Y` alias, a development alias, or any
+#      second tag.
+#   3. `promote.yml`'s `build-and-push` tag input is allowlisted too, which
 #      keeps the backfill restriction (`main`/`nightly` disabled when
 #      `allow_backfill=true`) visible and prevents extra release aliases.
-#   3. Every workflow file is scanned for moving release aliases in action /
+#   4. Every workflow file is scanned for moving release aliases in action /
 #      reusable-workflow `tags:` / `flavor:` inputs (literal `latest`, `main`,
 #      `nightly`, `edge`, literal `X.Y` / `X`, `{{major}}` patterns,
 #      `type=match`, `type=edge`, `type=ref,event=branch`, and
-#      `flavor: latest=true`). Outside the two allowlisted blocks, only
-#      `docker-build-push.yml` may use dynamic (`${{ ... }}`) values; YAML
-#      anchors/aliases are always rejected. Every other emitter — including
-#      `docker-build-push.yml`'s workflow_call defaults — must stay immutable.
-#      Unrelated `tags`/`flavor` keys (e.g. under `env:` or `outputs:`) are
-#      not inputs and are ignored.
+#      `flavor: latest=true`). Outside the allowlisted blocks, only
+#      `docker-build-push.yml` may use dynamic (`${{ ... }}`) values, plus one
+#      narrow exception: `docker-sign.yml`'s `sign` job may render the caller's
+#      `tags: ${{ inputs.tags }}` passthrough, because the only two callers
+#      pass one of the two allowlisted blocks above. YAML anchors/aliases are
+#      always rejected. Every other emitter — including `docker-build-push.yml`'s
+#      workflow_call defaults — must stay immutable. Unrelated `tags`/`flavor`
+#      keys (e.g. under `env:` or `outputs:`) are not inputs and are ignored.
 #
 # Exit status: 0 when every check passes, 1 with a `FAIL:` line otherwise.
 #
@@ -55,6 +64,8 @@ ROOT="${ALIAS_POLICY_ROOT:-$(cd -- "${SCRIPT_DIR}/.." && pwd)}"
 
 WORKFLOW_DIR="${ROOT}/.github/workflows"
 RELEASE_YML="${WORKFLOW_DIR}/release.yml"
+RELEASE_DRY_RUN_YML="${WORKFLOW_DIR}/release-dry-run.yml"
+DOCKER_SIGN_YML="${WORKFLOW_DIR}/docker-sign.yml"
 PROMOTE_YML="${WORKFLOW_DIR}/promote.yml"
 DOCKER_BUILD_PUSH_YML="${WORKFLOW_DIR}/docker-build-push.yml"
 
@@ -88,7 +99,8 @@ EXPECTED_GATE="\${{ !contains(github.ref_name, ${SQ}-${SQ}) }}"
 # workflow parsers below (tag lines never contain this byte).
 US="$(printf '\037')"
 
-for workflow in "${RELEASE_YML}" "${PROMOTE_YML}" "${DOCKER_BUILD_PUSH_YML}"; do
+for workflow in "${RELEASE_YML}" "${RELEASE_DRY_RUN_YML}" "${DOCKER_SIGN_YML}" \
+    "${PROMOTE_YML}" "${DOCKER_BUILD_PUSH_YML}"; do
   if [[ ! -f "${workflow}" ]]; then
     fail "missing workflow: ${workflow}"
   fi
@@ -451,9 +463,10 @@ extract_tag_inputs() {
   '
 }
 
-# --- release.yml: docker-release tag allowlist ------------------------------
+# --- release.yml / release-dry-run.yml: tag allowlists ----------------------
 #
-# Expected shape of the `tags:` input passed to docker-build-push.yml:
+# Expected shape of the `tags:` input passed by release.yml to docker-sign.yml
+# (identical to what docker-build-push.yml accepted before E5-T2b):
 #
 #   type=semver,pattern={{version}}
 #   type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
@@ -466,6 +479,10 @@ extract_tag_inputs() {
 EXPECTED_VERSION_NORM="$(normalize_tag_line 'type=semver,pattern={{version}}')"
 EXPECTED_MINOR_NORM="$(normalize_tag_line "type=semver,pattern={{major}}.{{minor}},enable=${EXPECTED_GATE}")"
 EXPECTED_LATEST_NORM="$(normalize_tag_line "type=raw,value=latest,enable=${EXPECTED_GATE}")"
+
+# release-dry-run.yml may only ever publish one immutable, run-scoped tag.
+# shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
+EXPECTED_DRYRUN_NORM="$(normalize_tag_line 'type=raw,value=dryrun-${{ github.run_id }}-${{ github.run_attempt }}')"
 
 # promote.yml owns the development aliases. Its tag set is allowlisted too so
 # a dynamic value elsewhere cannot hide a moving alias from the literal scan.
@@ -480,11 +497,21 @@ declare -a EXPECTED_RELEASE_TAGS=(
   "${EXPECTED_LATEST_NORM}"
 )
 # shellcheck disable=SC2034  # consumed via nameref in check_tag_allowlist
+declare -a EXPECTED_DRYRUN_TAGS=(
+  "${EXPECTED_DRYRUN_NORM}"
+)
+# shellcheck disable=SC2034  # consumed via nameref in check_tag_allowlist
 declare -a EXPECTED_PROMOTE_TAGS=(
   "${EXPECTED_PROMOTE_MAIN_NORM}"
   "${EXPECTED_PROMOTE_NIGHTLY_NORM}"
   "${EXPECTED_PROMOTE_SHA_NORM}"
 )
+
+# The only dynamic `tags:` value allowed outside docker-build-push.yml: the
+# signing workflow's renderer, whose value is always one of the allowlisted
+# caller blocks above.
+# shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
+SIGNER_RENDERER_VALUE='${{ inputs.tags }}'
 
 # --- repo-wide moving-alias scan -------------------------------------------
 
@@ -498,10 +525,32 @@ fi
 docker_tags_entries=0
 docker_tags_style=""
 declare -a docker_tag_lines=()
+dryrun_sign_tags_entries=0
+dryrun_sign_tags_style=""
+declare -a dryrun_sign_tag_lines=()
 promote_tags_entries=0
 promote_tags_style=""
 declare -a promote_tag_lines=()
+signer_renderer_entries=0
 global_alias_failures=0
+
+# Record one tag block/line for an allowlisted slot. The slots are explicit so a
+# block can never be recorded against the wrong allowlist.
+record_allowlist_begin() {  # <slot> <style>
+  case "$1" in
+    release) docker_tags_entries=$((docker_tags_entries + 1)); docker_tags_style="$2" ;;
+    dryrun-sign) dryrun_sign_tags_entries=$((dryrun_sign_tags_entries + 1)); dryrun_sign_tags_style="$2" ;;
+    promote) promote_tags_entries=$((promote_tags_entries + 1)); promote_tags_style="$2" ;;
+  esac
+}
+
+append_allowlisted_line() {  # <slot> <line>
+  case "$1" in
+    release) docker_tag_lines+=("$2") ;;
+    dryrun-sign) dryrun_sign_tag_lines+=("$2") ;;
+    promote) promote_tag_lines+=("$2") ;;
+  esac
+}
 
 # Label a record for messages: reusable-workflow inputs have no job.
 record_label() {
@@ -528,13 +577,22 @@ for workflow_file in "${workflow_files[@]}"; do
       continue
     fi
 
-    is_docker_release_tags=0
-    if [[ "${workflow_file}" == "${RELEASE_YML}" && "${job}" == "docker-release" && "${key}" == "tags" ]]; then
-      is_docker_release_tags=1
+    # Which allowlisted slot (if any) this record belongs to. Only `tags` keys
+    # are allowlisted; `flavor` values stay subject to the moving-alias rules.
+    allowlist_slot=""
+    if [[ "${key}" == "tags" ]]; then
+      case "${workflow_file}:${job}" in
+        "${RELEASE_YML}:image-sign") allowlist_slot="release" ;;
+        "${RELEASE_DRY_RUN_YML}:image-sign") allowlist_slot="dryrun-sign" ;;
+        "${PROMOTE_YML}:build-and-push") allowlist_slot="promote" ;;
+      esac
     fi
-    is_promote_tags=0
-    if [[ "${workflow_file}" == "${PROMOTE_YML}" && "${job}" == "build-and-push" && "${key}" == "tags" ]]; then
-      is_promote_tags=1
+
+    # The signing workflow's passthrough renderer: the only dynamic `tags:`
+    # value allowed outside docker-build-push.yml, and only in this file/job.
+    is_signer_renderer=0
+    if [[ "${workflow_file}" == "${DOCKER_SIGN_YML}" && "${job}" == "sign" && "${key}" == "tags" ]]; then
+      is_signer_renderer=1
     fi
 
     case "${kind}" in
@@ -544,26 +602,32 @@ for workflow_file in "${workflow_files[@]}"; do
           ((global_alias_failures++)) || true
           continue
         fi
-        if ((is_docker_release_tags)); then
-          docker_tags_entries=$((docker_tags_entries + 1))
-          docker_tags_style="|"
-        elif ((is_promote_tags)); then
-          promote_tags_entries=$((promote_tags_entries + 1))
-          promote_tags_style="|"
+        if [[ -n "${allowlist_slot}" ]]; then
+          record_allowlist_begin "${allowlist_slot}" "|"
+          continue
+        fi
+        if ((is_signer_renderer)); then
+          fail "$(record_label "${job}" "${key}" "${file_label}") must render 'tags: ${SIGNER_RENDERER_VALUE}' inline; a block cannot be proven to be the caller passthrough"
+          ((global_alias_failures++)) || true
         fi
         continue
         ;;
       inline)
         if yaml_indirection "${value}"; then
-          if ((is_docker_release_tags)); then
-            docker_tags_entries=$((docker_tags_entries + 1))
-            docker_tags_style="inline"
-          elif ((is_promote_tags)); then
-            promote_tags_entries=$((promote_tags_entries + 1))
-            promote_tags_style="inline"
+          if [[ -n "${allowlist_slot}" ]]; then
+            record_allowlist_begin "${allowlist_slot}" "inline"
           fi
           fail "$(record_label "${job}" "${key}" "${file_label}") uses YAML anchor/alias indirection: ${value}"
           ((global_alias_failures++)) || true
+          continue
+        fi
+        if ((is_signer_renderer)); then
+          if [[ "$(trim "${value}")" == "${SIGNER_RENDERER_VALUE}" ]]; then
+            signer_renderer_entries=$((signer_renderer_entries + 1))
+          else
+            fail "$(record_label "${job}" "${key}" "${file_label}") may only render 'tags: ${SIGNER_RENDERER_VALUE}' (got: ${value})"
+            ((global_alias_failures++)) || true
+          fi
           continue
         fi
         if [[ "${key}" == "tags" ]]; then
@@ -571,12 +635,8 @@ for workflow_file in "${workflow_files[@]}"; do
             fail "$(record_label "${job}" "${key}" "${file_label}") tag line repeats attribute '${dup}': ${value}"
             ((global_alias_failures++)) || true
           fi
-          if ((is_docker_release_tags)); then
-            docker_tags_entries=$((docker_tags_entries + 1))
-            docker_tags_style="inline"
-          elif ((is_promote_tags)); then
-            promote_tags_entries=$((promote_tags_entries + 1))
-            promote_tags_style="inline"
+          if [[ -n "${allowlist_slot}" ]]; then
+            record_allowlist_begin "${allowlist_slot}" "inline"
           elif has_expression "${value}" && [[ "${workflow_file}" != "${DOCKER_BUILD_PUSH_YML}" ]]; then
             fail "$(record_label "${job}" "${key}" "${file_label}") uses a dynamic tags value outside docker-build-push.yml: ${value}"
             ((global_alias_failures++)) || true
@@ -604,10 +664,8 @@ for workflow_file in "${workflow_files[@]}"; do
           fail "$(record_label "${job}" "${key}" "${file_label}") ${key} value repeats attribute '${dup}': ${value}"
           ((global_alias_failures++)) || true
         fi
-        if ((is_docker_release_tags)); then
-          docker_tag_lines+=("${value}")
-        elif ((is_promote_tags)); then
-          promote_tag_lines+=("${value}")
+        if [[ -n "${allowlist_slot}" ]]; then
+          append_allowlisted_line "${allowlist_slot}" "${value}"
         elif has_expression "${value}" && [[ "${workflow_file}" != "${DOCKER_BUILD_PUSH_YML}" ]]; then
           fail "$(record_label "${job}" "${key}" "${file_label}") uses a dynamic tags/flavor value outside docker-build-push.yml: ${value}"
           ((global_alias_failures++)) || true
@@ -628,7 +686,16 @@ for workflow_file in "${workflow_files[@]}"; do
 done
 
 if ((global_alias_failures == 0)); then
-  pass "workflows: no moving release aliases outside the gated docker-release block"
+  pass "workflows: no moving release aliases outside the allowlisted release/dry-run/promote blocks"
+fi
+
+# The passthrough renderer must exist exactly once and only in the signing
+# workflow's `sign` job; without it the signing workflow could not apply the
+# caller's allowlisted tag block, and a second renderer would be unreviewed.
+if [[ "${signer_renderer_entries}" -eq 1 ]]; then
+  pass "docker-sign.yml: the sign job renders exactly the caller's 'tags: ${SIGNER_RENDERER_VALUE}' passthrough"
+else
+  fail "docker-sign.yml: expected exactly one 'tags: ${SIGNER_RENDERER_VALUE}' passthrough in the sign job (found ${signer_renderer_entries})"
 fi
 
 # Validate the allowlisted tag sets. Duplicate YAML `tags:` keys (two
@@ -716,8 +783,10 @@ check_tag_allowlist() {
   fi
 }
 
-check_tag_allowlist "release.yml" "docker-release" \
+check_tag_allowlist "release.yml" "image-sign" \
   "${docker_tags_entries}" "${docker_tags_style}" docker_tag_lines EXPECTED_RELEASE_TAGS
+check_tag_allowlist "release-dry-run.yml" "image-sign" \
+  "${dryrun_sign_tags_entries}" "${dryrun_sign_tags_style}" dryrun_sign_tag_lines EXPECTED_DRYRUN_TAGS
 check_tag_allowlist "promote.yml" "build-and-push" \
   "${promote_tags_entries}" "${promote_tags_style}" promote_tag_lines EXPECTED_PROMOTE_TAGS
 

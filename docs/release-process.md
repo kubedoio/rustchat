@@ -44,10 +44,11 @@ of interleaving them.
 1. The `Release` workflow triggers
 2. Validation checks run (VERSION file, backend/frontend/push-proxy manifests and lockfiles, CHANGELOG.md, alias policy)
 3. Restore evidence (P006) runs `scripts/backup-restore-check.sh` against a fresh PostgreSQL 16/pgvector database on the exact tagged commit; a failed restore blocks the remaining steps
-4. Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and pushed to GHCR
-5. The `image-evidence` job resolves the immutable digest of every published tag, verifies the `X.Y` and `latest` aliases point at the same manifest, and generates SPDX SBOMs from the published images
-6. The digest record and SBOMs are attached to the GitHub Release as assets (`image-digests-<version>.txt`, `sbom-<service>-<version>.spdx.json`)
-7. GitHub Release is created with changelog content and the evidence assets
+4. Every platform digest of the multi-arch images (`linux/amd64`, `linux/arm64`) is scanned by Trivy (HIGH/CRITICAL, fixed vulnerabilities only) and pushed to GHCR; the merged multi-arch index is staged under an immutable `staging-<run-id>-<attempt>-<service>` tag
+5. The `image-sign` job re-scans the staged index, generates an SPDX SBOM, signs the index digest with cosign keyless (GitHub OIDC), attaches SPDX and SLSA provenance attestations, verifies signature and attestations, and only then applies the `X.Y.Z` (`{{version}}`) tag and — for stable releases — the `X.Y` and `latest` aliases to that same digest
+6. The `image-evidence` job resolves the immutable digest of every published tag, verifies the `X.Y` and `latest` aliases point at the same manifest, and collects the SPDX SBOMs produced from the signed indexes
+7. The digest record and SBOMs are attached to the GitHub Release as assets (`image-digests-<version>.txt`, `sbom-<service>-<version>.spdx.json`)
+8. GitHub Release is created with changelog content and the evidence assets
 
 ### Release Candidates
 
@@ -134,6 +135,44 @@ plus version/changelog validation, the migration matrix, and restore evidence
 (`Restore Evidence (P006)` runs on the tag regardless of changed paths). Buzz
 deterministic compatibility (RI-C08/P007) is **planned and not yet enforced**.
 
+## Image Signing, Provenance, and Release Dry Runs
+
+Release and dry-run images are signed **before** any release tag exists.
+
+1. `docker-build-push.yml` snapshots each merged multi-arch index under an
+   immutable, run-scoped `staging-<run-id>-<attempt>-<service>` tag and uploads
+   a `staging-ref-<service>` artifact containing that ref and the registry
+   digest. Callers that sign pass `defer_tags: true`, so the release tags are
+   **not** applied here. Each platform push also carries buildx
+   `provenance: mode=max`; that attestation is unsigned and is not the evidence
+   downstream verifiers consume.
+2. `docker-sign.yml` re-scans every concrete platform of the staging index with
+   Trivy (HIGH/CRITICAL, fixed vulnerabilities only), generates one SPDX JSON
+   SBOM with syft from the `linux/amd64` variant, then signs the **index
+   digest** (`repo@sha256:...`) with `cosign sign` keyless (GitHub OIDC) and
+   attaches two attestations: SPDX (`--type spdxjson`) and a SLSA provenance
+   predicate (`--type slsaprovenance`) built from the GitHub context (repository,
+   commit, ref, workflow, run id/attempt, service, signed digest). Signatures and
+   attestations are verified immediately against the GitHub OIDC issuer and this
+   repository's signing workflows.
+3. Only after **every** requested service was scanned, signed, attested and
+   verified does the signing job apply the rendered tags with `crane tag`. It
+   then asserts `crane digest repo:<tag>` equals the signed index digest and
+   re-runs `cosign verify`/`verify-attestation` on each final tag. A failure in
+   any service aborts before a single release tag is created.
+4. `image-evidence` records the digests of the **final** tags (not the staging
+   tags), re-checks `X.Y`/`latest` consistency for stable releases, and attaches
+   the SBOMs generated at signing time.
+
+`release-dry-run.yml` (manual dispatch, `main` recommended) rehearses this
+end-to-end on `github.sha`: it builds and pushes, runs the scan barrier, signs
+and attests, and applies exactly one immutable
+`dryrun-<run-id>-<attempt>` tag per service. It never creates a GitHub Release
+and never moves `X.Y`, `latest`, `main`, `nightly`, or `nightly-<sha>`.
+Signing, attestation and tag application can only be exercised in GitHub
+Actions: local Docker does not mint an OIDC token, so a local rehearsal proves
+the workflow shape, not the registry outcome.
+
 ## Maintainer Release Checklist
 
 Before cutting a release, run the readiness check:
@@ -168,6 +207,9 @@ Then follow this checklist:
 - [ ] Wait for the `Release` workflow to complete
 - [ ] Verify the GitHub Release and container images are published
 - [ ] Verify the release assets include the image digest record and SBOMs
+- [ ] Verify a published tag's signature and attestations (commands in
+      [Verifying Published Images](#verifying-published-images)); optionally run
+      the `Release Dry Run` workflow first to rehearse the same pipeline on `main`
 - [ ] Announce in GitHub Discussions (optional)
 
 ## Example: Creating v0.4.0
@@ -213,6 +255,25 @@ docker pull ghcr.io/kubedoio/rustchat-frontend:0.5.1
 
 # Verify multi-arch support
 docker manifest inspect ghcr.io/kubedoio/rustchat-backend:0.5.1
+
+# Verify the keyless signature and both attestations. The identity is the
+# signing workflow in this repository; pinning the issuer and identity is
+# mandatory (an unconstrained `cosign verify` proves nothing).
+cosign verify \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release|release-dry-run)\.yml@refs/(heads|tags)/.+$' \
+  ghcr.io/kubedoio/rustchat-backend:0.5.1
+cosign verify-attestation \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release|release-dry-run)\.yml@refs/(heads|tags)/.+$' \
+  --type spdxjson ghcr.io/kubedoio/rustchat-backend:0.5.1
+cosign verify-attestation \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release|release-dry-run)\.yml@refs/(heads|tags)/.+$' \
+  --type slsaprovenance ghcr.io/kubedoio/rustchat-backend:0.5.1
+
+# Confirm the tag still resolves to the digest recorded in the release assets
+crane digest ghcr.io/kubedoio/rustchat-backend:0.5.1
 ```
 
 The Release workflow also attaches evidence assets to every GitHub Release:
@@ -224,8 +285,8 @@ The Release workflow also attaches evidence assets to every GitHub Release:
   (`ghcr.io/kubedoio/rustchat-backend@sha256:...`); it is immutable even if a moving
   tag is later re-published.
 - `sbom-<service>-<version>.spdx.json` — an SPDX software bill of materials for each
-  image (generated from the published multi-arch index; the `linux/amd64` variant is
-  scanned).
+  image (generated by `docker-sign.yml` from the signed multi-arch index; the
+  `linux/amd64` variant is scanned).
 
 The digest record is produced by `scripts/record-image-digests.sh`, which also
 *enforces* alias consistency for stable releases: if `X.Y` or `latest` resolves to

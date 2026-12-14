@@ -32,6 +32,17 @@ on:
         description: 'Scan pushed platform digests before applying tags'
         type: boolean
         default: false
+      defer_tags:
+        # Index signing (E5-T2b): every run publishes the multi-arch index under
+        # an immutable `staging-<run-id>-<attempt>-<service>` tag and uploads a
+        # `staging-ref-<service>` artifact. With `defer_tags: true` no
+        # `inputs.tags` value is applied here; docker-sign.yml scans, signs and
+        # attests the index and only then applies the final tags to the same
+        # digest. Callers that do not sign (promote, docker-publish, PR checks)
+        # leave this false and keep the previous behaviour.
+        description: 'Apply no inputs.tags; leave tagging to docker-sign.yml'
+        type: boolean
+        default: false
       tags:
         description: 'Metadata tags (multiline string for docker/metadata-action)'
         type: string
@@ -191,6 +202,13 @@ jobs:
 
       # Publishing builds: each platform is pushed by digest only; the merge
       # job assembles the final tagged manifest from the digests.
+      #
+      # `provenance: mode=max` attaches buildx's full provenance attestation to
+      # each platform push (E5-T2b). It is intentionally unsigned here: this
+      # workflow never requests `id-token`, so no caller's permission ceiling
+      # changes. docker-sign.yml signs the assembled index digest with cosign
+      # and attaches the GitHub-context SLSA provenance predicate that consumers
+      # verify.
       - name: Build and push image by digest
         if: ${{ inputs.push }}
         id: push
@@ -201,6 +219,7 @@ jobs:
           target: ${{ matrix.service == 'backend' && inputs.backend_target || '' }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             BUILD_DATE=${{ steps.meta.outputs.created }}
@@ -239,19 +258,18 @@ jobs:
   # scan job is skipped): tagging without a scan is impossible by construction.
   # scripts/check-image-security-policy.sh asserts every push caller opts in.
   security:
-    name: Scan ${{ matrix.service }} image
+    name: Scan ${{ matrix.service }} (${{ matrix.platform }})
     needs: [prepare, build]
     if: ${{ inputs.push && inputs.scan }}
     strategy:
       fail-fast: false
+      # Reuse the platform-inclusive build matrix: one scan job per
+      # service × platform. Each build push is an index (provenance mode=max
+      # adds an unknown/unknown attestation child), so scanning it without an
+      # explicit platform resolves the runner's linux/amd64 and fails on the
+      # arm64 index. The matching matrix entry scans its own platform child.
       matrix:
-        include:
-          - service: backend
-            image_suffix: -backend
-          - service: frontend
-            image_suffix: -frontend
-          - service: push-proxy
-            image_suffix: -push-proxy
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -272,11 +290,13 @@ jobs:
 
       # Same artifact shape the build job uploads:
       #   digests-<service>-<platform_id>
+      # Each entry downloads only its own platform's digest so the digest and
+      # the platform passed to Trivy can never diverge.
       - name: Download digests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: ${{ runner.temp }}/digests
-          pattern: digests-${{ matrix.service }}-*
+          pattern: digests-${{ matrix.service }}-${{ matrix.platform_id }}
           merge-multiple: true
 
       # Pinned Trivy release with an explicit SHA-256 check: no unpinned
@@ -298,12 +318,15 @@ jobs:
 
       # Every downloaded digest file is a bare sha256 hex string (see the build
       # job). Scanning all of them means a missing artifact yields an empty set
-      # and fails closed instead of silently passing.
-      - name: Scan every platform digest
+      # and fails closed instead of silently passing. `--platform` selects the
+      # platform child of the index that this matrix entry built (Trivy 0.77
+      # otherwise defaults to linux/amd64 and cannot resolve the arm64 index).
+      - name: Scan platform digest
         working-directory: ${{ runner.temp }}/digests
         env:
           REPOSITORY: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.image_suffix }}
           SERVICE: ${{ matrix.service }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
@@ -315,14 +338,15 @@ jobs:
           status=0
           for digest_file in "${digests[@]}"; do
             image="${REPOSITORY}@sha256:${digest_file}"
-            echo "::group::Scanning ${SERVICE} ${image}"
+            echo "::group::Scanning ${SERVICE} ${image} (${PLATFORM})"
             if ! trivy image \
+                --platform "${PLATFORM}" \
                 --severity HIGH,CRITICAL \
                 --exit-code 1 \
                 --ignore-unfixed \
                 --no-progress \
                 "${image}"; then
-              echo "::error::${SERVICE} image ${image} has HIGH/CRITICAL vulnerabilities with a fix available" >&2
+              echo "::error::${SERVICE} image ${image} (${PLATFORM}) has HIGH/CRITICAL vulnerabilities with a fix available" >&2
               status=1
             fi
             echo "::endgroup::"
@@ -366,8 +390,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same inputs as the build jobs -> the same tag set; tags are applied
-      # to the merged manifest here.
+      # The metadata step is the tag renderer. It only produces tags that are
+      # applied by the final step below (and never at all when `defer_tags` is
+      # set: docker-sign.yml renders the same input with the same action so a
+      # prerelease still cannot move `X.Y`/`latest`).
       - name: Extract metadata (tags, labels)
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
@@ -382,10 +408,78 @@ jobs:
           pattern: digests-${{ matrix.service }}-*
           merge-multiple: true
 
-      - name: Create and push tagged manifest
+      # E5-T2b: the merged multi-arch OCI index is always published under an
+      # immutable, run-scoped staging tag and its ref + digest are uploaded as
+      # `staging-ref-<service>`. docker-sign.yml consumes that artifact to scan,
+      # sign and attest exactly the index that will be published. The staging
+      # tag is run/attempt scoped, so it can never be moved by a later run.
+      - name: Create staging index
         working-directory: ${{ runner.temp }}/digests
         env:
           REPOSITORY: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.image_suffix }}
+          STAGING_TAG: staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.service }}
+          SERVICE: ${{ matrix.service }}
+          EVIDENCE_DIR: ${{ runner.temp }}/staging
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          staging_ref="${REPOSITORY}:${STAGING_TAG}"
+          echo "Merging digests for ${REPOSITORY} into ${staging_ref}:"
+          ls -la
+          # Refuse to create a partial manifest: the number of downloaded
+          # digests must match the platform count the prepare job computed.
+          # RI-C03: a moving alias must never identify a manifest that is
+          # missing platforms (e.g. a silently dropped artifact).
+          expected="${{ needs.prepare.outputs.platform_count }}"
+          actual=$(find . -maxdepth 1 -type f | wc -l)
+          if [ "$expected" -lt 1 ] || [ "$actual" -ne "$expected" ]; then
+            echo "ERROR: expected $expected digests for ${SERVICE}, found $actual — refusing to create a partial manifest" >&2
+            exit 1
+          fi
+          # Digest files are bare hex, so the sha256: prefix is re-added
+          # here (buildx requires repo@sha256:<hex> references). The
+          # argument list is built explicitly rather than through a printf
+          # format string so the references can never be corrupted by
+          # format characters in the repository name.
+          refs=()
+          for digest_file in *; do
+            refs+=("${REPOSITORY}@sha256:${digest_file}")
+          done
+          docker buildx imagetools create --tag "${staging_ref}" "${refs[@]}"
+          # The registry-assigned digest of the index is the identity every
+          # later step signs, tags and verifies. Resolve it from the pushed
+          # index (never recompute it locally) and fail closed if the registry
+          # does not report a well-formed digest.
+          index_digest="$(docker buildx imagetools inspect "${staging_ref}" --format '{{.Manifest.Digest}}')"
+          if [[ ! "${index_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: no usable index digest for ${SERVICE} (got: ${index_digest:-empty})" >&2
+            exit 1
+          fi
+          mkdir -p "${EVIDENCE_DIR}"
+          printf 'service=%s\nref=%s\ndigest=%s\n' \
+            "${SERVICE}" "${staging_ref}" "${index_digest}" \
+            > "${EVIDENCE_DIR}/staging-ref-${SERVICE}.txt"
+          echo "Staging index for ${SERVICE}: ${staging_ref} (${index_digest})"
+
+      - name: Upload staging ref
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staging-ref-${{ matrix.service }}
+          path: ${{ runner.temp }}/staging/staging-ref-${{ matrix.service }}.txt
+          if-no-files-found: error
+          retention-days: 1
+
+      # Final tags are only applied by the publisher itself when the caller did
+      # not defer them (promote.yml, docker-publish.yml). A deferring caller
+      # (release.yml, release-dry-run.yml) leaves the index under its staging
+      # tag, and docker-sign.yml applies the tags to the signed digest only
+      # after every service was scanned, signed and verified.
+      - name: Apply final tags
+        if: ${{ !inputs.defer_tags }}
+        env:
+          REPOSITORY: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.image_suffix }}
+          SERVICE: ${{ matrix.service }}
+          EVIDENCE_DIR: ${{ runner.temp }}/staging
           # Multi-line outputs must reach the script via env, never via raw
           # workflow-expression interpolation inside run: — newlines in an
           # unquoted interpolation split command substitutions into separate
@@ -400,27 +494,11 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
-          echo "Merging digests for $REPOSITORY:"
-          ls -la
-          # Refuse to create a partial manifest: the number of downloaded
-          # digests must match the platform count the prepare job computed.
-          # RI-C03: a moving alias must never identify a manifest that is
-          # missing platforms (e.g. a silently dropped artifact).
-          expected="${{ needs.prepare.outputs.platform_count }}"
-          actual=$(find . -maxdepth 1 -type f | wc -l)
-          if [ "$expected" -lt 1 ] || [ "$actual" -ne "$expected" ]; then
-            echo "ERROR: expected $expected digests for ${{ matrix.service }}, found $actual — refusing to create a partial manifest" >&2
+          index_digest="$(sed -n 's/^digest=//p' "${EVIDENCE_DIR}/staging-ref-${SERVICE}.txt")"
+          if [[ ! "${index_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: no usable staging index digest for ${SERVICE} (got: ${index_digest:-empty})" >&2
             exit 1
           fi
-          # Digest files are bare hex, so the sha256: prefix is re-added
-          # here (buildx requires repo@sha256:<hex> references). The
-          # argument list is built explicitly rather than through a printf
-          # format string so the references can never be corrupted by
-          # format characters in the repository name.
-          refs=()
-          for digest_file in *; do
-            refs+=("$REPOSITORY@sha256:$digest_file")
-          done
           # Tag arguments are built line by line from the metadata output.
           # Every tag must be applied in one imagetools create call so the
           # alias set advances atomically; an empty tag set is an error.
@@ -439,10 +517,10 @@ jobs:
             fi
           done <<< "$TAGS"
           if [ "${#tag_args[@]}" -eq 0 ]; then
-            echo "ERROR: metadata-action produced no tags for ${{ matrix.service }} — refusing to push an untagged manifest" >&2
+            echo "ERROR: metadata-action produced no tags for ${SERVICE} — refusing to push an untagged manifest" >&2
             exit 1
           fi
-          echo "Applying $((${#tag_args[@]} / 2)) tag(s) to ${#refs[@]} platform digest(s)"
+          echo "Applying $((${#tag_args[@]} / 2)) tag(s) to ${REPOSITORY}@${index_digest}"
           # TOCTOU guard (M1): the caller's tip check proves the target was
           # `main` head before the build started, but a promotion can run for
           # over an hour. Re-resolve `main` immediately before aliases are
@@ -461,4 +539,4 @@ jobs:
             fi
             echo "main still points at ${EXPECTED_MAIN_SHA}; proceeding."
           fi
-          docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
+          docker buildx imagetools create "${tag_args[@]}" "${REPOSITORY}@${index_digest}"

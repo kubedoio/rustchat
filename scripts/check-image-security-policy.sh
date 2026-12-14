@@ -26,6 +26,28 @@
 #   * every `push: true` caller (release, promote, docker-publish) passes
 #     `scan: true`, while the PR check build (docker-build.yml) stays
 #     `push: false` and never scans untrusted code in the registry;
+#   * docker-build-push.yml exposes `defer_tags` (boolean, default false): the
+#     `merge` job always publishes the multi-arch index under an immutable
+#     `staging-<run-id>-<attempt>-<service>` tag and uploads a
+#     `staging-ref-<service>` artifact with the ref and index digest, and only
+#     applies the caller's `tags` when `defer_tags` is false (E5-T2b);
+#   * the platform builds attach `provenance: mode=max` (unsigned here: this
+#     workflow never requests OIDC);
+#   * docker-sign.yml exists, is called by release.yml's `image-sign` job and
+#     by release-dry-run.yml, scans each staging index, generates an SPDX SBOM
+#     (syft, linux/amd64), signs the index digest with cosign keyless, attaches
+#     SPDX + SLSA provenance attestations, verifies with the GitHub OIDC issuer
+#     and this repository's signing workflows, and only then applies every tag
+#     with `crane tag` — asserting `crane digest repo:<tag>` equals the signed
+#     index digest and re-verifying the final tag;
+#   * docker-sign.yml's only permissions are `contents: read`,
+#     `packages: write` and `id-token: write`;
+#   * release.yml's `docker-release` defers tags, `image-sign` owns the tag
+#     block, `image-evidence` needs `image-sign` and `release` needs
+#     `image-evidence`;
+#   * release-dry-run.yml is dispatch-only, builds `github.sha`, passes
+#     `scan: true` + `defer_tags: true`, signs, and cannot create a GitHub
+#     Release, move an alias or write repository contents;
 #   * security.yml runs a pinned, checksum-verified gitleaks tree scan and the
 #     `Secret Scan` job is a member of the `Security Complete` aggregate;
 #   * security.yml has a read-only `Image Security Policy` job that runs this
@@ -43,7 +65,9 @@ ROOT="${IMAGE_POLICY_ROOT:-$(cd -- "${SCRIPT_DIR}/.." && pwd)}"
 
 WORKFLOW_DIR="${ROOT}/.github/workflows"
 BUILD_PUSH="${WORKFLOW_DIR}/docker-build-push.yml"
+DOCKER_SIGN="${WORKFLOW_DIR}/docker-sign.yml"
 RELEASE="${WORKFLOW_DIR}/release.yml"
+RELEASE_DRY_RUN="${WORKFLOW_DIR}/release-dry-run.yml"
 PROMOTE="${WORKFLOW_DIR}/promote.yml"
 DOCKER_PUBLISH="${WORKFLOW_DIR}/docker-publish.yml"
 DOCKER_BUILD="${WORKFLOW_DIR}/docker-build.yml"
@@ -170,8 +194,8 @@ require_file() {
 }
 
 abort_if_missing=0
-for file in "${BUILD_PUSH}" "${RELEASE}" "${PROMOTE}" "${DOCKER_PUBLISH}" \
-    "${DOCKER_BUILD}" "${SECURITY}" "${GITLEAKS_CONFIG}"; do
+for file in "${BUILD_PUSH}" "${DOCKER_SIGN}" "${RELEASE}" "${RELEASE_DRY_RUN}" \
+    "${PROMOTE}" "${DOCKER_PUBLISH}" "${DOCKER_BUILD}" "${SECURITY}" "${GITLEAKS_CONFIG}"; do
   require_file "${file}" || abort_if_missing=1
 done
 if [[ "${abort_if_missing}" -ne 0 ]]; then
@@ -216,36 +240,38 @@ else
     fail "security job condition must require both inputs.push and inputs.scan"
   fi
 
-  missing_services=""
-  job_services="$(grep -oE '^[[:space:]]*- service: [A-Za-z0-9_-]+$' <<<"${SECURITY_JOB}" \
-    | sed -E 's/.*service:[[:space:]]*//' | LC_ALL=C sort)"
-  for svc in "${SERVICES[@]}"; do
-    if ! grep -qxF -- "${svc}" <<<"${job_services}"; then
-      missing_services+="${svc} "
-    fi
-  done
-  if [[ -z "${missing_services}" && "$(wc -l <<<"${job_services}")" -eq "${#SERVICES[@]}" ]]; then
-    pass "security matrix covers exactly the three built services"
+  # The matrix must be the platform-inclusive build matrix: each entry scans
+  # exactly the platform index it built. With `provenance: mode=max` every
+  # pushed digest is an index with an `unknown/unknown` attestation child, so a
+  # default-platform Trivy scan resolves linux/amd64 and fails on the arm64
+  # index.
+  # shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
+  if has "${SECURITY_JOB}" 'include: ${{ fromJSON(needs.prepare.outputs.matrix) }}'; then
+    pass "security matrix reuses the platform-inclusive build matrix"
   else
-    fail "security matrix must cover backend, frontend and push-proxy (missing/extra: ${missing_services:-unexpected entry})"
+    fail "security matrix must use 'include: \${{ fromJSON(needs.prepare.outputs.matrix) }}' so every platform is scanned"
   fi
 
-  # The build matrix service names must be the same set (single source of
-  # service naming: prepare's jq matrix).
+  # The build matrix service names must be the same set and must retain the
+  # platform dimension (single source of service naming: prepare's jq matrix).
   PREPARE_JOB="$(job_block "${BUILD_PUSH}" prepare)"
   build_services="$(grep -oE '\{service: "[A-Za-z0-9_-]+"' <<<"${PREPARE_JOB}" \
     | sed -E 's/.*"([A-Za-z0-9_-]+)"/\1/' | LC_ALL=C sort)"
-  if [[ "${build_services}" == "${job_services}" ]]; then
-    pass "security matrix service names match the build matrix"
+  expected_services="$(printf '%s\n' "${SERVICES[@]}" | LC_ALL=C sort)"
+  # shellcheck disable=SC2016  # Literal jq field names, not shell expansion.
+  if [[ "${build_services}" == "${expected_services}" ]] \
+    && has "${PREPARE_JOB}" 'platform: $p' \
+    && has "${PREPARE_JOB}" 'platform_id:'; then
+    pass "build matrix defines the three services and the platform dimension reused by security"
   else
-    fail "security matrix services (${job_services//$'\n'/,}) differ from the build matrix (${build_services//$'\n'/,})"
+    fail "build matrix must define backend/frontend/push-proxy plus platform/platform_id entries"
   fi
 
-  # shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
-  if has "${SECURITY_JOB}" 'pattern: digests-${{ matrix.service }}-*'; then
-    pass "security job downloads the per-service digest artifacts"
+  # shellcheck disable=SC2016  # Literal workflow expressions, not shell expansion.
+  if has "${SECURITY_JOB}" 'pattern: digests-${{ matrix.service }}-${{ matrix.platform_id }}'; then
+    pass "security job downloads the digest for its own matrix platform"
   else
-    fail "security job must download 'digests-\${{ matrix.service }}-*' artifacts"
+    fail "security job must download 'digests-\${{ matrix.service }}-\${{ matrix.platform_id }}'"
   fi
 
   if scalar_is "${SECURITY_JOB}" packages read; then
@@ -282,8 +308,8 @@ else
     pass "Trivy install does not pipe a download into a shell"
   fi
 
-  # Scan invocation: every platform digest, HIGH/CRITICAL, fail closed,
-  # fixed vulnerabilities only. Matched against the effective (comment-stripped)
+  # Scan invocation: the platform digest, HIGH/CRITICAL, fail closed, fixed
+  # vulnerabilities only. Matched against the effective (comment-stripped)
   # block, so a commented-out flag cannot satisfy the check.
   scan_ok=1
   for token in "trivy image" "--severity HIGH,CRITICAL" "--exit-code 1" "--ignore-unfixed" '@sha256:'; do
@@ -293,7 +319,19 @@ else
     fi
   done
   if [[ "${scan_ok}" -eq 1 ]]; then
-    pass "scan command covers every digest with --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed"
+    pass "scan command covers its platform digest with --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed"
+  fi
+
+  # An explicit platform is mandatory: provenance mode=max turns each pushed
+  # digest into an index, and Trivy's default linux/amd64 resolution cannot
+  # find a child in the arm64 index. The value must come from the scan's own
+  # matrix entry, never a hardcoded runner platform.
+  # shellcheck disable=SC2016  # Literal workflow expressions, not shell expansion.
+  if has "${SECURITY_JOB}" 'PLATFORM: ${{ matrix.platform }}' \
+    && has "${SECURITY_JOB}" '--platform "${PLATFORM}"'; then
+    pass "security scan passes its matrix platform explicitly to Trivy (--platform)"
+  else
+    fail "security scan must set PLATFORM: \${{ matrix.platform }} and pass '--platform \"\${PLATFORM}\"' to Trivy"
   fi
 
   if has "${SECURITY_JOB}" "refusing to pass an empty scan"; then
@@ -340,6 +378,19 @@ docker_call_block() {
   while IFS= read -r id; do
     block="$(job_block "${file}" "${id}")"
     if has "${block}" "uses: ./.github/workflows/docker-build-push.yml"; then
+      printf '%s\n' "${block}"
+      return 0
+    fi
+  done < <(job_ids "${file}")
+  return 1
+}
+
+# The effective job block that calls any reusable workflow by file name.
+reusable_call_block() {
+  local file="$1" workflow="$2" id block
+  while IFS= read -r id; do
+    block="$(job_block "${file}" "${id}")"
+    if has "${block}" "uses: ./.github/workflows/${workflow}"; then
       printf '%s\n' "${block}"
       return 0
     fi
@@ -584,6 +635,263 @@ if [[ -z "${broad_values}" ]]; then
   pass ".gitleaks.toml uses exact API-key fixtures, not a broad rck_ pattern"
 else
   fail ".gitleaks.toml allowlists a broad API-key value pattern: ${broad_values% }"
+fi
+
+# --- 9. docker-build-push.yml: staging index and deferred tags (E5-T2b) ---
+DEFER_INPUT="$(input_block "${BUILD_PUSH}" defer_tags)"
+if [[ -z "${DEFER_INPUT}" ]]; then
+  fail "docker-build-push.yml has no workflow_call 'defer_tags' input"
+else
+  if has "${DEFER_INPUT}" "type: boolean" && scalar_is "${DEFER_INPUT}" default false; then
+    pass "defer_tags is a boolean input defaulting to false (explicit opt-in per caller)"
+  else
+    fail "defer_tags must declare 'type: boolean' and default to false"
+  fi
+fi
+
+# shellcheck disable=SC2016  # Literal workflow expressions, not shell expansion.
+if has "${MERGE_JOB}" 'staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.service }}' \
+  && has "${MERGE_JOB}" 'name: staging-ref-${{ matrix.service }}' \
+  && has "${MERGE_JOB}" 'ref=%s' \
+  && has "${MERGE_JOB}" 'digest=%s'; then
+  pass "merge publishes an immutable run-scoped staging tag and uploads the ref + index digest"
+else
+  fail "merge must stage the index as 'staging-<run-id>-<attempt>-<service>' and upload 'staging-ref-<service>' with ref and digest"
+fi
+
+# shellcheck disable=SC2016  # Literal workflow expressions, not shell expansion.
+if has "${MERGE_JOB}" 'if: ${{ !inputs.defer_tags }}' \
+  && has "${MERGE_JOB}" 'docker buildx imagetools create'; then
+  pass "merge applies the caller's tags only when defer_tags is false"
+else
+  fail "merge must apply inputs.tags only in a step gated on '!inputs.defer_tags'"
+fi
+
+BUILD_JOB="$(job_block "${BUILD_PUSH}" build)"
+if scalar_is "${BUILD_JOB}" provenance mode=max; then
+  pass "platform builds attach provenance: mode=max"
+else
+  fail "build job must set 'provenance: mode=max' on the publishing build"
+fi
+
+# --- 10. docker-sign.yml: sign the index, then tag it (E5-T2b) -----------
+SIGN_JOB="$(job_block "${DOCKER_SIGN}" sign)"
+SIGN_TAGS_INPUT="$(input_block "${DOCKER_SIGN}" tags)"
+if [[ -n "${SIGN_JOB}" && -n "${SIGN_TAGS_INPUT}" ]] \
+  && has "${SIGN_TAGS_INPUT}" "type: string" \
+  && has "${SIGN_TAGS_INPUT}" "required: true"; then
+  pass "docker-sign.yml is a reusable workflow with a required string 'tags' input"
+else
+  fail "docker-sign.yml must define a 'sign' job and a required string workflow_call 'tags' input"
+fi
+
+if scalar_is "${SIGN_JOB}" contents read \
+  && scalar_is "${SIGN_JOB}" packages write \
+  && scalar_is "${SIGN_JOB}" id-token write; then
+  pass "sign job requests contents: read, packages: write and id-token: write"
+else
+  fail "sign job must request contents: read, packages: write and id-token: write (keyless signing)"
+fi
+if scalar_is "${SIGN_JOB}" contents write; then
+  fail "sign job must not request contents: write"
+else
+  pass "sign job never requests repository write access"
+fi
+
+# Pinned, checksum-verified toolchain (no unpinned installers, no curl | sh).
+# The version/checksum pins live in the workflow-level env so the same values
+# are available to any future signing job; the installer runs in `sign`.
+SIGN_FILE_CLEAN="$(strip_comments <"${DOCKER_SIGN}")"
+pins_ok=1
+for pin in 'TRIVY_VERSION: ' 'CRANE_VERSION: ' 'SYFT_VERSION: ' 'COSIGN_VERSION: ' \
+    'TRIVY_SHA256: ' 'CRANE_SHA256: ' 'SYFT_SHA256: ' 'COSIGN_SHA256: '; do
+  if ! has "${SIGN_FILE_CLEAN}" "${pin}"; then
+    fail "docker-sign.yml is missing the pinned tool input '${pin%%: }'"
+    pins_ok=0
+  fi
+done
+if [[ "${pins_ok}" -eq 1 ]] && has "${SIGN_JOB}" "sha256sum -c -"; then
+  pass "crane, syft, cosign and Trivy are version- and checksum-pinned"
+else
+  fail "docker-sign.yml must pin every tool version and verify its checksum (sha256sum -c)"
+fi
+if grep -qE 'curl[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(sh|bash)([[:space:]"'\'']|$)' <<<"${SIGN_JOB}"; then
+  fail "docker-sign.yml must not pipe a download into a shell"
+else
+  pass "docker-sign.yml does not pipe any download into a shell"
+fi
+
+scan_ok=1
+for token in "trivy image" "--severity HIGH,CRITICAL" "--exit-code 1" "--ignore-unfixed" "--platform"; do
+  if ! has "${SIGN_JOB}" "${token}"; then
+    fail "signing-time scan is missing '${token}'"
+    scan_ok=0
+  fi
+done
+if [[ "${scan_ok}" -eq 1 ]]; then
+  pass "signing-time scan covers every index platform with the Trivy HIGH/CRITICAL gate"
+fi
+
+if has "${SIGN_JOB}" "syft scan" && has "${SIGN_JOB}" "spdx-json" \
+  && has "${SIGN_JOB}" "--platform linux/amd64"; then
+  pass "SPDX SBOM is generated with syft from the documented linux/amd64 variant"
+else
+  fail "docker-sign.yml must generate an SPDX JSON SBOM with syft (--platform linux/amd64)"
+fi
+
+# The signed identity must be the digest, never a mutable tag.
+# shellcheck disable=SC2016  # Literal shell variable, not shell expansion.
+if has "${SIGN_JOB}" 'cosign sign --yes' && has "${SIGN_JOB}" 'image="${repo}@${digest}"'; then
+  pass "cosign signs the resolved index digest (repo@sha256:<digest>), not a tag"
+else
+  fail "docker-sign.yml must sign the index digest (image=\"\${repo}@\${digest}\")"
+fi
+
+attest_ok=1
+for token in "cosign attest --yes" "--type spdxjson" "--type slsaprovenance" \
+    'GITHUB_SHA' 'buildInvocationId'; do
+  if ! has "${SIGN_JOB}" "${token}"; then
+    fail "attestation step is missing '${token}'"
+    attest_ok=0
+  fi
+done
+if [[ "${attest_ok}" -eq 1 ]]; then
+  pass "SPDX and SLSA provenance attestations are signed, with a predicate built from the GitHub context"
+fi
+
+# OIDC pinning for both the staging ref and the final tags.
+verify_ok=1
+for token in "cosign verify" "cosign verify-attestation" \
+    "--certificate-oidc-issuer" "--certificate-identity-regexp" "docker-sign"; do
+  if ! has "${SIGN_JOB}" "${token}"; then
+    fail "signature verification is missing '${token}'"
+    verify_ok=0
+  fi
+done
+if ! has "${SIGN_FILE_CLEAN}" "https://token.actions.githubusercontent.com"; then
+  fail "signature verification is missing the GitHub OIDC issuer pin"
+  verify_ok=0
+fi
+if [[ "${verify_ok}" -eq 1 ]]; then
+  pass "signature and attestations are verified against the GitHub OIDC issuer and signing-workflow identity"
+fi
+
+# Tags may only be applied after every requested service signed: the tag step
+# is a separate step, and its exact `if ! grep -qxF -- "$service"
+# "${EVIDENCE_DIR}/signed-services.txt"` guard re-checks the marker. Assert the
+# real condition (anchored), not the neighbouring diagnostic text: replacing the
+# condition with `if false` must fail this check.
+sign_line="$(grep -nF -- 'cosign sign --yes' <<<"${SIGN_JOB}" | head -1 | cut -d: -f1)"
+tag_step_line="$(grep -nF -- '- name: Apply tags to the signed digests' <<<"${SIGN_JOB}" | head -1 | cut -d: -f1)"
+tag_line="$(grep -nF -- 'crane tag' <<<"${SIGN_JOB}" | head -1 | cut -d: -f1)"
+# shellcheck disable=SC2016  # Literal shell/workflow variables, not shell expansion.
+signed_guard_re='^[[:space:]]+if ! grep -qxF -- "\$service" "\$\{EVIDENCE_DIR\}/signed-services\.txt"; then[[:space:]]*$'
+guard_line="$(grep -nE "${signed_guard_re}" <<<"${SIGN_JOB}" | head -1 | cut -d: -f1)"
+if [[ -n "${sign_line}" && -n "${tag_step_line}" && -n "${guard_line}" && -n "${tag_line}" ]] \
+  && [[ "${tag_step_line}" -gt "${sign_line}" ]] \
+  && [[ "${guard_line}" -gt "${tag_step_line}" ]] \
+  && [[ "${tag_line}" -gt "${guard_line}" ]] \
+  && has "${SIGN_JOB}" 'refusing to apply any tag' \
+  && ! has "${SIGN_JOB}" 'continue-on-error'; then
+  pass "tags are applied only after every service signed (exact signed-services guard in the tag step, no continue-on-error)"
+else
+  fail "tag application must contain the exact 'if ! grep -qxF -- \"\$service\" \"\${EVIDENCE_DIR}/signed-services.txt\"' guard in its own step, after signing and before crane tag"
+fi
+
+# shellcheck disable=SC2016  # Literal shell variables, not shell expansion.
+if has "${SIGN_JOB}" 'crane digest' && has "${SIGN_JOB}" 'not the signed index' \
+  && has "${SIGN_JOB}" '"${repo}:${tag}"'; then
+  pass "each final tag must resolve to the signed digest and re-verify signature and attestations"
+else
+  fail "tag application must assert crane digest equality and re-run cosign verify on each final tag"
+fi
+
+if has "${SIGN_JOB}" "image-security-"; then
+  pass "SBOMs, digests and verification logs are uploaded as image-security-* artifacts"
+else
+  fail "docker-sign.yml must upload its evidence as image-security-* artifacts"
+fi
+
+# --- 11. release.yml: signing owns the tags ------------------------------
+SIGN_CALL="$(job_block "${RELEASE}" image-sign)"
+if has "${SIGN_CALL}" "uses: ./.github/workflows/docker-sign.yml" \
+  && needs_contains "${SIGN_CALL}" docker-release \
+  && grep -qE '^      tags:[[:space:]]*\|' <<<"${SIGN_CALL}"; then
+  pass "release.yml image-sign calls docker-sign.yml after docker-release with a literal tag block"
+else
+  fail "release.yml must have an image-sign job that needs docker-release and passes the tag block to docker-sign.yml"
+fi
+
+REL_RELEASE_JOB="$(job_block "${RELEASE}" docker-release)"
+if scalar_is "${REL_RELEASE_JOB}" scan true \
+  && scalar_is "${REL_RELEASE_JOB}" defer_tags true \
+  && ! grep -qE '^      tags:' <<<"${REL_RELEASE_JOB}"; then
+  pass "release docker-release scans and defers every tag to image-sign"
+else
+  fail "release docker-release must pass scan: true + defer_tags: true and define no tags"
+fi
+
+REL_EVIDENCE_JOB="$(job_block "${RELEASE}" image-evidence)"
+REL_FINAL_JOB="$(job_block "${RELEASE}" release)"
+if needs_contains "${REL_EVIDENCE_JOB}" image-sign \
+  && needs_contains "${REL_FINAL_JOB}" image-evidence; then
+  pass "release image-evidence needs image-sign and the GitHub Release needs image-evidence"
+else
+  fail "image-evidence must need image-sign, and the release job must need image-evidence"
+fi
+
+if scalar_is "${SIGN_CALL}" id-token write && scalar_is "${SIGN_CALL}" packages write; then
+  pass "release image-sign grants id-token: write and packages: write to the signing workflow"
+else
+  fail "release image-sign must grant id-token: write and packages: write"
+fi
+
+# --- 12. release-dry-run.yml: signed, alias-free rehearsal ---------------
+DRYRUN_CLEAN="$(strip_comments <"${RELEASE_DRY_RUN}")"
+if grep -qE '^  workflow_dispatch:[[:space:]]*$' <<<"${DRYRUN_CLEAN}" \
+  && ! grep -qE '^  (push|pull_request|pull_request_target):' <<<"${DRYRUN_CLEAN}"; then
+  pass "release-dry-run.yml is workflow_dispatch-only (it builds github.sha)"
+else
+  fail "release-dry-run.yml must be manual (workflow_dispatch) only"
+fi
+
+DRYRUN_BUILD_BLOCK="$(reusable_call_block "${RELEASE_DRY_RUN}" docker-build-push.yml)"
+if [[ -n "${DRYRUN_BUILD_BLOCK}" ]] \
+  && scalar_is "${DRYRUN_BUILD_BLOCK}" push true \
+  && scalar_is "${DRYRUN_BUILD_BLOCK}" scan true \
+  && scalar_is "${DRYRUN_BUILD_BLOCK}" defer_tags true; then
+  pass "dry-run builds with push + scan and defers every tag"
+else
+  fail "dry-run must call docker-build-push.yml with push: true, scan: true and defer_tags: true"
+fi
+
+DRYRUN_SIGN_BLOCK="$(reusable_call_block "${RELEASE_DRY_RUN}" docker-sign.yml)"
+# shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
+if [[ -n "${DRYRUN_SIGN_BLOCK}" ]] \
+  && has "${DRYRUN_SIGN_BLOCK}" 'type=raw,value=dryrun-${{ github.run_id }}-${{ github.run_attempt }}' \
+  && needs_contains "${DRYRUN_SIGN_BLOCK}" build \
+  && scalar_is "${DRYRUN_SIGN_BLOCK}" id-token write; then
+  pass "dry-run signs after the build with exactly one immutable dryrun-<run>-<attempt> tag"
+else
+  fail "dry-run must call docker-sign.yml after the build with the dryrun-<run>-<attempt> tag and id-token: write"
+fi
+
+if ! has "${DRYRUN_CLEAN}" "action-gh-release" \
+  && ! grep -qE '^[[:space:]]+contents:[[:space:]]*write' <<<"${DRYRUN_CLEAN}" \
+  && ! has "${DRYRUN_CLEAN}" "type=raw,value=latest" \
+  && ! has "${DRYRUN_CLEAN}" '{{major}}'; then
+  pass "dry-run cannot create a GitHub Release, move an alias or write repository contents"
+else
+  fail "dry-run must never create a GitHub Release, move an alias or request contents: write"
+fi
+
+DRYRUN_EVIDENCE_JOB="$(job_block "${RELEASE_DRY_RUN}" evidence)"
+if has "${DRYRUN_EVIDENCE_JOB}" "scripts/record-image-digests.sh" \
+  && has "${DRYRUN_EVIDENCE_JOB}" "signing/digest-" \
+  && has "${DRYRUN_EVIDENCE_JOB}" "verify-final-signature-"; then
+  pass "dry-run records digests and proves the tag resolves to the signed index"
+else
+  fail "dry-run evidence job must record digests and verify the signed index/verification logs"
 fi
 
 echo ""
