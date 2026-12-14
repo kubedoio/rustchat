@@ -5,10 +5,10 @@ use axum::{
         ws::{rejection::WebSocketUpgradeRejection, WebSocket, WebSocketUpgrade},
         Query, State,
     },
-    http::{HeaderMap, StatusCode},
+    http::{Extensions, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use tracing::{trace, warn};
+use tracing::{trace, warn, Instrument};
 
 use crate::api::websocket_core;
 use crate::api::AppState;
@@ -21,14 +21,21 @@ use super::WsQuery;
 pub async fn handle_websocket(
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     headers: HeaderMap,
+    extensions: Extensions,
     State(state): State<AppState>,
     Query(query): Query<WsQuery>,
 ) -> Response {
+    // Read the id from request extensions rather than the task-local: the
+    // upgrade callback runs in a new task that does not inherit task-locals.
+    let request_id = websocket_core::handshake_correlation_id(&extensions)
+        .unwrap_or_else(|| "unknown".to_string());
+
     let requested_protocol = websocket_core::requested_protocol(&headers);
     let ws = match ws {
         Ok(upgrade) => upgrade,
         Err(err) => {
             warn!(
+                request_id = %request_id,
                 error = %err,
                 connection_header = ?headers.get("connection").and_then(|v| v.to_str().ok()),
                 upgrade_header = ?headers.get("upgrade").and_then(|v| v.to_str().ok()),
@@ -62,6 +69,7 @@ pub async fn handle_websocket(
     };
 
     trace!(
+        request_id = %request_id,
         has_token = token.is_some(),
         has_protocol = requested_protocol.is_some(),
         has_user = auth.is_some(),
@@ -70,8 +78,20 @@ pub async fn handle_websocket(
         "WebSocket connection request"
     );
 
+    // The connection outlives the HTTP request, so carry correlation in a
+    // per-connection span instead of relying on the request span. Creating it
+    // here (while the request span is current) parents it to the HTTP request
+    // trace; the upgrade callback runs in a new task and must be instrumented
+    // explicitly or it would lose the span.
+    let connection_span = tracing::info_span!(
+        "ws.connection",
+        request_id = %request_id,
+        user_id = tracing::field::Empty,
+        connection_id = tracing::field::Empty,
+    );
     let mut response = ws.on_upgrade(move |socket| {
         handle_socket(socket, state, auth, connection_id, sequence_number, None)
+            .instrument(connection_span)
     });
 
     // Match Mattermost behavior by echoing the requested protocol when present.

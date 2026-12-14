@@ -17,7 +17,7 @@ use serde_json::json;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::{interval, timeout};
-use tracing::{debug, error, trace, warn};
+use tracing::{debug, error, trace, warn, Instrument};
 use uuid::Uuid;
 
 use crate::mattermost_compat::models as mm;
@@ -269,7 +269,11 @@ impl WebSocketActor {
             connection_id: conn_id.clone(),
         };
 
-        tokio::spawn(actor.run());
+        // The actor outlives the connection future, and spawned tasks do not
+        // inherit the current span: carry `ws.connection` into it explicitly so
+        // actor logs stay correlated with the handshake request.
+        let actor_span = tracing::Span::current();
+        tokio::spawn(actor.run().instrument(actor_span));
 
         let actor = Arc::new(Self {
             connection_id: conn_id,

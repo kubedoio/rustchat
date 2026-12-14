@@ -7,7 +7,7 @@ use axum::extract::ws::WebSocket;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use tokio::time::sleep;
-use tracing::{debug, error, info, trace, warn};
+use tracing::{debug, error, info, trace, warn, Instrument};
 use uuid::Uuid;
 
 use crate::api::v4::calls_plugin;
@@ -91,6 +91,10 @@ pub(crate) async fn run_connection(
     sequence_number: Option<i64>,
     addr: Option<SocketAddr>,
 ) {
+    // The handler instruments this future with the `ws.connection` span; record
+    // the authenticated user there so later logs on the span are correlatable.
+    tracing::Span::current().record("user_id", tracing::field::display(user_id));
+
     if token_expires_at <= Utc::now() {
         warn!(
             user_id = %user_id,
@@ -151,6 +155,11 @@ pub(crate) async fn run_connection(
     let should_send_reconnect_snapshot =
         should_send_reconnect_snapshot(requested_connection_id.as_deref(), sequence_number);
 
+    // Keep spawned tasks attached to the connection span captured here; tasks
+    // do not inherit the current span automatically.
+    let connection_span = tracing::Span::current();
+    connection_span.record("connection_id", actor_connection_id.as_str());
+
     info!(
         connection_id = %actor_connection_id,
         user_id = %user_id,
@@ -194,18 +203,21 @@ pub(crate) async fn run_connection(
     let heartbeat_state = state.clone();
     let heartbeat_connection_id = presence_connection_id.clone();
 
-    let heartbeat_task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(20));
-        loop {
-            interval.tick().await;
-            websocket_core::heartbeat_presence_connection(
-                &heartbeat_state,
-                user_id,
-                &heartbeat_connection_id,
-            )
-            .await;
+    let heartbeat_task = tokio::spawn(
+        async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(20));
+            loop {
+                interval.tick().await;
+                websocket_core::heartbeat_presence_connection(
+                    &heartbeat_state,
+                    user_id,
+                    &heartbeat_connection_id,
+                )
+                .await;
+            }
         }
-    });
+        .instrument(connection_span.clone()),
+    );
 
     // A failed resume must announce itself BEFORE hello so the client knows the
     // upcoming hello seq 0 / new connection_id means "resync", not a bug.
@@ -321,79 +333,87 @@ pub(crate) async fn run_connection(
     let replay_connection_id = actor_connection_id.clone();
 
     // Spawn task to forward hub messages to client
-    let mut hub_forward_task = tokio::spawn(async move {
-        loop {
-            let msg_str = match hub_rx.recv().await {
-                Ok(msg) => msg,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    metrics::record_ws_dropped("hub_receiver_lagged", skipped);
-                    warn!(
-                        connection_id = %replay_connection_id,
-                        skipped = skipped,
-                        "Hub receiver lagged; dropping stale websocket messages"
-                    );
-                    send_resync_required(&actor_clone, &replay_connection_id, "hub_lagged", None);
+    let mut hub_forward_task = tokio::spawn(
+        async move {
+            loop {
+                let msg_str = match hub_rx.recv().await {
+                    Ok(msg) => msg,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        metrics::record_ws_dropped("hub_receiver_lagged", skipped);
+                        warn!(
+                            connection_id = %replay_connection_id,
+                            skipped = skipped,
+                            "Hub receiver lagged; dropping stale websocket messages"
+                        );
+                        send_resync_required(
+                            &actor_clone,
+                            &replay_connection_id,
+                            "hub_lagged",
+                            None,
+                        );
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        debug!(
+                            connection_id = %replay_connection_id,
+                            "Hub receiver closed"
+                        );
+                        break;
+                    }
+                };
+
+                let envelope = match serde_json::from_str::<WsEnvelope>(&msg_str) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        warn!(
+                            connection_id = %replay_connection_id,
+                            error = %err,
+                            "Failed to deserialize hub websocket envelope"
+                        );
+                        continue;
+                    }
+                };
+
+                let Some(mut mm_msg) = map_envelope_to_mm(&envelope) else {
                     continue;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                };
+
+                let replay_payload = json!({
+                    "event": mm_msg.event.clone(),
+                    "data": mm_msg.data.clone(),
+                    "broadcast": mm_msg.broadcast.clone(),
+                });
+
+                let Some(seq) = replay_store.queue_message(&replay_connection_id, replay_payload)
+                else {
+                    // The connection state was replaced while this hub event was
+                    // in flight. Sending it without a sequence would bypass both
+                    // replay buffers and silently diverge the client.
                     debug!(
                         connection_id = %replay_connection_id,
-                        "Hub receiver closed"
-                    );
-                    break;
-                }
-            };
-
-            let envelope = match serde_json::from_str::<WsEnvelope>(&msg_str) {
-                Ok(value) => value,
-                Err(err) => {
-                    warn!(
-                        connection_id = %replay_connection_id,
-                        error = %err,
-                        "Failed to deserialize hub websocket envelope"
+                        "Dropping hub event because the connection state was replaced"
                     );
                     continue;
+                };
+                mm_msg.seq = Some(seq);
+
+                if actor_clone.send(mm_msg).is_err() {
+                    // Backpressure, not teardown: stay registered for the close.
+                    metrics::record_ws_dropped("actor_send_failed", 1);
+                    debug!(
+                        connection_id = %replay_connection_id,
+                        "Dropping hub event because the actor command queue is full"
+                    );
+                    if !actor_clone.is_alive() {
+                        break;
+                    }
+                } else {
+                    metrics::record_ws_message("sent", "hub_event");
                 }
-            };
-
-            let Some(mut mm_msg) = map_envelope_to_mm(&envelope) else {
-                continue;
-            };
-
-            let replay_payload = json!({
-                "event": mm_msg.event.clone(),
-                "data": mm_msg.data.clone(),
-                "broadcast": mm_msg.broadcast.clone(),
-            });
-
-            let Some(seq) = replay_store.queue_message(&replay_connection_id, replay_payload)
-            else {
-                // The connection state was replaced while this hub event was
-                // in flight. Sending it without a sequence would bypass both
-                // replay buffers and silently diverge the client.
-                debug!(
-                    connection_id = %replay_connection_id,
-                    "Dropping hub event because the connection state was replaced"
-                );
-                continue;
-            };
-            mm_msg.seq = Some(seq);
-
-            if actor_clone.send(mm_msg).is_err() {
-                // Backpressure, not teardown: stay registered for the close.
-                metrics::record_ws_dropped("actor_send_failed", 1);
-                debug!(
-                    connection_id = %replay_connection_id,
-                    "Dropping hub event because the actor command queue is full"
-                );
-                if !actor_clone.is_alive() {
-                    break;
-                }
-            } else {
-                metrics::record_ws_message("sent", "hub_event");
             }
         }
-    });
+        .instrument(connection_span.clone()),
+    );
 
     let token_ttl = token_expires_at
         .signed_duration_since(Utc::now())
@@ -520,22 +540,25 @@ pub(crate) async fn run_connection(
     // best-effort participant cleanup if this exact session is still inactive.
     let disconnect_state = state.clone();
     let disconnect_connection_id = actor_connection_id.clone();
-    tokio::spawn(async move {
-        sleep(Duration::from_secs(3)).await;
-        let still_inactive = disconnect_state
-            .connection_store
-            .get_connection(&disconnect_connection_id)
-            .map(|conn| !conn.is_active.load(Ordering::SeqCst))
-            .unwrap_or(true);
-        if still_inactive {
-            calls_plugin::handle_ws_connection_closed(
-                &disconnect_state,
-                user_id,
-                &disconnect_connection_id,
-            )
-            .await;
+    tokio::spawn(
+        async move {
+            sleep(Duration::from_secs(3)).await;
+            let still_inactive = disconnect_state
+                .connection_store
+                .get_connection(&disconnect_connection_id)
+                .map(|conn| !conn.is_active.load(Ordering::SeqCst))
+                .unwrap_or(true);
+            if still_inactive {
+                calls_plugin::handle_ws_connection_closed(
+                    &disconnect_state,
+                    user_id,
+                    &disconnect_connection_id,
+                )
+                .await;
+            }
         }
-    });
+        .instrument(connection_span),
+    );
 
     // Remove from hub
     state.ws_hub.remove_connection(user_id, hub_conn_id).await;
