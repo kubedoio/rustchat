@@ -32,6 +32,9 @@ services:
       - RUSTCHAT_ADMIN_PASSWORD=${RUSTCHAT_ADMIN_PASSWORD:?set first admin password in .env}
       - RUSTCHAT_SECURITY_RATE_LIMIT_ENABLED=true
       - RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY=cookie
+      # Optional: enables the token-gated /metrics and /stats routes.
+      # Empty means "unset", which keeps both routes returning 404.
+      - RUSTCHAT_METRICS_TOKEN=${RUSTCHAT_METRICS_TOKEN:-}
       - RUSTCHAT_CALLS_ENABLED=${RUSTCHAT_CALLS_ENABLED:-true}
       - RUSTCHAT_CALLS_UDP_PORT=${RUSTCHAT_CALLS_UDP_PORT:-8443}
       - RUSTCHAT_CALLS_TCP_PORT=${RUSTCHAT_CALLS_TCP_PORT:-8443}

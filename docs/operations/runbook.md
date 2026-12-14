@@ -2,39 +2,119 @@
 
 This runbook provides procedures for common operational tasks and incident response.
 
+It covers the **supported deployment**: one host running the published images from
+`docker-compose.prod.yml`. A short [bare-metal appendix](#appendix-bare-metal-unsupported)
+records the alternative that is *not* shipped or supported. The local development
+stack is the separate `docker-compose.yml` file, which builds from source.
+
 ## Table of Contents
 
 1. [Deployment](#deployment)
 2. [Monitoring](#monitoring)
 3. [Incident Response](#incident-response)
 4. [Maintenance](#maintenance)
+5. [Appendix: Bare-Metal (Unsupported)](#appendix-bare-metal-unsupported)
 
 ---
 
 ## Deployment
 
-### First-Time Deployment
+### The shipped Compose topology
+
+`docker-compose.prod.yml` runs six services from published images:
+
+| Service | Published host port | Reachability |
+|---|---|---|
+| `frontend` | `8080:8080` | Serves the SPA and proxies `/api/*` to `backend:3000` |
+| `backend` | none (container port `3000`) | Internal only; also publishes `8443/tcp` and `8443/udp` for calls media |
+| `postgres` | none | `postgres:5432` on the Compose network |
+| `redis` | none | `redis:6379` on the Compose network |
+| `rustfs` | none | `http://rustfs:9000` on the Compose network |
+| `push-proxy` | none | Optional, profile `push`; `http://push-proxy:3000` on the Compose network |
+
+Images are `${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend|frontend|push-proxy:${RUSTCHAT_VERSION:-0.5.1}`.
+The production file has **no `build:` sections**: never add `--build` to a
+`docker compose -f docker-compose.prod.yml` command. Reach the API through the
+published frontend port (`http://localhost:8080/api/v1/...`), or enter the
+container (`docker compose -f docker-compose.prod.yml exec backend ...`) for a
+container-internal probe.
+
+### First-Time Deployment (Compose)
+
+Run this from the deployment directory (for example `/opt/rustchat`) on the host.
 
 ```bash
-# 1. Generate secrets
-export RUSTCHAT_JWT_SECRET="$(openssl rand -base64 48)"
-export RUSTCHAT_ENCRYPTION_KEY="$(openssl rand -base64 48)"
+# 1. Generate every required secret.
+export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+export RUSTCHAT_JWT_SECRET="$(openssl rand -hex 32)"
+export RUSTCHAT_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+export RUSTCHAT_S3_ACCESS_KEY="$(openssl rand -hex 16)"
+export RUSTCHAT_S3_SECRET_KEY="$(openssl rand -hex 32)"
+export RUSTFS_ACCESS_KEY="${RUSTCHAT_S3_ACCESS_KEY}"
+export RUSTFS_SECRET_KEY="${RUSTCHAT_S3_SECRET_KEY}"
+export RUSTCHAT_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+export PUSH_PROXY_AUTH_KEY="$(openssl rand -hex 32)"
+export RUSTCHAT_METRICS_TOKEN="$(openssl rand -hex 32)"
 
-# 2. Create environment file
+# 2. Write .env. Every ${VAR:?} in docker-compose.prod.yml must be present or
+#    Compose refuses to render the config. The repository .env.example is the
+#    full template; this is the minimum required set.
 cat > .env << EOF
-RUSTCHAT_ENVIRONMENT=production
+# Public identity
 RUSTCHAT_SITE_URL=https://chat.example.com
+RUSTCHAT_CORS_ALLOWED_ORIGINS=https://chat.example.com
+RUSTCHAT_ENVIRONMENT=production
+
+# Bundled database
+POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+
+# JWT / encryption
 RUSTCHAT_JWT_SECRET=${RUSTCHAT_JWT_SECRET}
-RUSTCHAT_ENCRYPTION_KEY=${RUSTCHAT_ENCRYPTION_KEY}
 RUSTCHAT_JWT_ISSUER=rustchat
 RUSTCHAT_JWT_AUDIENCE=rustchat-users
-RUSTCHAT_DATABASE_URL=postgres://user:pass@db:5432/rustchat
-RUSTCHAT_REDIS_URL=redis://redis:6379
-RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY=cookie
-EOF
+RUSTCHAT_ENCRYPTION_KEY=${RUSTCHAT_ENCRYPTION_KEY}
 
-# 3. Start service (migrations run automatically)
-./rustchat
+# S3-compatible storage. The backend talks to http://rustfs:9000 inside the
+# Compose network. RUSTCHAT_S3_PUBLIC_ENDPOINT must be an origin a browser can
+# actually reach, because presigned upload/download URLs are built from it.
+# The bundled stack keeps RustFS private and the frontend proxy has no /s3
+# route, so publish RustFS on its own hostname and point this at it (see
+# docs/admin/reverse-proxy.md > Object storage). Uploads and downloads fail
+# while this points at a host that does not serve RustFS.
+RUSTCHAT_S3_PUBLIC_ENDPOINT=https://files.example.com
+RUSTCHAT_S3_ACCESS_KEY=${RUSTCHAT_S3_ACCESS_KEY}
+RUSTCHAT_S3_SECRET_KEY=${RUSTCHAT_S3_SECRET_KEY}
+RUSTFS_ACCESS_KEY=${RUSTFS_ACCESS_KEY}
+RUSTFS_SECRET_KEY=${RUSTFS_SECRET_KEY}
+
+# First admin (created on first startup only)
+RUSTCHAT_ADMIN_USER=admin@example.com
+RUSTCHAT_ADMIN_PASSWORD=${RUSTCHAT_ADMIN_PASSWORD}
+
+# Optional push sidecar (profile push)
+PUSH_PROXY_AUTH_KEY=${PUSH_PROXY_AUTH_KEY}
+
+# Optional: enables /api/v1/health/metrics and /stats; unset means both 404.
+# docker-compose.prod.yml forwards it into the backend, so setting it here is
+# enough — recreate the backend after changing it.
+RUSTCHAT_METRICS_TOKEN=${RUSTCHAT_METRICS_TOKEN}
+
+# Pin the release (leave unset to use the image default)
+RUSTCHAT_VERSION=0.5.1
+EOF
+chmod 600 .env
+
+# 3. Pull the published images and start the stack. Migrations run automatically
+#    at backend startup; there is no build step for this file.
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d --wait
+# Optional mobile push sidecar:
+# docker compose -f docker-compose.prod.yml --profile push pull
+# docker compose -f docker-compose.prod.yml --profile push up -d
+
+# 4. Verify through the published frontend port.
+curl -fsS http://localhost:8080/api/v1/health/live
+curl -fsS http://localhost:8080/api/v1/health/ready
 ```
 
 ### Migration Policy
@@ -133,6 +213,7 @@ curl -fsS http://localhost:8080/api/v1/health/ready
 # 4. Confirm the running version, the push sidecar and the migration logs.
 curl -fsS http://localhost:8080/api/v1/health/live
 docker compose -f docker-compose.prod.yml --profile push ps
+# push-proxy's own container listens on 3000; it is not published on the host.
 docker compose -f docker-compose.prod.yml --profile push exec -T push-proxy \
   wget -qO- http://localhost:3000/health
 docker compose -f docker-compose.prod.yml --profile push logs --tail=100 backend \
@@ -204,10 +285,18 @@ release instead.
 
 ### Key Metrics
 
+The HTTP metrics carry bounded labels: `method` (known verb, else `other`),
+`route` (the matched route **template**, or `unmatched`) and `status` (the
+status **class**, `1xx`–`5xx`). There is no `path` label and no raw-URI
+labelling. Every query below uses those labels.
+
 | Metric | Query | Alert Threshold |
 |--------|-------|-----------------|
-| Error Rate | `rate(rustchat_http_requests_total{status=~"5.."}[5m])` | > 1% |
-| Latency p99 | `histogram_quantile(0.99, rate(rustchat_http_request_duration_seconds_bucket[5m]))` | > 500ms |
+| Error Rate | `sum(rate(rustchat_http_requests_total{status="5xx"}[5m]))` | > 1% of total |
+| Latency p99 | `histogram_quantile(0.99, sum by (le) (rate(rustchat_http_request_duration_seconds_bucket[5m])))` | > 500ms |
+| Slowest routes | `topk(5, histogram_quantile(0.99, sum by (le, route) (rate(rustchat_http_request_duration_seconds_bucket[5m]))))` | Per-route SLO |
+| In-flight requests | `rustchat_http_active_connections` | Host capacity |
+| Rate-limit hits | `sum by (endpoint, limit_type) (rate(rustchat_rate_limit_hits_total[5m]))` | Sustained increase |
 | DB Pool Saturation | `rustchat_db_pool_saturation_ratio` | > 0.8 |
 | WS Connections | `rustchat_websocket_active_connections` | Per-node limit |
 | Circuit Breaker | `rustchat_circuit_breaker_state_changes_total` | Any state change |
@@ -230,15 +319,54 @@ curl http://localhost:8080/api/v1/health/ready
 # Expected: 200 OK with all checks passing
 
 # Metrics (Prometheus; nested under /api/v1/health)
-curl http://localhost:8080/api/v1/health/metrics
+curl -H "Authorization: Bearer $RUSTCHAT_METRICS_TOKEN" \
+  http://localhost:8080/api/v1/health/metrics
 # Expected: Prometheus exposition format
 
 # Stats (JSON)
-curl http://localhost:8080/api/v1/health/stats
+curl -H "Authorization: Bearer $RUSTCHAT_METRICS_TOKEN" \
+  http://localhost:8080/api/v1/health/stats
 # Expected: {"websocket_connections":150,"active_users":42,"db_pool_saturation":0.3}
 ```
 
-Direct container probes (for debugging only):
+`/api/v1/health/metrics` and `/api/v1/health/stats` require
+`Authorization: Bearer $RUSTCHAT_METRICS_TOKEN`. A configured token with a
+missing or wrong header returns **401** with `WWW-Authenticate: Bearer`. When
+`RUSTCHAT_METRICS_TOKEN` is unset or blank, both routes return **404** — an
+unconfigured deployment does not advertise them. `/live` and `/ready` stay
+public.
+
+`docker-compose.prod.yml` forwards the value into the backend container
+(`- RUSTCHAT_METRICS_TOKEN=${RUSTCHAT_METRICS_TOKEN:-}`), so setting it in
+`.env` is enough. Recreate the backend for it to take effect:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d backend
+```
+
+Deployments that pin their own copy of the Compose file or use a derived
+override must forward the variable themselves:
+
+```yaml
+# backend service environment override
+- RUSTCHAT_METRICS_TOKEN=${RUSTCHAT_METRICS_TOKEN}
+```
+
+Prometheus must send the same header:
+
+```yaml
+scrape_configs:
+  - job_name: rustchat
+    metrics_path: /api/v1/health/metrics
+    authorization:
+      credentials: ${RUSTCHAT_METRICS_TOKEN}
+    static_configs:
+      # The frontend's published port proxies /api to the backend.
+      - targets: ["127.0.0.1:8080"]
+```
+
+Direct container probes (for debugging only; `3000` is the backend's
+container-internal port and is not published on the host):
 
 ```bash
 docker compose -f docker-compose.prod.yml exec -T backend \
@@ -247,24 +375,43 @@ docker compose -f docker-compose.prod.yml exec -T backend \
 
 ### Log Queries
 
+Backend logs are JSON. Request correlation is provided by the request-id
+middleware: every request gets an `http.request` span carrying `request_id`,
+`method` and `matched_path`, and the id is reflected in the `X-Request-ID`
+response header. There is **no `ws_handler` span**; filter on the real span
+fields instead of a handler name. Optional OTLP export is controlled by
+`OTEL_EXPORTER_OTLP_ENDPOINT`.
+
 ```bash
 # Error spikes
-docker compose logs --no-log-prefix backend | jq 'select(.level=="ERROR")'
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | jq 'select(.level=="ERROR")'
 
 # Slow queries
-docker compose logs --no-log-prefix backend | jq 'select(.fields.latency_ms > 1000)'
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | jq 'select(.fields.latency_ms > 1000)'
 
 # Authentication failures
-docker compose logs --no-log-prefix backend | jq 'select(.message | contains("Unauthorized"))'
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | jq 'select(.message | contains("Unauthorized"))'
 
-# WebSocket events
-docker compose logs --no-log-prefix backend | jq 'select(.span.name=="ws_handler")'
+# WebSocket traffic: the matched route template is on the request span.
+# /api/v4/websocket is the path browsers use through the frontend proxy;
+# /api/v1/ws is only reachable when the backend is addressed directly.
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | jq 'select(.span.matched_path | test("/api/(v1/ws|v4/websocket)"))'
+
+# Follow one request end to end (use the X-Request-ID response header value).
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | jq 'select(.span.request_id=="<request-id>")'
 
 # Agent runtime events
-docker compose logs --no-log-prefix backend | jq 'select(.target | contains("agent"))'
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | jq 'select(.target | contains("agent"))'
 
 # RAG indexing/search events
-docker compose logs --no-log-prefix backend | jq 'select(.target | contains("knowledge"))'
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | jq 'select(.target | contains("knowledge"))'
 ```
 
 ---
@@ -276,23 +423,28 @@ docker compose logs --no-log-prefix backend | jq 'select(.target | contains("kno
 **Symptoms**: Health checks failing, 0% availability
 
 ```bash
-# 1. Check if process is running
-systemctl status rustchat
+# 1. Check container state, health and restart counts
+docker compose -f docker-compose.prod.yml ps
 
 # 2. Check logs for startup errors
-journalctl -u rustchat -n 100 --no-pager
+docker compose -f docker-compose.prod.yml logs --tail=100 backend
 
-# 3. Verify database connectivity
-psql $RUSTCHAT_DATABASE_URL -c "SELECT 1"
+# 3. Verify database connectivity through the service (no host port)
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_isready -U rustchat -d rustchat
 
 # 4. Verify Redis connectivity
-redis-cli -u $RUSTCHAT_REDIS_URL PING
+docker compose -f docker-compose.prod.yml exec -T redis redis-cli PING
 
-# 5. Check port binding
-ss -tlnp | grep 3000
+# 5. Check port binding. Only 8080 (frontend) and 8443 tcp/udp (calls) are
+#    published; 3000 is the backend's container-internal port.
+ss -tlnp | grep -E ':(8080|8443)\b'
+docker compose -f docker-compose.prod.yml port frontend 8080
+docker compose -f docker-compose.prod.yml exec -T backend \
+  wget -qO- http://127.0.0.1:3000/api/v1/health/live
 
-# 6. Emergency restart
-systemctl restart rustchat
+# 6. Emergency restart of the application services (data services keep running)
+docker compose -f docker-compose.prod.yml restart backend frontend
 ```
 
 ### P2: High Error Rate
@@ -301,18 +453,21 @@ systemctl restart rustchat
 
 ```bash
 # 1. Identify error types
-docker compose logs --no-log-prefix backend | jq -r '.message' | sort | uniq -c | sort -rn | head -20
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | jq -r '.message' | sort | uniq -c | sort -rn | head -20
 
 # 2. Check database performance
 # Look for slow queries in PostgreSQL logs
 
 # 3. Check Redis latency
-redis-cli --latency -h redis
+docker compose -f docker-compose.prod.yml exec -T redis redis-cli --latency
 
-# 4. Check circuit breaker states
-curl -s http://localhost:3000/api/v1/health/metrics | grep circuit_breaker
+# 4. Check circuit breaker states (metrics require the bearer token)
+curl -s -H "Authorization: Bearer $RUSTCHAT_METRICS_TOKEN" \
+  http://localhost:8080/api/v1/health/metrics | grep circuit_breaker
 
-# 5. Scale up if needed (add backend replicas behind your load balancer)
+# 5. Scale up if needed (add backend replicas behind your own load balancer;
+#    the single-host Compose file publishes the frontend once)
 ```
 
 ### P3: Database Connection Exhaustion
@@ -321,17 +476,25 @@ curl -s http://localhost:3000/api/v1/health/metrics | grep circuit_breaker
 
 ```bash
 # 1. Check current connections
-psql -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='rustchat';"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c \
+  "SELECT count(*) FROM pg_stat_activity WHERE application_name='rustchat';"
 
 # 2. Check for idle connections
-psql -c "SELECT pid, state, query_start, query FROM pg_stat_activity WHERE state='idle in transaction';"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c \
+  "SELECT pid, state, query_start, query FROM pg_stat_activity WHERE state='idle in transaction';"
 
 # 3. Kill idle transactions (carefully!)
-psql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state='idle in transaction' AND age(now(), query_start) > interval '5 minutes';"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c \
+  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state='idle in transaction' AND age(now(), query_start) > interval '5 minutes';"
 
-# 4. Temporary fix: Increase pool size
+# 4. Temporary fix: raise the pool size. DB_POOL_MAX_CONNECTIONS is read from
+#    the process environment and is not in the shipped Compose environment block,
+#    so add it there (or in an override file), then recreate the backend.
 export DB_POOL_MAX_CONNECTIONS=100
-systemctl restart rustchat
+docker compose -f docker-compose.prod.yml up -d backend
 
 # 5. Permanent fix: Check for connection leaks in code
 ```
@@ -341,20 +504,26 @@ systemctl restart rustchat
 **Symptoms**: Users reporting real-time updates not working
 
 ```bash
-# 1. Check WebSocket connection count
-curl http://localhost:3000/api/v1/health/stats | jq '.websocket_connections'
+# 1. Check WebSocket connection count (requires the bearer token)
+curl -H "Authorization: Bearer $RUSTCHAT_METRICS_TOKEN" \
+  http://localhost:8080/api/v1/health/stats | jq '.websocket_connections'
 
 # 2. Check for connection limit violations
-docker compose logs --no-log-prefix backend | grep "Too many connections"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep "Too many connections"
 
 # 3. Check Redis pub/sub
-redis-cli PUBSUB CHANNELS | grep rustchat
+docker compose -f docker-compose.prod.yml exec -T redis \
+  redis-cli PUBSUB CHANNELS | grep rustchat
 
 # 4. Check cluster heartbeat
-docker compose logs --no-log-prefix backend | grep "cluster heartbeat"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep "cluster heartbeat"
 
-# 5. Test WebSocket directly
-websocat ws://localhost:3000/api/v1/ws -H "Authorization: Bearer TOKEN"
+# 5. Test WebSocket through the published frontend port. The frontend only
+#    forwards Upgrade headers for /api/v4/websocket; /api/v1/ws is a direct
+#    backend route and is not proxied.
+websocat ws://localhost:8080/api/v4/websocket -H "Authorization: Bearer TOKEN"
 ```
 
 ### P5: OAuth Authentication Failure
@@ -363,7 +532,8 @@ websocat ws://localhost:3000/api/v1/ws -H "Authorization: Bearer TOKEN"
 
 ```bash
 # 1. Check circuit breaker state for OIDC
-docker compose logs --no-log-prefix backend | grep "circuit.*oidc"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep "circuit.*oidc"
 
 # 2. Test OIDC discovery
 curl https://accounts.google.com/.well-known/openid-configuration | jq '.authorization_endpoint'
@@ -372,10 +542,12 @@ curl https://accounts.google.com/.well-known/openid-configuration | jq '.authori
 # Verify RUSTCHAT_SITE_URL matches registered redirect URI
 
 # 4. Check for state parameter mismatches
-docker compose logs --no-log-prefix backend | grep "OAuth state"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep "OAuth state"
 
 # 5. Reset circuit breaker (emergency)
-# Restart affected node or wait for auto-recovery
+# Restart the backend container or wait for auto-recovery
+docker compose -f docker-compose.prod.yml restart backend
 ```
 
 ### P6: Rate Limiting Too Aggressive
@@ -386,12 +558,20 @@ IP-based rate limits are hardcoded; they cannot be tuned via environment variabl
 
 ```bash
 # 1. Identify source of high traffic (log-based diagnostics)
-docker compose logs --no-log-prefix backend | grep -E "Too many (authentication|registration|WebSocket)" | jq -r '.fields.remote_addr // .ip // empty' | sort | uniq -c | sort -rn | head -10
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep -E "Too many (authentication|registration|WebSocket)" \
+  | jq -r '.fields.remote_addr // .ip // empty' | sort | uniq -c | sort -rn | head -10
 
-# 2. Tune the per-account login sliding window if needed
-# This only affects per-account auth throttling, not the IP-based middleware.
+# 2. Tune the per-account login sliding window. This only affects per-account
+#    auth throttling, not the IP-based middleware. The variable must be in the
+#    backend's Compose environment (it is not shipped there), then recreate it.
 export RUSTCHAT_SECURITY_RATE_LIMIT_AUTH_PER_MINUTE=20
-systemctl restart rustchat
+docker compose -f docker-compose.prod.yml up -d backend
+
+# 3. Confirm the rate-limit counter for the affected endpoint
+curl -s -H "Authorization: Bearer $RUSTCHAT_METRICS_TOKEN" \
+  http://localhost:8080/api/v1/health/metrics \
+  | grep 'rustchat_rate_limit_hits_total'
 ```
 
 ### P7: AI Agents Not Responding
@@ -400,19 +580,22 @@ systemctl restart rustchat
 
 ```bash
 # 1. Confirm the runtime registered a provider
-docker compose logs --no-log-prefix backend | grep -E "OpenAI LLM provider registered|agent runtime disabled"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep -E "OpenAI LLM provider registered|agent runtime disabled"
 
 # 2. Check provider and tool environment
-docker compose exec backend printenv | grep -E 'RUSTCHAT_OPENAI_API_KEY|OPENAI_API_KEY|TAVILY_API_KEY'
+docker compose -f docker-compose.prod.yml exec backend printenv \
+  | grep -E 'RUSTCHAT_OPENAI_API_KEY|OPENAI_API_KEY|TAVILY_API_KEY'
 
 # 3. Check for LLM errors or rate limits
-docker compose logs --no-log-prefix backend | grep -Ei "agent|llm|rate limit|provider"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep -Ei "agent|llm|rate limit|provider"
 
 # 4. Verify the agent is assigned to the channel in the admin UI
 # Admin Console > AI Agents > Agent detail > Channels
 
 # 5. Restart after adding provider keys
-docker compose restart backend
+docker compose -f docker-compose.prod.yml restart backend
 ```
 
 If the backend logs `No LLM providers configured; agent runtime disabled`, configure `RUSTCHAT_OPENAI_API_KEY` or `OPENAI_API_KEY` and restart the backend.
@@ -423,16 +606,21 @@ If the backend logs `No LLM providers configured; agent runtime disabled`, confi
 
 ```bash
 # 1. Check pgvector availability
-psql $RUSTCHAT_DATABASE_URL -c "SELECT extname FROM pg_extension WHERE extname = 'vector';"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c \
+  "SELECT extname FROM pg_extension WHERE extname = 'vector';"
 
-# 2. Check RAG metrics
-curl http://localhost:3000/api/v1/health/metrics | grep rag
+# 2. Check RAG metrics (requires the bearer token)
+curl -s -H "Authorization: Bearer $RUSTCHAT_METRICS_TOKEN" \
+  http://localhost:8080/api/v1/health/metrics | grep rag
 
 # 3. Check backend logs for ingestion failures
-docker compose logs --no-log-prefix backend | grep -Ei "knowledge|embedding|vector|sync source"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep -Ei "knowledge|embedding|vector|sync source"
 
 # 4. Verify S3 access from backend configuration
-docker compose logs --no-log-prefix backend | grep -Ei "s3|storage"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+  | grep -Ei "s3|storage"
 
 # 5. Retry sync from Admin Console > Knowledge Bases
 ```
@@ -445,11 +633,12 @@ Large RustShare folders can take seconds to minutes to index. If indexing repeat
 
 ```bash
 # 1. Check agent-related logs
-docker compose logs --no-log-prefix --since 1h backend | grep -Ei "agent|tokens|usage"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix --since 1h backend \
+  | grep -Ei "agent|tokens|usage"
 
-# 2. Disable optional web search tool if needed
-unset TAVILY_API_KEY
-systemctl restart rustchat
+# 2. Disable the optional web search tool by removing TAVILY_API_KEY from .env,
+#    then recreate the backend.
+docker compose -f docker-compose.prod.yml up -d backend
 ```
 
 Agent rate limits are internal constants (10 requests/minute and 100,000 tokens/hour per agent) and are not configurable via environment variables.
@@ -464,13 +653,15 @@ Review agents with `respond_to_all` enabled, broad channel assignments, and larg
 
 ```bash
 # 1. Generate new secret
-NEW_JWT_SECRET="$(openssl rand -base64 48)"
+NEW_JWT_SECRET="$(openssl rand -hex 32)"
 
-# 2. Redeploy with the new secret (brief maintenance window; see Upgrade above)
-# Users will be logged out as tokens become invalid
+# 2. Update RUSTCHAT_JWT_SECRET in .env, then recreate the backend (brief
+#    maintenance window; see Upgrade above). Users will be logged out as tokens
+#    become invalid.
+docker compose -f docker-compose.prod.yml up -d backend
 
 # 3. Monitor for auth errors
-watch 'docker compose logs --no-log-prefix backend | grep -c "Invalid token"'
+watch 'docker compose -f docker-compose.prod.yml logs --no-log-prefix backend | grep -c "Invalid token"'
 
 # 4. Users will naturally re-authenticate
 ```
@@ -479,33 +670,41 @@ watch 'docker compose logs --no-log-prefix backend | grep -c "Invalid token"'
 
 ```bash
 # 1. Check table bloat
-psql -c "SELECT schemaname, tablename, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables ORDER BY n_tup_del DESC;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c \
+  "SELECT schemaname, tablename, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables ORDER BY n_tup_del DESC;"
 
 # 2. Vacuum analyze
-psql -c "VACUUM ANALYZE;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c "VACUUM ANALYZE;"
 
 # 3. Check index usage
-psql -c "SELECT schemaname, tablename, indexname, idx_scan FROM pg_stat_user_indexes ORDER BY idx_scan DESC;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c \
+  "SELECT schemaname, tablename, indexname, idx_scan FROM pg_stat_user_indexes ORDER BY idx_scan DESC;"
 
 # 4. Reindex if needed
-psql -c "REINDEX INDEX CONCURRENTLY idx_name;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c "REINDEX INDEX CONCURRENTLY idx_name;"
 ```
 
 ### Redis Maintenance
 
 ```bash
 # 1. Check memory usage
-redis-cli INFO memory
+docker compose -f docker-compose.prod.yml exec -T redis redis-cli INFO memory
 
 # 2. Check key count
-redis-cli DBSIZE
+docker compose -f docker-compose.prod.yml exec -T redis redis-cli DBSIZE
 
 # 3. Find large keys
-redis-cli --bigkeys
+docker compose -f docker-compose.prod.yml exec -T redis redis-cli --bigkeys
 
 # 4. Expire old keys manually (if needed)
-redis-cli EVAL "return redis.call('del', unpack(redis.call('keys', 'rustchat:oauth:code:*')))" 0
+docker compose -f docker-compose.prod.yml exec -T redis \
+  redis-cli EVAL "return redis.call('del', unpack(redis.call('keys', 'rustchat:oauth:code:*')))" 0
 ```
+
 
 ### Retention and Orphan S3 Cleanup
 
@@ -754,10 +953,12 @@ incident, or re-run `scripts/backup-restore-check.sh` (it never touches
 grep -E 'RUSTCHAT_OPENAI_API_KEY|OPENAI_API_KEY|TAVILY_API_KEY|RUSTCHAT_AGENT_' .env
 
 # Confirm pgvector for RAG
-psql $RUSTCHAT_DATABASE_URL -c "CREATE EXTENSION IF NOT EXISTS vector;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
 # Review recent agent runtime errors
-docker compose logs --no-log-prefix --since 24h backend | grep -Ei "agent|llm|knowledge|embedding|tool"
+docker compose -f docker-compose.prod.yml logs --no-log-prefix --since 24h backend \
+  | grep -Ei "agent|llm|knowledge|embedding|tool"
 ```
 
 Maintenance checklist:
@@ -805,7 +1006,8 @@ SET site = jsonb_set(site, '{max_simultaneous_connections}', '10')
 WHERE id = 'default';
 
 # Scale horizontally instead of vertically by running backend replicas behind
-# your own load balancer. A single Compose host publishes the backend port once.
+# your own load balancer. The shipped Compose topology publishes only the
+# frontend (8080); the backend port stays internal.
 ```
 
 ---
@@ -818,16 +1020,18 @@ WHERE id = 'default';
    ```bash
    # Rotate all secrets immediately: update JWT/encryption keys in .env
    # (or your secret manager), then recreate the backend container:
-   docker compose up -d backend
+   docker compose -f docker-compose.prod.yml up -d backend
    ```
 
 2. **Audit**:
    ```bash
    # Check auth logs
-   docker compose logs --no-log-prefix --since 24h backend | jq 'select(.message | contains("auth"))'
-   
+   docker compose -f docker-compose.prod.yml logs --no-log-prefix --since 24h backend \
+     | jq 'select(.message | contains("auth"))'
+
    # Check for unusual access patterns
-   docker compose logs --no-log-prefix backend | jq 'select(.fields.status | tonumber > 400)'
+   docker compose -f docker-compose.prod.yml logs --no-log-prefix backend \
+     | jq 'select(.fields.status | tonumber > 400)'
    ```
 
 3. **Notify**:
@@ -844,3 +1048,41 @@ WHERE id = 'default';
 | P2 (Degraded) | 1 hour | Engineering team |
 | P3 (Minor) | 4 hours | Engineering team |
 | Security | Immediate | Security team |
+
+---
+
+## Appendix: Bare-Metal (Unsupported)
+
+> **Not supported, not shipped.** The project publishes no systemd unit, no
+> install script and no zero-downtime procedure for a bare-metal install. This
+> appendix only records what an operator takes on by choosing that path;
+> nothing below is exercised by CI, and the maintenance-window upgrade
+> procedure above does not apply to it. Use the Compose deployment instead
+> unless you have a specific reason not to.
+
+A bare-metal deployment is operator-managed: build the backend from source,
+run it under your own supervisor, and serve the built frontend with your own
+web server.
+
+```bash
+# Build (from the repository root)
+cargo build --release --manifest-path backend/Cargo.toml
+npm --prefix frontend ci --ignore-scripts
+npm --prefix frontend run build
+```
+
+You then supply, yourself:
+
+- a supervisor (systemd or equivalent) with `RUSTCHAT_*` environment variables
+  matching the Compose file, including `RUSTCHAT_SERVER_HOST=0.0.0.0`,
+  `RUSTCHAT_SERVER_PORT=3000` and the database/Redis/S3 URLs;
+- PostgreSQL, Redis and S3-compatible storage endpoints reachable from the
+  backend;
+- a web server that serves `frontend/dist` and proxies `/api/*` to the backend
+  listen port;
+- backups, log shipping, TLS termination, restarts and upgrades.
+
+Because no systemd unit ships, `systemctl` examples are deliberately absent
+from this runbook: there is no `rustchat` unit to manage. Target the Compose
+services with `docker compose -f docker-compose.prod.yml ...` as documented
+above.

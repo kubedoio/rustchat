@@ -23,10 +23,13 @@ The production Compose file enforces these as `deploy.resources.limits`
 
 ### Quick Start
 
+The default `docker-compose.yml` is the development/evaluation stack: it builds
+the backend and frontend from source, so `--build` belongs on that file only.
+
 ```bash
 cp .env.example .env
 # Set secrets (see Required Secrets below)
-docker compose up -d --build
+docker compose up -d --build          # docker-compose.yml: builds from source
 ```
 
 For a production-oriented single-host deployment, use the standalone production Compose file. It runs published release images instead of building locally:
@@ -39,6 +42,11 @@ cp .env.example .env
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
+
+The production file has **no `build:` sections**. Never pass `--build` to a
+`docker compose -f docker-compose.prod.yml` command: it would fail, because every
+application service is an `image:` reference. `--build` is only meaningful for
+the development `docker-compose.yml`.
 
 Add `--profile push` to the `pull`/`up` commands to start the optional
 push-proxy sidecar.

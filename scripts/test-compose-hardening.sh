@@ -188,7 +188,23 @@ expect_fail "a floating base-image tag with a valid digest is rejected" mutate_f
 expect_fail "a missing security-critical compose variable is rejected" mutate_missing_required_compose_var
 expect_fail "a healthcheck disabled with test: [\"NONE\"] is rejected" mutate_none_healthcheck
 expect_fail "zero resource limits are rejected" mutate_zero_limits
+mutate_dropped_optional_passthrough() {
+  local file
+  file="$(compose_file "$1")"
+  # shellcheck disable=SC2016 # Literal Compose placeholder under test.
+  sed -i '/RUSTCHAT_METRICS_TOKEN=\${RUSTCHAT_METRICS_TOKEN:-}/d' "${file}"
+}
+
+mutate_baked_optional_literal() {
+  local file
+  file="$(compose_file "$1")"
+  # shellcheck disable=SC2016 # Literal Compose placeholder under test.
+  sed -i 's|RUSTCHAT_METRICS_TOKEN=\${RUSTCHAT_METRICS_TOKEN:-}|RUSTCHAT_METRICS_TOKEN=hardcoded-scrape-token|' "${file}"
+}
+
 expect_fail "a push-proxy missing from the push profile is rejected" mutate_missing_push_profile
+expect_fail "a dropped optional metrics-token passthrough is rejected" mutate_dropped_optional_passthrough
+expect_fail "a baked-in metrics-token literal is rejected" mutate_baked_optional_literal
 
 echo ""
 echo "compose-hardening tests: ${PASS} passed, ${FAIL} failed"

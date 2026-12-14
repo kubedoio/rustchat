@@ -43,7 +43,7 @@ of interleaving them.
 **What happens when a stable tag is pushed:**
 1. The `Release` workflow triggers
 2. Validation checks run (VERSION file, backend/frontend/push-proxy manifests and lockfiles, CHANGELOG.md, alias policy)
-3. Restore evidence (P006) runs `scripts/backup-restore-check.sh` against a fresh PostgreSQL 16/pgvector database on the exact tagged commit; a failed restore blocks the remaining steps
+3. Restore evidence (P006) runs `scripts/backup-restore-check.sh --with-objects` (database **and** objects) against a fresh PostgreSQL 16/pgvector database on the exact tagged commit; a failed restore blocks the remaining steps
 4. Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and pushed to GHCR
 5. The `image-evidence` job resolves the immutable digest of every published tag, verifies the `X.Y` and `latest` aliases point at the same manifest, and generates SPDX SBOMs from the published images
 6. The digest record and SBOMs are attached to the GitHub Release as assets (`image-digests-<version>.txt`, `sbom-<service>-<version>.spdx.json`)

@@ -34,9 +34,10 @@ These are conditional, not automatic:
   older than 26 hours (the job writes one).
 - **RTO 1 hour covers the restore, not disaster logistics.** It is the budget for
   the documented procedure: start the dependency services, restore the database,
-  restore the objects, run the reference verification, and pass `/ready`. It
-  assumes the backup set is already reachable from the recovery host and the
-  pinned images are pullable; fetching an off-site copy or building a new host is
+  restore the objects, run the reference verification, and pass
+  `/api/v1/health/ready`. It assumes the backup set is already reachable from
+  the recovery host and the pinned images are pullable; fetching an off-site
+  copy or building a new host is
   **outside** this hour and must be measured separately in an exercise. The
   drills prove the procedure is correct, not that it fits an hour on your data
   volume: record the wall-clock restore time when you rehearse against
@@ -597,9 +598,9 @@ docker compose -f docker-compose.prod.yml up -d --wait
 curl -fsS http://localhost:8080/api/v1/health/ready
 ```
 
-`/ready` returns 200 only when PostgreSQL, Redis, object storage, the email
-outbox and the embedded migration set are healthy. Then confirm a file download
-from the UI and a channel history page.
+`/api/v1/health/ready` returns 200 only when PostgreSQL, Redis, object storage,
+the email outbox and the embedded migration set are healthy. Then confirm a file
+download from the UI and a channel history page.
 
 ### Restore into a fresh database instead of replacing it
 
