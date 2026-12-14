@@ -1,9 +1,14 @@
+# Production single-host Compose baseline.
+#
+# Runs published release images instead of building from source:
+#   docker compose -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# Pin the release with RUSTCHAT_VERSION (defaults to the repository VERSION)
+# and optionally point RUSTCHAT_IMAGE_PREFIX at a mirror. See docs/deployment.md.
 services:
   backend:
-    build:
-      context: ./backend
-      dockerfile: ../docker/backend.Dockerfile
-    image: rustchat-backend
+    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend:${RUSTCHAT_VERSION:-0.5.1}
     restart: always
     environment:
       - RUSTCHAT_SERVER_HOST=0.0.0.0
@@ -57,21 +62,35 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
 
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: ../docker/frontend.Dockerfile
-    image: rustchat-frontend
+    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-frontend:${RUSTCHAT_VERSION:-0.5.1}
     restart: always
     ports:
       - "8080:8080"
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
 
   postgres:
-    image: pgvector/pgvector:pg16
+    # Pinned by version tag and immutable digest; bump both together.
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     restart: always
     environment:
       POSTGRES_USER: rustchat
@@ -84,9 +103,17 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
 
   redis:
-    image: redis:7-alpine
+    # Pinned by version tag and immutable digest; bump both together.
+    # Internal-only: no published port and no authentication, matching the
+    # private Compose network boundary.
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: always
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
@@ -96,9 +123,15 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
 
   rustfs:
-    image: rustfs/rustfs@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
+    # Pinned by version tag and immutable digest; bump both together.
+    image: rustfs/rustfs:1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
     restart: always
     environment:
       - RUSTFS_ACCESS_KEY=${RUSTFS_ACCESS_KEY:?set RUSTFS_ACCESS_KEY in .env}
@@ -110,12 +143,14 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1G
 
   push-proxy:
-    build:
-      context: ./push-proxy
-      dockerfile: Dockerfile
-    image: rustchat-push-proxy
+    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-push-proxy:${RUSTCHAT_VERSION:-0.5.1}
     restart: always
     profiles:
       - push
@@ -133,6 +168,17 @@ services:
     volumes:
       - ${FIREBASE_KEY_PATH:-./secrets/firebase-key.json}:/secrets/firebase-key.json:ro
       - ${APNS_KEY_HOST_PATH:-${APNS_KEY_PATH:-./secrets/apns-key.p8}}:/secrets/apns-key.p8:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health 2>&1 | grep -q 'ok' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
 
 volumes:
   postgres_data:

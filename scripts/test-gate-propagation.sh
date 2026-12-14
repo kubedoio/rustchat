@@ -33,7 +33,8 @@ run_agg_expect() {
     WORKFLOW_LINT_RESULT \
     BACKEND_CHECK_RESULT FRONTEND_CHECK_RESULT FRONTEND_E2E_RESULT \
     FRONTEND_E2E_LIVE_RESULT \
-    PUSH_PROXY_CHECK_RESULT DOCKER_VALIDATE_RESULT BUILD_RELEASE_RESULT \
+    PUSH_PROXY_CHECK_RESULT DOCKER_VALIDATE_RESULT COMPOSE_SMOKE_RESULT \
+    BUILD_RELEASE_RESULT \
     REPO_INTEGRITY_RESULT MIGRATION_MATRIX_RESULT BACKUP_RESTORE_RESULT \
     >/dev/null 2>&1 || actual=$?
   if [[ "${actual}" -eq "${expected}" ]]; then ok "${desc}"; else bad "${desc} (exit ${actual})"; fi
@@ -46,7 +47,7 @@ ALL_RESULTS=(DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=suc
   BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
   FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
   PUSH_PROXY_CHECK_RESULT=success \
-  DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success COMPOSE_SMOKE_RESULT=success BUILD_RELEASE_RESULT=success \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
   BACKUP_RESTORE_RESULT=success)
 
@@ -58,7 +59,7 @@ run_agg_expect 0 "aggregate: conditional jobs skipped is acceptable" \
   BACKEND_CHECK_RESULT=skipped FRONTEND_CHECK_RESULT=skipped \
   FRONTEND_E2E_RESULT=skipped FRONTEND_E2E_LIVE_RESULT=skipped \
   PUSH_PROXY_CHECK_RESULT=skipped \
-  DOCKER_VALIDATE_RESULT=skipped BUILD_RELEASE_RESULT=skipped \
+  DOCKER_VALIDATE_RESULT=skipped COMPOSE_SMOKE_RESULT=skipped BUILD_RELEASE_RESULT=skipped \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=skipped \
   BACKUP_RESTORE_RESULT=skipped
 
@@ -68,7 +69,7 @@ run_agg_expect 1 "aggregate: workflow-lint failure blocks CI Complete" \
   BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
   FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
   PUSH_PROXY_CHECK_RESULT=success \
-  DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success COMPOSE_SMOKE_RESULT=success BUILD_RELEASE_RESULT=success \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
   BACKUP_RESTORE_RESULT=success
 
@@ -78,7 +79,7 @@ run_agg_expect 1 "aggregate: one required backend failure blocks CI Complete" \
   BACKEND_CHECK_RESULT=failure FRONTEND_CHECK_RESULT=success \
   FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
   PUSH_PROXY_CHECK_RESULT=success \
-  DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success COMPOSE_SMOKE_RESULT=success BUILD_RELEASE_RESULT=success \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
   BACKUP_RESTORE_RESULT=success
 
@@ -88,7 +89,7 @@ run_agg_expect 1 "aggregate: live E2E failure blocks CI Complete" \
   BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
   FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=failure \
   PUSH_PROXY_CHECK_RESULT=success \
-  DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success COMPOSE_SMOKE_RESULT=success BUILD_RELEASE_RESULT=success \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
   BACKUP_RESTORE_RESULT=success
 
@@ -110,6 +111,41 @@ run_agg_expect 1 "aggregate: missing live E2E member is a wiring failure" \
   WORKFLOW_LINT_RESULT=success \
   BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
   FRONTEND_E2E_RESULT=success \
+  PUSH_PROXY_CHECK_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success COMPOSE_SMOKE_RESULT=success BUILD_RELEASE_RESULT=success \
+  REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
+  BACKUP_RESTORE_RESULT=success
+
+run_agg_expect 1 "aggregate: Compose Smoke failure blocks CI Complete" \
+  DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
+  WORKFLOW_LINT_RESULT=success \
+  BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
+  PUSH_PROXY_CHECK_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success COMPOSE_SMOKE_RESULT=failure \
+  BUILD_RELEASE_RESULT=success \
+  REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
+  BACKUP_RESTORE_RESULT=success
+
+run_agg_expect 1 "aggregate: Compose Smoke cancellation blocks CI Complete" \
+  DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
+  WORKFLOW_LINT_RESULT=success \
+  BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
+  PUSH_PROXY_CHECK_RESULT=success \
+  DOCKER_VALIDATE_RESULT=success COMPOSE_SMOKE_RESULT=cancelled \
+  BUILD_RELEASE_RESULT=success \
+  REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
+  BACKUP_RESTORE_RESULT=success
+
+# Compose Smoke is a required aggregate member. Omitting COMPOSE_SMOKE_RESULT
+# from the environment (rather than passing it as skipped) is a wiring failure,
+# not a silent pass.
+run_agg_expect 1 "aggregate: missing Compose Smoke member is a wiring failure" \
+  DETECT_CHANGES_RESULT=success SECURITY_REGRESSION_GUARDS_RESULT=success \
+  WORKFLOW_LINT_RESULT=success \
+  BACKEND_CHECK_RESULT=success FRONTEND_CHECK_RESULT=success \
+  FRONTEND_E2E_RESULT=success FRONTEND_E2E_LIVE_RESULT=success \
   PUSH_PROXY_CHECK_RESULT=success \
   DOCKER_VALIDATE_RESULT=success BUILD_RELEASE_RESULT=success \
   REPO_INTEGRITY_RESULT=success MIGRATION_MATRIX_RESULT=success \
