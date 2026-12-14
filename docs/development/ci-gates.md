@@ -112,6 +112,51 @@ template (one bounded label set, never the raw URI) and that a `/metrics`
 scrape refreshes the DB-pool gauges. This changes no API contract beyond
 authentication of those two operational routes.
 
+### Observability asset checker (non-member)
+
+`deploy/observability/` contains deploy-only Prometheus recording/alerting
+rules, an Alertmanager example, a Grafana dashboard and a scrape README. None
+of it is wired into the application; the assets are examples an operator copies
+into their own Prometheus/Grafana stack.
+
+`scripts/check-observability-assets.sh` is a fail-closed static checker for
+those assets. It validates YAML/JSON syntax, asserts that every metric
+referenced by `rules.yml`, `alerts.yml` or the dashboard is registered in
+`backend/src/telemetry/metrics.rs` (histogram `_bucket`/`_sum`/`_count` names
+map to the base name), requires the stable `${DS_PROMETHEUS}` datasource
+variable with no hard-coded UID, requires the named alerts to carry
+`severity`, `for` and a `runbook_url`, and requires the scrape README to carry
+the Bearer-token/404/401 and Alertmanager guidance. It also checks the
+PromQL shape used by these assets: `status` must use an exact class value
+(not `status=~"5.."`), `histogram_quantile` must aggregate with
+`sum by (le, ...)`, selector and aggregation labels must exist on the
+referenced metric family, and alert annotation placeholders must be produced
+by the alert expression.
+`scripts/test-observability-assets.sh` is its database-free mutation suite:
+23 cases cover a renamed/missing metric, recording-rule drift, a
+`status=~"5.."` selector, a `histogram_quantile` without `sum by (le)`, a
+selector/aggregation label missing from the metric family, an annotation
+referencing a dropped label, invalid YAML/JSON, a malformed rule group, a
+hard-coded datasource UID, missing alerts/severity/`for`/runbook, missing auth
+guidance, a missing Alertmanager sample, an undocumented readiness gap and a
+missing rules file.
+
+The checker and its tests are also run locally as:
+
+```bash
+bash scripts/check-observability-assets.sh
+bash scripts/test-observability-assets.sh
+```
+
+The observability asset checker is **not** a required `CI Complete` member:
+no new job or required status-check context is added, and the `ci-complete`
+`needs:` list is unchanged. It runs as additional steps inside the existing
+`Repository Integrity` job, so a regression surfaces through that
+already-required member without changing gate membership. The readiness alert
+is intentionally absent from `alerts.yml` because the backend exports no
+readiness metric; the documented fallback (external blackbox probe) is covered
+by the checker so the gap cannot silently turn into an invented metric name.
+
 ## Promotion gate
 
 Required before a moving development alias (`main`, `nightly`, `nightly-*`) or
