@@ -64,9 +64,10 @@ jobs:
   gate:
     name: Promotion Gate
     runs-on: ubuntu-latest
-    # --wait-timeout default is 1800s; leave headroom for polling/fetch
-    # overhead on top of the wait budget.
-    timeout-minutes: 40
+    # The gate runs with --wait (45-minute bound below) because a promotion
+    # starts when Integration Tests finishes while Security/CodeQL may still be
+    # running on the same commit. Keep the job timeout above the wait budget.
+    timeout-minutes: 55
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
       allowed: ${{ steps.gate.outputs.allowed }}
@@ -117,7 +118,8 @@ jobs:
               --required "Security Complete" \
               --required "dco-check" \
               --required "Backend Integration Tests" \
-              --wait; then
+              --wait \
+              --wait-timeout 2700; then
             echo "allowed=true" >> "$GITHUB_OUTPUT"
           else
             echo "allowed=false" >> "$GITHUB_OUTPUT"
