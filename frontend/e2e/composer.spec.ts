@@ -37,12 +37,30 @@ test.describe('Mattermost Composer against the live backend', () => {
   test('sends a message on Enter and persists it across a reload', async ({ page }) => {
     const input = await composer(page)
     const message = uniqueMessage('live enter')
+    const channelId = liveState.channels.general.id
+
+    // The composer shows the message optimistically, before the server has stored
+    // it. Reloading as soon as the input clears aborts the in-flight create-post
+    // request, so the message never exists server-side and disappears after the
+    // reload. Wait for the channel-post acknowledgement before reloading.
+    const postCreated = page.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        response.url().endsWith(`/channels/${channelId}/posts`),
+      { timeout: 15000 }
+    )
 
     await input.fill(message)
     await input.press('Enter')
+    const response = await postCreated
+    expect(response.ok(), `create-post failed with HTTP ${response.status()}`).toBe(true)
 
     await expect(page.getByText(message, { exact: true })).toBeVisible({ timeout: 15000 })
     await expect(input).toHaveValue('')
+    // The 2xx response above proves the server stored the post. "Sending..."
+    // clears when the optimistic row leaves that state (either delivered or
+    // failed), so wait for it to disappear before reloading.
+    await expect(page.getByText('Sending...', { exact: true })).toHaveCount(0, { timeout: 15000 })
 
     await page.reload()
     await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
