@@ -80,6 +80,14 @@ on:
           other caller leaves it empty and is unaffected.
         type: string
         default: ''
+      source_sha:
+        description: >-
+          Commit to build; empty means github.sha. Used by manual backfills so
+          the image content and VCS_REF match the requested commit instead of
+          the current head of `main`. When non-empty it must be a full
+          40-character lowercase hex commit SHA.
+        type: string
+        default: ''
 
 env:
   REGISTRY: ghcr.io
@@ -100,6 +108,28 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       platform_count: ${{ steps.matrix.outputs.platform_count }}
     steps:
+      # The caller may ask for a specific commit (manual backfill). Never let an
+      # arbitrary value reach `actions/checkout` or the build args: a non-empty
+      # source_sha must be a full commit SHA, otherwise fail before any job
+      # builds or pushes. An empty input resolves to github.sha (the tag or
+      # dispatched commit) exactly as before.
+      - name: Validate requested source SHA
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          resolved="${SOURCE_SHA:-$COMMIT_SHA}"
+          if [[ ! "${resolved}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: source_sha '${resolved}' is not a full 40-character lowercase hex commit SHA" >&2
+            exit 1
+          fi
+          if [[ -n "${SOURCE_SHA}" ]]; then
+            echo "Building requested commit ${resolved} (not the workflow ref ${COMMIT_SHA})"
+          else
+            echo "Building workflow commit ${resolved}"
+          fi
+
       - name: Compute service x platform matrix
         id: matrix
         env:
@@ -156,6 +186,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # A manual backfill builds the requested commit, not the workflow ref.
+          ref: ${{ inputs.source_sha || github.sha }}
 
       # Only needed for platforms without a native hosted runner (see prepare).
       - name: Set up QEMU
@@ -196,7 +229,7 @@ jobs:
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             BUILD_DATE=${{ steps.meta.outputs.created }}
-            VCS_REF=${{ github.sha }}
+            VCS_REF=${{ inputs.source_sha || github.sha }}
           cache-from: type=gha
           cache-to: ${{ inputs.cache_to }}
 
@@ -223,7 +256,7 @@ jobs:
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             BUILD_DATE=${{ steps.meta.outputs.created }}
-            VCS_REF=${{ github.sha }}
+            VCS_REF=${{ inputs.source_sha || github.sha }}
           cache-from: type=gha
           cache-to: ${{ inputs.cache_to }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.image_suffix }},push-by-digest=true,name-canonical=true,push=true
