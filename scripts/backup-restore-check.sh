@@ -39,8 +39,9 @@ set -euo pipefail
 # --with-objects writes only under a unique drills/e5-t5a-<run-id>/ prefix in
 # the configured bucket and removes that prefix on exit (success or failure),
 # so the drill leaves no orphan object behind. To prove a real object restore
-# it snapshots the bucket to a temp directory, deletes its own drill object,
-# and mirrors the snapshot back before verifying; no other object is deleted.
+# it snapshots its own drill prefix to a temp directory, deletes its own drill
+# object, and mirrors the snapshot back before verifying; no other object is
+# read, copied or deleted.
 
 WITH_OBJECTS=false
 usage() {
@@ -459,17 +460,19 @@ verify_object_storage() {
 
   # Deliberately destructive object restore evidence. The object leg must prove
   # a real copy, not re-read the still-live upload left behind by setup:
-  #   1. snapshot the bucket after seeding,
+  #   1. snapshot the drill prefix after seeding (never the whole bucket, so
+  #      running this against a populated deployment stays cheap),
   #   2. delete the live object and assert it is gone (a no-op restore would
   #      otherwise pass the fetch below),
   #   3. mirror the snapshot back into the bucket,
   #   4. verify the fetched bytes and the restored files row as before.
   # The snapshot lives in this run's temp directory; the EXIT trap removes it.
   local snapshot_dir="${WORK_DIR}/objects-snapshot"
-  "${MC[@]}" mirror --overwrite "${MC_ALIAS}/${S3_BUCKET}" "${snapshot_dir}" >/dev/null \
-    || fail "failed to snapshot bucket ${S3_BUCKET} before the destructive restore"
-  [[ -f "${snapshot_dir}/${OBJECT_KEY}" ]] \
-    || fail "snapshot does not contain ${OBJECT_KEY}; refusing a no-op restore"
+  "${MC[@]}" mirror --overwrite \
+    "${MC_ALIAS}/${S3_BUCKET}/${DRILL_PREFIX}" "${snapshot_dir}" >/dev/null \
+    || fail "failed to snapshot ${S3_BUCKET}/${DRILL_PREFIX} before the destructive restore"
+  [[ -f "${snapshot_dir}/${OBJECT_NAME}" ]] \
+    || fail "snapshot does not contain ${OBJECT_NAME}; refusing a no-op restore"
 
   "${MC[@]}" rm --force "${MC_ALIAS}/${S3_BUCKET}/${OBJECT_KEY}" >/dev/null \
     || fail "failed to delete live drill object ${OBJECT_KEY}"
@@ -478,8 +481,9 @@ verify_object_storage() {
   fi
   note "PASS live object deleted before restore (a no-op restore cannot pass)"
 
-  "${MC[@]}" mirror --overwrite "${snapshot_dir}" "${MC_ALIAS}/${S3_BUCKET}" >/dev/null \
-    || fail "failed to restore bucket ${S3_BUCKET} from the snapshot"
+  "${MC[@]}" mirror --overwrite \
+    "${snapshot_dir}" "${MC_ALIAS}/${S3_BUCKET}/${DRILL_PREFIX}" >/dev/null \
+    || fail "failed to restore ${S3_BUCKET}/${DRILL_PREFIX} from the snapshot"
   "${MC[@]}" stat "${MC_ALIAS}/${S3_BUCKET}/${OBJECT_KEY}" >/dev/null 2>&1 \
     || fail "restored object ${OBJECT_KEY} is missing after the snapshot mirror"
   note "PASS object restored from the snapshot (deleted, then mirrored back)"
