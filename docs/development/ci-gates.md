@@ -28,7 +28,7 @@ status-check contexts pass:
 | Context | Workflow | Proven property |
 |---|---|---|
 | `CI Complete` | `ci.yml` (aggregate) | backend/frontend/push-proxy build, lint, unit, e2e, docker validate, production compose smoke, release build, migration matrix (RI-C07), backup/restore evidence (P006 recovery) |
-| `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review |
+| `Security Complete` | `security.yml` (aggregate) | CodeQL, cargo-audit, cargo-deny, npm-audit (high), dependency-review, gitleaks secret scan, image/secret scanning policy |
 | `Backend Integration Tests` | `integration.yml` (always-running gate) | backend integration suite on backend/compose changes; fails closed when a required suite is skipped, failed, cancelled, or missing |
 | `Compatibility Complete` | `compat.yml` (aggregate) | capability manifest, route inventory, contract tests/docs, contract schemas, OpenAPI drift, documented mobile paths missing from the router |
 | `dco-check` | `dco.yml` | every commit signed off per DCO |
@@ -77,6 +77,81 @@ path-filtered, not an opt-out.
 against the real files, and renders
 `docker compose -f docker-compose.prod.yml --profile push config` with a
 complete generated `.env`.
+
+### Secret Scan (`Security Complete` member)
+
+`security.yml` runs a `Secret Scan` job on every push, pull request and weekly
+schedule. It installs a pinned gitleaks release (`v8.30.1`) with an explicit
+SHA-256 check — no unpinned `curl | sh` installer — and scans the checked-out
+tree with the command below:
+
+```bash
+gitleaks dir --redact --no-banner --exit-code 1 --config .gitleaks.toml .
+```
+
+`.gitleaks.toml` extends the upstream rule set (`[extend] useDefault = true`)
+and allowlists only deliberate placeholder *values* by narrow regex
+(`replace-me-with-...` in `.env.example`, documentation token placeholders, and
+synthetic API keys in unit-test fixtures). Whole paths are not allowlisted;
+`scripts/check-image-security-policy.sh` fails if a broad path glob is added.
+GitGuardian remains the complementary server-side history scanner.
+
+`Secret Scan` is a member of the `Security Complete` aggregate and its result
+is passed explicitly to `scripts/ci-aggregate.sh`, so a failure or cancellation
+blocks the aggregate (RI-C01). The job has no `if:` gate, so a skip would be a
+wiring change rather than an intended opt-out; the shared aggregate policy
+still treats a skip the same way it treats the PR-only `Dependency Review`
+skip. The required merge contexts do not change.
+
+### Image Security Policy (`Security Complete` member)
+
+`security.yml` also runs a cheap `Image Security Policy` job on every push,
+pull request and schedule. It checks out the repository with the same pinned
+action as the other jobs (read-only `contents: read`, no registry login, no
+gitleaks download) and runs both static checks:
+
+```bash
+bash scripts/check-image-security-policy.sh
+bash scripts/test-image-security-policy.sh
+```
+
+The first proves the Trivy/secret-scan wiring in `docker-build-push.yml` and
+`security.yml`; the second mutates each guarantee (including removal of this
+job or its aggregate membership) and proves the checker fails. The gitleaks
+runtime proof inside the test script is optional and is skipped here because
+this job deliberately installs no binary.
+
+Like `Secret Scan`, it is a member of the `Security Complete` aggregate through
+`needs`, the `IMAGE_POLICY_RESULT` env and the explicit
+`scripts/ci-aggregate.sh` argument list, so a failure, cancellation or missing
+member fails the aggregate (RI-C01). The required merge contexts do not change.
+
+### Image scan barrier (release, promotion, diagnostic publish)
+
+`docker-build-push.yml` exposes a `scan` input (boolean, default `false`). Its
+`build` matrix pushes each platform by digest only; a new `security` job needs
+the whole `build` matrix and scans every `repository@sha256:<digest>` for all
+three services with a pinned, checksum-verified Trivy release and
+
+```bash
+trivy image --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed <image>
+```
+
+`merge` needs `security`, so a HIGH/CRITICAL finding in any service on any
+platform leaves every digest untagged: no release tag, no moving alias and no
+immutable `sha-<sha>` diagnostic tag is created from a failing image. Every
+`push: true` caller — `release.yml`, `promote.yml` and `docker-publish.yml` —
+passes `scan: true`. Pull-request builds (`docker-build.yml`) stay
+`push: false` and run build/policy checks only, so untrusted code is never
+pushed to the registry for scanning. A `push: true` caller that forgets
+`scan: true` cannot tag either: the scan job is skipped and `merge` is skipped
+with it.
+
+`scripts/check-image-security-policy.sh` proves this statically and
+`scripts/test-image-security-policy.sh` mutates each guarantee (scan input,
+default, scan job, barrier, severity, exit code, `--ignore-unfixed`, checksum
+verification, caller opt-in, PR path, OIDC, secret scan membership, gitleaks
+config, image-policy job and aggregate membership) to prove the checker fails.
 
 ### Compatibility gate
 
@@ -151,6 +226,11 @@ against the exact commit and refuses to advance any moving alias unless every
 promotion-required check is completed and green. SHA-scoped diagnostic images
 produced by `docker-publish.yml` on push are **not** promoted aliases.
 
+Both the promotion and the diagnostic publish call `docker-build-push.yml`
+with `push: true, scan: true`, so the Trivy HIGH/CRITICAL scan barrier above
+runs before any alias or `sha-<sha>` tag is created. A failing scan therefore
+blocks `main`/`nightly` advancement exactly like a red promotion check.
+
 Promotions also serialize through a workflow-level concurrency group, and a
 `workflow_run` promotion whose target is no longer the head of `main` exits
 successfully without moving any alias (the newer commit is responsible for the
@@ -190,6 +270,7 @@ exact candidate commit. Enforced by `.github/workflows/release.yml`:
 | alias policy (`scripts/check-alias-policy.sh`) | prereleases cannot move `X.Y`/`latest`; promotions serialize |
 | migration upgrade matrix (RI-C07, P006) | empty→HEAD and latest-stable→HEAD readiness |
 | restore evidence (P006) | `Restore Evidence (P006)` in `release.yml` runs `scripts/backup-restore-check.sh` on the exact `v*.*.*` tag regardless of changed paths; image publication and the GitHub Release depend on it |
+| image scan barrier (E5-T2a) | `docker-release` calls `docker-build-push.yml` with `scan: true`; every service platform digest is Trivy-scanned (HIGH/CRITICAL, fixed only) before `merge` creates any tag. `image-evidence` and the GitHub Release depend on `docker-release`, so a failed scan blocks both |
 | Buzz deterministic compatibility (RI-C08, P007) | **Planned — not yet enforced in the release gate.** No Buzz compatibility job exists in `release.yml` or `ci.yml` at this revision. |
 
 Migration/recovery evidence (RI-C07, P006) is continuously proven by jobs in
@@ -228,11 +309,24 @@ scripts/test-gate-propagation.sh
 
 # Database-free migration-matrix diagnostic regression test (exit-code contract):
 scripts/test-migration-matrix-diagnostics.sh
+
+# Static image/secret scanning policy plus one mutation test per guarantee.
+# Both run in the `Image Security Policy` job in security.yml.
+scripts/check-image-security-policy.sh
+scripts/test-image-security-policy.sh
 ```
 
-This harness runs in CI as part of the `Security Regression Guards` job on
-every run, so a regression in the aggregate or promotion-gate logic fails the
-`CI Complete` required check.
+`scripts/test-gate-propagation.sh` runs in CI as part of the
+`Security Regression Guards` job on every run, so a regression in the aggregate
+or promotion-gate logic fails the `CI Complete` required check.
+
+`scripts/check-image-security-policy.sh` and
+`scripts/test-image-security-policy.sh` run in the `Image Security Policy` job
+in `security.yml` on every push, pull request and schedule, and that job is a
+member of the `Security Complete` aggregate (RI-C01). No `ci.yml` change was
+needed, and the required merge contexts are unchanged. The gitleaks runtime
+proof in the test script remains optional: the job installs no gitleaks binary,
+so it is skipped there but still runs locally when `GITLEAKS_BIN` is set.
 
 The same job runs `scripts/test-migration-matrix-diagnostics.sh`, a
 database-free regression test for the migration matrix's schema-diff
@@ -261,7 +355,7 @@ re-checked rather than taken on trust.
 
 | Gate | Live requirement | Evidence |
 |---|---|---|
-| Integration | `Backend Integration Tests` required and always-running; heavy suite conditional on backend/compose changes | `scripts/test-gate-propagation.sh` (36 cases); PR #496 (no backend changes) passed `Backend Integration Tests` ([job 150862075953](https://github.com/kubedoio/rustchat/actions/runs/49045552324/job/150862075953)) with `Backend Integration Suite` skipped; the negative matrix proves a backend PR with a skipped suite is red |
+| Integration | `Backend Integration Tests` required and always-running; heavy suite conditional on backend/compose changes | `scripts/test-gate-propagation.sh` (44 cases); PR #496 (no backend changes) passed `Backend Integration Tests` ([job 150862075953](https://github.com/kubedoio/rustchat/actions/runs/49045552324/job/150862075953)) with `Backend Integration Suite` skipped; the negative matrix proves a backend PR with a skipped suite is red |
 | Compatibility | `Compatibility Complete` required and always-running | `python3 tools/mm-compat/check_route_drift.py` passes on `main`; adding a non-allowlisted implemented inventory row (`GET /e4-drift-negative-proof`) exits 1; removing a required contract-schema field (`roles` from `user.schema.json`) exits 1 |
 | Real E2E | Five specs run against the live stack, twice consecutively, with per-run result checks | PR #496 `Frontend E2E (Live Stack)` ([job 150862146751](https://github.com/kubedoio/rustchat/actions/runs/49045552243/job/150862146751)): `E2E_RUNS: 2`, run 1 `37 passed (4.3m)` and run 2 `37 passed (4.2m)`, each followed by `e2e results: OK (37 tests: 37 executed, 0 quarantined skip(s); expectedTests=37; checked …/live-run-N.json)` |
 | Migration base | Matrix defaults to the `VERSION`-derived release tag | `Migration Matrix` job in `CI Complete` |
