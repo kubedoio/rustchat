@@ -27,7 +27,7 @@ groups:
         annotations:
           summary: "RustChat HTTP 5xx rate is above 1 percent"
           description: "The share of HTTP responses with status class 5xx has exceeded 1 percent for 5 minutes."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatHttp5xxRateCritical
         expr: 'rustchat:http_5xx_ratio:rate5m > 0.05'
         for: 2m
@@ -37,7 +37,7 @@ groups:
         annotations:
           summary: "RustChat HTTP 5xx rate is above 5 percent"
           description: "The share of HTTP responses with status class 5xx has exceeded 5 percent for 2 minutes."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatHttpP99LatencyHigh
         expr: 'rustchat:http_request_duration_seconds:p99_5m > 0.5'
         for: 10m
@@ -47,7 +47,7 @@ groups:
         annotations:
           summary: "RustChat HTTP p99 latency is above 500 ms"
           description: "The 99th percentile HTTP request duration has exceeded 500 ms for 10 minutes."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatHttpP99LatencyCritical
         expr: 'rustchat:http_request_duration_seconds:p99_5m > 2'
         for: 5m
@@ -57,7 +57,7 @@ groups:
         annotations:
           summary: "RustChat HTTP p99 latency is above 2 seconds"
           description: "The 99th percentile HTTP request duration has exceeded 2 seconds for 5 minutes."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
 
   - name: rustchat-database
     rules:
@@ -70,7 +70,7 @@ groups:
         annotations:
           summary: "RustChat database connection pool is above 80 percent saturation"
           description: "DB pool saturation has exceeded 0.8 for 10 minutes; requests may start queueing for a connection."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatDbPoolSaturationCritical
         expr: 'max(rustchat_db_pool_saturation_ratio) > 0.95'
         for: 5m
@@ -80,7 +80,7 @@ groups:
         annotations:
           summary: "RustChat database connection pool is above 95 percent saturation"
           description: "DB pool saturation has exceeded 0.95 for 5 minutes; database timeouts are likely."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
 
   - name: rustchat-realtime
     rules:
@@ -93,7 +93,7 @@ groups:
         annotations:
           summary: "RustChat is dropping WebSocket messages"
           description: "Dropped WebSocket messages are being recorded for reason {{ $labels.reason }} for 5 minutes."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatRealtimeReplayLagHigh
         expr: 'max(realtime_replay_durable_lag_events) > 1000'
         for: 5m
@@ -103,7 +103,7 @@ groups:
         annotations:
           summary: "RustChat realtime replay lag is above 1000 events"
           description: "Assigned-but-not-yet-durable realtime events have exceeded 1000 for 5 minutes."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatRealtimeReplayResyncRequired
         expr: 'sum by (reason) (rate(realtime_replay_resync_required_total[5m])) > 0'
         for: 1m
@@ -113,7 +113,7 @@ groups:
         annotations:
           summary: "RustChat is emitting resync_required"
           description: "Clients are being told to resync for reason {{ $labels.reason }}; inspect replay retention and delivery gaps."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatRealtimeReplayDroppedTail
         expr: 'rustchat:realtime_replay_dropped_tail:rate5m > 0'
         for: 5m
@@ -123,7 +123,7 @@ groups:
         annotations:
           summary: "RustChat realtime replay dropped unflushed events"
           description: "Unflushed durable replay events were dropped for 5 minutes; some reconnects may require a full resync."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
 
   # Error-budget alerts (docs/operations/slo.md section 2).
   #
@@ -154,7 +154,7 @@ groups:
         annotations:
           summary: "RustChat has consumed 50 percent of its 30-day error budget"
           description: "The 30-day 5xx ratio has exceeded 0.0005 (0.05 percent of requests, 50 percent of the 0.1 percent availability error budget) for 1 hour."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#error-budget-policy'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#2-error-budget-policy'
       - alert: RustchatSloErrorBudget75Percent
         expr: 'rustchat:http_5xx_ratio:30d > 0.00075'
         for: 1h
@@ -164,7 +164,7 @@ groups:
         annotations:
           summary: "RustChat has consumed 75 percent of its 30-day error budget"
           description: "The 30-day 5xx ratio has exceeded 0.00075 (0.075 percent of requests, 75 percent of the 0.1 percent availability error budget) for 1 hour."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#error-budget-policy'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#2-error-budget-policy'
       - alert: RustchatSloErrorBudgetExhausted
         expr: 'rustchat:http_5xx_ratio:30d > 0.001'
         for: 1h
@@ -174,4 +174,4 @@ groups:
         annotations:
           summary: "RustChat has exhausted its 30-day error budget"
           description: "The 30-day 5xx ratio has exceeded 0.001 (0.1 percent of requests, 100 percent of the availability error budget) for 1 hour; the 30-day window must recover below the threshold before the feature freeze is lifted."
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#error-budget-policy'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#2-error-budget-policy'

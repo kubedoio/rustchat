@@ -218,6 +218,16 @@ sed -i 's/runbook_url:/docs_url:/' \
   "${fixture}/deploy/observability/prometheus/alerts.yml"
 expect_fail "alerts: missing runbook_url is rejected" "${fixture}"
 
+fixture="$(new_fixture unrendered_runbook_anchor)"
+sed -i 's|slo.md#3-alert-mapping|slo.md#alert-mapping|' \
+  "${fixture}/deploy/observability/prometheus/alerts.yml"
+expect_fail "alerts: un-numbered #alert-mapping runbook anchor is rejected" "${fixture}"
+
+fixture="$(new_fixture unrendered_budget_anchor)"
+sed -i 's|slo.md#2-error-budget-policy|slo.md#error-budget-policy|' \
+  "${fixture}/deploy/observability/prometheus/alerts.yml"
+expect_fail "alerts: un-numbered #error-budget-policy runbook anchor is rejected" "${fixture}"
+
 # ---------- 30-day SLO window / error-budget contract -----------------------
 
 fixture="$(new_fixture budget_alert_short_window)"

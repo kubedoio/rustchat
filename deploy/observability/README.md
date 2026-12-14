@@ -161,9 +161,11 @@ alerting:
 
 Every alert in `alerts.yml` carries `severity`, `for` and a `runbook_url`
 annotation pointing at the alert mapping in
-[docs/operations/slo.md](../../docs/operations/slo.md#alert-mapping); the three
+[docs/operations/slo.md](../../docs/operations/slo.md#3-alert-mapping); the three
 `RustchatSloErrorBudget*` alerts point at the error-budget policy instead
-([#error-budget-policy](../../docs/operations/slo.md#error-budget-policy)).
+([#2-error-budget-policy](../../docs/operations/slo.md#2-error-budget-policy)).
+The anchors include the section number because GitHub slugs numbered headings
+as `N-title`, so `#alert-mapping` would not scroll anywhere.
 
 ## 4. Import the Grafana dashboard
 
@@ -200,14 +202,14 @@ groups:
           service: rustchat
         annotations:
           summary: "RustChat readiness probe is failing"
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#known-metric-gaps'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#4-known-metric-gaps'
 ```
 
 This external rule is intentionally not part of `alerts.yml`: it depends on a
 blackbox_exporter job, not on a metric registered by the application. The
 full gap list (readiness, client-side WebSocket loss, scrape-time pool
 snapshot, process-local replay lag) is maintained in
-[docs/operations/slo.md](../../docs/operations/slo.md#known-metric-gaps).
+[docs/operations/slo.md](../../docs/operations/slo.md#4-known-metric-gaps).
 
 ## 6. Validate the assets
 

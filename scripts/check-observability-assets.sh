@@ -15,7 +15,9 @@ set -euo pipefail
 #     placeholders are produced by the alert expression;
 #   * the dashboard has the stable ${DS_PROMETHEUS} datasource variable and no
 #     hard-coded Prometheus datasource UID;
-#   * every required alert exists with severity, for and a runbook_url;
+#   * every required alert exists with severity, for and a runbook_url that
+#     ends with the GitHub-rendered SLO anchor (#3-alert-mapping, or
+#     #2-error-budget-policy for the budget alerts), not the un-numbered form;
 #   * the 30-day SLO recording rules exist and keep their 30-day window, and the
 #     error-budget alerts read rustchat:http_5xx_ratio:30d (never the 5-minute
 #     rate5m rule) at the pinned 0.0005/0.00075/0.001 thresholds with for: 1h,
@@ -140,6 +142,17 @@ SLO_BUDGET_ALERTS = [
 # Markers of a short alerting window. A budget alert must never read one of
 # these instead of the 30-day ratio.
 SHORT_WINDOW_MARKERS = ("rate5m", "rate30m", "rate1h", "[5m]", "[30m]", "[1h]", "[6h]", "[1d]")
+
+# docs/operations/slo.md numbers its section headings ("## 3. Alert mapping"),
+# and GitHub slugifies a numbered heading as `N-title`, so the rendered anchors
+# are #3-alert-mapping and #2-error-budget-policy. A runbook_url without the
+# number (#alert-mapping) renders but scrolls nowhere, so every alert URL must
+# end with the numbered anchor. The document headings and these constants have
+# to move together.
+RUNBOOK_BASE = "docs/operations/slo.md"
+RUNBOOK_ALERT_MAPPING = RUNBOOK_BASE + "#3-alert-mapping"
+RUNBOOK_ERROR_BUDGET = RUNBOOK_BASE + "#2-error-budget-policy"
+SLO_BUDGET_ALERT_NAMES = {entry[0] for entry in SLO_BUDGET_ALERTS}
 
 
 def structural_yaml_check(text, label):
@@ -611,9 +624,9 @@ def check_slo_budget_alerts(label, alerts):
             problems.append("alert " + name + " must be severity " + severity +
                             ", found: " + str(actual_severity))
         runbook = entry.get("runbook_url") or ""
-        if "slo.md#error-budget-policy" not in runbook:
+        if "slo.md#2-error-budget-policy" not in runbook:
             problems.append("alert " + name + " runbook_url must point at "
-                            "docs/operations/slo.md#error-budget-policy")
+                            "docs/operations/slo.md#2-error-budget-policy")
     if problems:
         for problem in problems:
             bad(label + ": " + problem)
@@ -745,8 +758,14 @@ if alerts_valid:
         if not entry.get("for"):
             bad("alerts.yml: alert " + name + " has no for duration")
         runbook = entry.get("runbook_url") or ""
+        expected_runbook = (RUNBOOK_ERROR_BUDGET if name in SLO_BUDGET_ALERT_NAMES
+                            else RUNBOOK_ALERT_MAPPING)
         if "docs/operations/slo.md" not in runbook:
             bad("alerts.yml: alert " + name + " runbook_url must point at docs/operations/slo.md")
+        elif not runbook.rstrip().endswith(expected_runbook):
+            bad("alerts.yml: alert " + name + " runbook_url must end with the "
+                "rendered anchor " + expected_runbook + " (GitHub keeps the "
+                "section number), found: " + runbook)
         if not entry.get("summary"):
             bad("alerts.yml: alert " + name + " has no summary annotation")
     check_annotation_labels("alerts.yml", alerts, recording_labels)
