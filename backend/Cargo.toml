@@ -39,6 +39,12 @@ dotenvy = "0.15"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 prometheus = { version = "0.14", features = ["process"] }
+# Optional OTLP trace export. The exporter is only installed when
+# OTEL_EXPORTER_OTLP_ENDPOINT is set; the JSON fmt layer always stays enabled.
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
+tracing-opentelemetry = { version = "0.34", default-features = false }
 
 # Auth
 jsonwebtoken = { version = "10.4.0", features = ["rust_crypto"] }
@@ -100,6 +106,7 @@ webrtc = "0.17.1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 
 [dev-dependencies]
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "testing"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "multipart", "rustls-tls"] }
 tokio-test = "0.4"
 tokio-tungstenite = "0.24"

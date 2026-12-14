@@ -18,8 +18,9 @@ async fn main() -> anyhow::Result<()> {
     // Load configuration
     let config = Config::load()?;
 
-    // Initialize telemetry (logging/tracing)
-    telemetry::init(&config.log_level);
+    // Initialize telemetry (logging/tracing). The guard owns the optional OTLP
+    // exporter and is flushed on the process exit path below.
+    let telemetry_guard = telemetry::init(&config.log_level);
 
     // Refuse to start with a malformed capability manifest so clients never
     // receive inconsistent compatibility flags.
@@ -155,7 +156,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let state_for_shutdown = state.clone();
     let supervisor = app.supervisor;
-    axum::serve(
+    let serve_result = axum::serve(
         listener,
         app.router
             .into_make_service_with_connect_info::<SocketAddr>(),
@@ -171,7 +172,12 @@ async fn main() -> anyhow::Result<()> {
         // Wait (bounded) for the supervised background workers to finish.
         supervisor.shutdown().await;
     })
-    .await?;
+    .await;
+
+    // Flush any buffered OTLP spans. This is bounded and never prevents exit.
+    telemetry_guard.shutdown().await;
+
+    serve_result?;
 
     Ok(())
 }

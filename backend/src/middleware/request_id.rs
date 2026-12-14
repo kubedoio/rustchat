@@ -14,22 +14,41 @@
 //!   outermost layer;
 //! - the inner service runs inside the [`RequestContext`] task-local scope for
 //!   the whole request future;
-//! - it is recorded as a field on the `http.request` span.
+//! - it is recorded as a field on the `http.request` span;
+//! - a valid inbound W3C `traceparent` is continued (and, when OTLP export is
+//!   active, replaced with the request span's own context) so background work
+//!   can resume the distributed trace.
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::sync::LazyLock;
 
 use axum::extract::{MatchedPath, Request};
 use axum::http::{Extensions, HeaderMap, HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
+use opentelemetry::propagation::TextMapPropagator;
+use opentelemetry::trace::TraceContextExt;
+use regex::Regex;
 use tracing::Instrument;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
 /// Canonical (lowercase) request and response header name.
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
+/// Inbound W3C trace context header.
+pub const TRACEPARENT_HEADER: &str = "traceparent";
+
 /// Longest client-supplied correlation id accepted from the wire.
 pub const MAX_REQUEST_ID_LEN: usize = 128;
+
+/// W3C Trace Context `traceparent` shape:
+/// `version-trace_id-parent_id-trace_flags`, all lowercase hex.
+static TRACEPARENT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
+        .expect("traceparent regex is valid")
+});
 
 /// Correlation id resolved for the current request.
 ///
@@ -40,14 +59,13 @@ pub struct RequestId(pub String);
 
 /// Per-request correlation context exposed through a task-local.
 ///
-/// `traceparent` is intentionally unused for now: it reserves the shape needed
-/// by the follow-up outbox/OTLP work without changing this middleware's
-/// contract.
+/// `traceparent` carries the distributed-trace context that background work
+/// (for example the email outbox/worker) should resume as a remote parent.
 #[derive(Clone, Debug, Default)]
 pub struct RequestContext {
     /// Correlation id resolved for the request.
     pub request_id: String,
-    /// Reserved for upstream distributed-trace context (W3C `traceparent`).
+    /// W3C `traceparent` for this request, when one can be established.
     pub traceparent: Option<String>,
 }
 
@@ -89,6 +107,69 @@ pub fn resolve_request_id(headers: &HeaderMap) -> String {
         .filter(|value| is_valid_request_id(value))
         .map(str::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string())
+}
+
+/// Return `true` when `candidate` is a usable W3C `traceparent`.
+///
+/// The value must match the strict W3C shape and must not carry an all-zero
+/// trace id or parent span id, which are invalid per the specification.
+pub fn is_valid_traceparent(candidate: &str) -> bool {
+    if !TRACEPARENT_PATTERN.is_match(candidate) {
+        return false;
+    }
+
+    let mut parts = candidate.split('-');
+    let (_version, trace_id, span_id) = (parts.next(), parts.next(), parts.next());
+    let (Some(trace_id), Some(span_id)) = (trace_id, span_id) else {
+        return false;
+    };
+
+    !trace_id.bytes().all(|byte| byte == b'0') && !span_id.bytes().all(|byte| byte == b'0')
+}
+
+/// Build a remote-parent [`opentelemetry::Context`] from a `traceparent`.
+///
+/// Returns `None` for malformed or all-zero values so callers can fall back to
+/// a root span.
+pub fn traceparent_parent_context(traceparent: &str) -> Option<opentelemetry::Context> {
+    if !is_valid_traceparent(traceparent) {
+        return None;
+    }
+
+    let mut carrier = HashMap::new();
+    carrier.insert(TRACEPARENT_HEADER.to_owned(), traceparent.to_owned());
+    let context = opentelemetry_sdk::propagation::TraceContextPropagator::new().extract(&carrier);
+
+    context.span().span_context().is_valid().then_some(context)
+}
+
+/// Read a valid inbound `traceparent` header, ignoring malformed values.
+fn inbound_traceparent(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(TRACEPARENT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| is_valid_traceparent(value))
+        .map(str::to_owned)
+}
+
+/// Return a `traceparent` describing `span`'s own OpenTelemetry context.
+///
+/// Returns `None` when no OpenTelemetry layer is installed (for example when
+/// OTLP export is disabled), because `Span::context` then yields the default,
+/// invalid context.
+fn traceparent_from_span(span: &tracing::Span) -> Option<String> {
+    let context = span.context();
+    let span_context = context.span().span_context().clone();
+    if !span_context.is_valid() {
+        return None;
+    }
+
+    Some(format!(
+        "00-{}-{}-{:02x}",
+        span_context.trace_id(),
+        span_context.span_id(),
+        span_context.trace_flags().to_u8()
+    ))
 }
 
 /// Read the correlation id inserted by [`middleware`].
@@ -139,6 +220,7 @@ pub async fn middleware(mut request: Request, next: Next) -> Response {
         .map(MatchedPath::as_str)
         .unwrap_or("<unknown>");
     let method = request.method().as_str().to_owned();
+    let inbound_traceparent = inbound_traceparent(request.headers());
     let span = tracing::info_span!(
         "http.request",
         request_id = %request_id,
@@ -146,7 +228,29 @@ pub async fn middleware(mut request: Request, next: Next) -> Response {
         matched_path = matched_path,
     );
 
-    let context = RequestContext::new(request_id.clone());
+    // Continue an upstream trace when the caller supplied a valid context. The
+    // span records this as a remote parent; when OTLP is active the stored
+    // context below is the span's own child context, so the task-local and the
+    // span always agree.
+    if let Some(parent) = inbound_traceparent
+        .as_deref()
+        .and_then(traceparent_parent_context)
+    {
+        if let Err(error) = span.set_parent(parent) {
+            tracing::debug!(error = %error, "could not attach inbound traceparent to request span");
+        }
+    }
+
+    let traceparent = if crate::telemetry::otlp_enabled() {
+        traceparent_from_span(&span)
+    } else {
+        // Without an exporter there is no span context to derive, but a valid
+        // upstream traceparent is still propagated to background work.
+        inbound_traceparent
+    };
+
+    let mut context = RequestContext::new(request_id.clone());
+    context.traceparent = traceparent;
     let response = with_request_context(context, next.run(request).instrument(span)).await;
 
     attach_request_id(response, &request_id)
@@ -216,13 +320,93 @@ mod tests {
         assert_eq!(Uuid::parse_str(&generated).unwrap().get_version_num(), 4);
     }
 
+    #[test]
+    fn validates_w3c_traceparent_including_nonzero_ids() {
+        const VALID: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        assert!(is_valid_traceparent(VALID));
+
+        for invalid in [
+            "",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+            "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\n",
+        ] {
+            assert!(
+                !is_valid_traceparent(invalid),
+                "{invalid:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_only_valid_traceparent_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            TRACEPARENT_HEADER,
+            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        );
+        assert_eq!(
+            inbound_traceparent(&headers).as_deref(),
+            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+        );
+
+        headers.insert(
+            TRACEPARENT_HEADER,
+            HeaderValue::from_static("00-00000000000000000000000000000000-0000000000000000-01"),
+        );
+        assert!(inbound_traceparent(&headers).is_none());
+    }
+
+    #[test]
+    fn span_without_otel_layer_has_no_traceparent() {
+        let span = tracing::info_span!("test.without.otel");
+        assert!(traceparent_from_span(&span).is_none());
+    }
+
+    #[test]
+    fn derives_traceparent_from_the_span_own_context() {
+        use opentelemetry::trace::TracerProvider as _;
+        use opentelemetry_sdk::trace::SdkTracerProvider;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let provider = SdkTracerProvider::builder().build();
+        let tracer = provider.tracer("request-id-middleware-test");
+        let subscriber =
+            tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("http.request");
+            let traceparent = traceparent_from_span(&span).expect("OTel span should have context");
+            assert!(is_valid_traceparent(&traceparent));
+
+            let context = span.context();
+            let span_context = context.span().span_context().clone();
+            assert_eq!(
+                traceparent,
+                format!(
+                    "00-{}-{}-{:02x}",
+                    span_context.trace_id(),
+                    span_context.span_id(),
+                    span_context.trace_flags().to_u8()
+                ),
+                "stored traceparent must match the span's own context"
+            );
+        });
+    }
+
     #[tokio::test]
     async fn task_local_scope_is_visible_to_inner_futures() {
-        let id = with_request_context(RequestContext::new("scope-id"), async {
-            current_request_id()
+        let mut context = RequestContext::new("scope-id");
+        context.traceparent =
+            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_owned());
+        let context = with_request_context(context, async {
+            current_context().expect("context visible inside scope")
         })
         .await;
-        assert_eq!(id.as_deref(), Some("scope-id"));
+        assert_eq!(context.request_id, "scope-id");
+        assert!(context.traceparent.is_some());
         assert_eq!(current_request_id(), None);
     }
 }
