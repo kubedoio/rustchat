@@ -45,6 +45,15 @@ pub const MAX_REQUEST_ID_LEN: usize = 128;
 
 /// W3C Trace Context `traceparent` shape:
 /// `version-trace_id-parent_id-trace_flags`, all lowercase hex.
+///
+/// This matches only the strict four-field v00 shape. Future W3C versions may
+/// append fields; those are intentionally rejected here (strict v00 policy)
+/// rather than partially parsed. The OpenTelemetry `TraceContextPropagator`
+/// used by [`traceparent_parent_context`] is the second validation layer for
+/// values that pass this check.
+///
+/// Version `ff` also matches the shape but is explicitly reserved/invalid per
+/// W3C, so [`is_valid_traceparent`] rejects it separately.
 static TRACEPARENT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
         .expect("traceparent regex is valid")
@@ -118,6 +127,12 @@ pub fn is_valid_traceparent(candidate: &str) -> bool {
         return false;
     }
 
+    // W3C reserves version `ff`; it is not a forward-compatible version and
+    // OpenTelemetry rejects it, so reject it before parsing the ids.
+    if candidate.starts_with("ff-") {
+        return false;
+    }
+
     let mut parts = candidate.split('-');
     let (_version, trace_id, span_id) = (parts.next(), parts.next(), parts.next());
     let (Some(trace_id), Some(span_id)) = (trace_id, span_id) else {
@@ -144,10 +159,20 @@ pub fn traceparent_parent_context(traceparent: &str) -> Option<opentelemetry::Co
 }
 
 /// Read a valid inbound `traceparent` header, ignoring malformed values.
+///
+/// W3C requires a receiver to discard the whole trace context when more than
+/// one `traceparent` value is present, so duplicate headers yield `None`
+/// instead of silently selecting one of them.
 fn inbound_traceparent(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(TRACEPARENT_HEADER)
-        .and_then(|value| value.to_str().ok())
+    let mut values = headers.get_all(TRACEPARENT_HEADER).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+
+    value
+        .to_str()
+        .ok()
         .filter(|value| is_valid_traceparent(value))
         .map(str::to_owned)
 }
@@ -340,16 +365,82 @@ mod tests {
         }
     }
 
+    const VALID_TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    #[test]
+    fn accepts_version_00_traceparent() {
+        assert!(is_valid_traceparent(VALID_TRACEPARENT));
+    }
+
+    #[test]
+    fn rejects_reserved_version_ff() {
+        assert!(!is_valid_traceparent(
+            "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_and_future_version_shapes() {
+        for invalid in [
+            // Missing / extra fields.
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
+            "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
+            // Wrong field widths / non-hex characters.
+            "00-4bf92f3577b34da6a3ce929d0e0e473-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1",
+            "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\n",
+        ] {
+            assert!(
+                !is_valid_traceparent(invalid),
+                "{invalid:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_all_zero_trace_and_span_ids() {
+        for invalid in [
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+        ] {
+            assert!(
+                !is_valid_traceparent(invalid),
+                "{invalid:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn ignores_duplicate_traceparent_headers() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            TRACEPARENT_HEADER,
+            HeaderValue::from_static(VALID_TRACEPARENT),
+        );
+        headers.append(
+            TRACEPARENT_HEADER,
+            HeaderValue::from_static("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+        );
+
+        assert!(
+            inbound_traceparent(&headers).is_none(),
+            "multiple traceparent values must discard the whole context"
+        );
+    }
+
     #[test]
     fn reads_only_valid_traceparent_headers() {
         let mut headers = HeaderMap::new();
         headers.insert(
             TRACEPARENT_HEADER,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+            HeaderValue::from_static(VALID_TRACEPARENT),
         );
         assert_eq!(
             inbound_traceparent(&headers).as_deref(),
-            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+            Some(VALID_TRACEPARENT)
         );
 
         headers.insert(

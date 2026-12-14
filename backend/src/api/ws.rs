@@ -155,7 +155,10 @@ async fn handle_socket(
         .add_connection_with_close(user_id, username.clone(), auth.sid, close_tx)
         .await;
     let connection_id_str = connection_id.to_string();
-    tracing::Span::current().record("connection_id", connection_id_str.as_str());
+    // Spawned tasks do not inherit the current span; capture the connection
+    // span so heartbeat/sender/receiver logs keep the request id and trace.
+    let connection_span = tracing::Span::current();
+    connection_span.record("connection_id", connection_id_str.as_str());
     websocket_core::register_presence_connection(&state, user_id, &connection_id_str).await;
 
     websocket_core::initialize_connection_state(&state, user_id, true).await;
@@ -176,18 +179,21 @@ async fn handle_socket(
 
     let heartbeat_state = state.clone();
     let heartbeat_connection_id = connection_id_str.clone();
-    let heartbeat_task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(20));
-        loop {
-            interval.tick().await;
-            websocket_core::heartbeat_presence_connection(
-                &heartbeat_state,
-                user_id,
-                &heartbeat_connection_id,
-            )
-            .await;
+    let heartbeat_task = tokio::spawn(
+        async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(20));
+            loop {
+                interval.tick().await;
+                websocket_core::heartbeat_presence_connection(
+                    &heartbeat_state,
+                    user_id,
+                    &heartbeat_connection_id,
+                )
+                .await;
+            }
         }
-    });
+        .instrument(connection_span.clone()),
+    );
 
     // Send hello message with connection_id for reliable WebSocket support
     let connection_uuid = uuid::Uuid::new_v4();
@@ -243,51 +249,55 @@ async fn handle_socket(
                 }
             }
         }
-    });
+    }
+    .instrument(connection_span.clone()));
 
     // Handle incoming messages from client
     let state_for_receive = state.clone();
     let username_for_receive = username.clone();
     let connection_id_for_receive = connection_id_str.clone();
-    let mut receive_task = tokio::spawn(async move {
-        while let Some(result) = receiver.next().await {
-            match result {
-                Ok(Message::Text(text)) => {
-                    metrics::record_ws_message("received", "client_message");
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
-                        if let Some(action) = value.get("action").and_then(|v| v.as_str()) {
-                            if crate::api::v4::calls_plugin::handle_ws_action(
-                                &state_for_receive,
-                                user_id,
-                                &connection_id_for_receive,
-                                action,
-                                value.get("data"),
-                            )
-                            .await
-                            {
-                                continue;
+    let mut receive_task = tokio::spawn(
+        async move {
+            while let Some(result) = receiver.next().await {
+                match result {
+                    Ok(Message::Text(text)) => {
+                        metrics::record_ws_message("received", "client_message");
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                            if let Some(action) = value.get("action").and_then(|v| v.as_str()) {
+                                if crate::api::v4::calls_plugin::handle_ws_action(
+                                    &state_for_receive,
+                                    user_id,
+                                    &connection_id_for_receive,
+                                    action,
+                                    value.get("data"),
+                                )
+                                .await
+                                {
+                                    continue;
+                                }
                             }
                         }
-                    }
 
-                    if !websocket_core::handle_client_envelope_message(
-                        &state_for_receive,
-                        user_id,
-                        &username_for_receive,
-                        &text,
-                        EnvelopeCommandOptions::V1,
-                    )
-                    .await
-                    {
-                        tracing::debug!("Failed to parse ClientEnvelope: {}", text);
+                        if !websocket_core::handle_client_envelope_message(
+                            &state_for_receive,
+                            user_id,
+                            &username_for_receive,
+                            &text,
+                            EnvelopeCommandOptions::V1,
+                        )
+                        .await
+                        {
+                            tracing::debug!("Failed to parse ClientEnvelope: {}", text);
+                        }
                     }
+                    Ok(Message::Close(_)) => break,
+                    Err(_) => break,
+                    _ => {}
                 }
-                Ok(Message::Close(_)) => break,
-                Err(_) => break,
-                _ => {}
             }
         }
-    });
+        .instrument(connection_span),
+    );
 
     let token_ttl = auth
         .expires_at
