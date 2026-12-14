@@ -694,6 +694,12 @@ jobs:
       - name: Check module growth control (RI-C05)
         run: python3 tools/repository-integrity/check_module_size.py
 
+      - name: Check observability assets
+        run: bash scripts/check-observability-assets.sh
+
+      - name: Test observability asset checks
+        run: bash scripts/test-observability-assets.sh
+
   migration-matrix:
     name: Migration Matrix
     needs: detect-changes
