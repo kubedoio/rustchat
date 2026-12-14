@@ -101,6 +101,22 @@ metrics that exist in `backend/src/telemetry/metrics.rs`. Note that the HTTP
 `status` label is the bounded status class (`2xx`, `5xx`, ...), so selectors
 must use `status="5xx"` rather than `status=~"5.."`.
 
+`rules.yml` also ships the `rustchat-slo-30d` group
+(`rustchat:http_5xx_ratio:30d` and
+`rustchat:http_request_duration_seconds:p99_30d`), which is the 30-day SLI
+source for the `RustchatSloErrorBudget*` alerts and for
+[docs/operations/slo.md](../../docs/operations/slo.md). **These rules require a
+Prometheus retention of at least 30 days**, for example:
+
+```bash
+--storage.tsdb.retention.time=30d   # or longer
+--storage.tsdb.retention.size=...   # large enough to hold the history
+```
+
+With a shorter retention, `increase(...[30d])` and `rate(...[30d])` only see the
+retained tail of the window, so the recorded ratio silently under-reports
+error-budget consumption and the 50/75/100% budget alerts become unreliable.
+
 ## 3. Alertmanager route and receiver
 
 Minimal routing example. Replace the receiver address with your own
@@ -145,7 +161,11 @@ alerting:
 
 Every alert in `alerts.yml` carries `severity`, `for` and a `runbook_url`
 annotation pointing at the alert mapping in
-[docs/operations/slo.md](../../docs/operations/slo.md#alert-mapping).
+[docs/operations/slo.md](../../docs/operations/slo.md#3-alert-mapping); the three
+`RustchatSloErrorBudget*` alerts point at the error-budget policy instead
+([#2-error-budget-policy](../../docs/operations/slo.md#2-error-budget-policy)).
+The anchors include the section number because GitHub slugs numbered headings
+as `N-title`, so `#alert-mapping` would not scroll anywhere.
 
 ## 4. Import the Grafana dashboard
 
@@ -182,14 +202,14 @@ groups:
           service: rustchat
         annotations:
           summary: "RustChat readiness probe is failing"
-          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#known-metric-gaps'
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#4-known-metric-gaps'
 ```
 
 This external rule is intentionally not part of `alerts.yml`: it depends on a
 blackbox_exporter job, not on a metric registered by the application. The
 full gap list (readiness, client-side WebSocket loss, scrape-time pool
 snapshot, process-local replay lag) is maintained in
-[docs/operations/slo.md](../../docs/operations/slo.md#known-metric-gaps).
+[docs/operations/slo.md](../../docs/operations/slo.md#4-known-metric-gaps).
 
 ## 6. Validate the assets
 

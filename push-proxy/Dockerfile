@@ -8,10 +8,13 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 # Build dependencies - this is the caching layer
-RUN cargo chef cook --release --recipe-path recipe.json
+# --locked keeps the dependency graph identical to the reviewed recipe: if the
+# recipe's Cargo.lock and Cargo.toml disagree, the cook fails instead of
+# silently re-resolving inside the image.
+RUN cargo chef cook --release --locked --recipe-path recipe.json
 # Build application
 COPY . .
-RUN cargo build --release --bin push-proxy
+RUN cargo build --release --locked --bin push-proxy
 
 # We use debian:bookworm-slim for the runtime image
 FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime

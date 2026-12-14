@@ -146,12 +146,31 @@ RUSTCHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)
 # Bundled PostgreSQL credential used by docker-compose.prod.yml
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
 
-# Security hardening
+# Security hardening (all forwarded by docker-compose.prod.yml)
 RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY=cookie
 RUSTCHAT_SECURITY_RATE_LIMIT_ENABLED=true
 RUSTCHAT_SECURITY_RATE_LIMIT_AUTH_PER_MINUTE=10
 RUSTCHAT_SECURITY_RATE_LIMIT_WS_PER_MINUTE=30
+# Comma-separated proxy addresses/CIDRs whose forwarding headers are trusted.
+# Leave empty when clients reach the backend directly.
+RUSTCHAT_SECURITY_TRUSTED_PROXIES=
 ```
+
+`docker-compose.prod.yml` forwards the security settings and the database pool
+into the backend, so setting them in `.env` is enough (recreate the backend
+after a change). Pool names accept the prefixed form (preferred) or the bare
+fallback:
+
+| Preferred | Fallback | Default |
+|-----------|----------|---------|
+| `RUSTCHAT_DB_POOL_MAX_CONNECTIONS` | `DB_POOL_MAX_CONNECTIONS` | 20 |
+| `RUSTCHAT_DB_POOL_MIN_CONNECTIONS` | `DB_POOL_MIN_CONNECTIONS` | 5 |
+| `RUSTCHAT_DB_POOL_ACQUIRE_TIMEOUT` | `DB_POOL_ACQUIRE_TIMEOUT` | 3 |
+| `RUSTCHAT_DB_POOL_IDLE_TIMEOUT` | `DB_POOL_IDLE_TIMEOUT` | 600 |
+| `RUSTCHAT_DB_POOL_MAX_LIFETIME` | `DB_POOL_MAX_LIFETIME` | 1800 |
+
+`RUSTCHAT_OPENAI_API_KEY` and `TAVILY_API_KEY` are also forwarded; empty means
+the optional agent runtime or web-search tool stays disabled.
 
 | Setting | Development | Production | Why |
 |---------|-------------|------------|-----|
@@ -294,9 +313,28 @@ docker compose -f docker-compose.prod.yml exec -T postgres \
   pg_dump -U rustchat -Fc -d rustchat > "rustchat-${STAMP}.dump"
 test -s "rustchat-${STAMP}.dump"
 
-# Restore (dependencies started with `up -d --wait postgres rustfs` and the
-# application stopped; recreate an empty database first — see the admin guide
-# for the full ordered procedure)
+# Restore. Stop the whole application first (`docker compose ... stop backend
+# frontend push-proxy`), start only the dependencies with `up -d --wait postgres
+# rustfs`, and never drop the live database before a scratch restore passes.
+DUMP=rustchat-YYYYMMDDTHHMMSSZ.dump
+test -s "$DUMP"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore --list < "$DUMP" > /dev/null
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "DROP DATABASE IF EXISTS rustchat_restore;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "CREATE DATABASE rustchat_restore OWNER rustchat TEMPLATE template0;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U rustchat -d rustchat_restore --no-owner --no-privileges --exit-on-error \
+  < "$DUMP"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc "SELECT 1"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d rustchat_restore -Atc \
+  "SELECT count(*) FROM _sqlx_migrations"
+# Only now swap the verified scratch database into place.
 docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'rustchat' AND pid <> pg_backend_pid();"
@@ -304,11 +342,11 @@ docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c "DROP DATABASE IF EXISTS rustchat;"
 docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
-  "CREATE DATABASE rustchat OWNER rustchat TEMPLATE template0;"
-docker compose -f docker-compose.prod.yml exec -T postgres \
-  pg_restore -U rustchat -d rustchat --no-owner --no-privileges --exit-on-error \
-  < rustchat-YYYYMMDDTHHMMSSZ.dump
+  "ALTER DATABASE rustchat_restore RENAME TO rustchat;"
 ```
+
+The full ordered procedure, including the object snapshot and reference
+verification, is in the [admin guide](./admin/backup-restore.md).
 
 `tools/backup-postgres.sh` and `tools/restore-postgres.sh` remain as ad-hoc
 plain-SQL helpers; they are not the recovery-evidence path and do not satisfy
@@ -362,10 +400,11 @@ the daily snapshot and its off-site copy.
 
 ### Restore order
 
-1. **Dependencies** — `docker compose -f docker-compose.prod.yml up -d --wait
-   postgres rustfs` and wait for both healthchecks; keep the application
-   services stopped.
-2. **Database** — restore the `-Fc` dump into a fresh database.
+1. **Dependencies** — stop `backend`, `frontend` and `push-proxy`, then
+   `docker compose -f docker-compose.prod.yml up -d --wait postgres rustfs`
+   and wait for both healthchecks.
+2. **Database** — preflight the dump, restore the `-Fc` dump into a scratch
+   database, smoke-check it, and only then drop/rename it over the live one.
 3. **Objects** — create the bucket (`mc mb --ignore-existing`) and restore the
    matching bucket snapshot.
 4. **Reference verification** — every `files` row must have its object, and the

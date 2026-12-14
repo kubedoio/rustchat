@@ -32,3 +32,24 @@ groups:
         expr: 'sum by (reason) (rate(realtime_replay_resync_required_total[5m]))'
       - record: rustchat:realtime_replay_dropped_tail:rate5m
         expr: 'sum(rate(realtime_replay_dropped_tail_total[5m]))'
+
+  # 30-day SLO window (docs/operations/slo.md). These two rules are the 30-day
+  # SLI source; the 5-minute rules above stay the fast path for paging alerts
+  # and the Grafana dashboard.
+  #
+  # Retention requirement: these rules need Prometheus to retain at least 30
+  # days of samples (`--storage.tsdb.retention.time=30d` or longer, with a
+  # `--storage.tsdb.retention.size` that allows it). With a shorter retention
+  # `increase(...[30d])` / `rate(...[30d])` only see the retained tail of the
+  # window and silently under-report error-budget consumption.
+  #
+  # The ratio is guarded with `and <denominator> > 0` so a window with no
+  # requests produces no series instead of a NaN/Inf ratio; the error-budget
+  # alerts then have nothing to evaluate and stay silent.
+  - name: rustchat-slo-30d
+    interval: 5m
+    rules:
+      - record: rustchat:http_5xx_ratio:30d
+        expr: '(sum(increase(rustchat_http_requests_total{status="5xx"}[30d])) / sum(increase(rustchat_http_requests_total[30d]))) and sum(increase(rustchat_http_requests_total[30d])) > 0'
+      - record: rustchat:http_request_duration_seconds:p99_30d
+        expr: 'histogram_quantile(0.99, sum by (le) (rate(rustchat_http_request_duration_seconds_bucket[30d])))'

@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use super::*;
 
 mod cors_defaults;
+mod env_overrides;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 

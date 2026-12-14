@@ -545,6 +545,54 @@ mutate_dryrun_evidence_record_removed() {
   delete_matching "$(dryrun "$1")" 'scripts/record-image-digests.sh'
 }
 
+# --- E5 supply-chain trust: backfill SHA and release evidence binding -----
+
+mutate_source_sha_input_removed() {
+  delete_block "$(bp "$1")" source_sha 6
+}
+
+mutate_source_sha_validation_removed() {
+  # Keep the diagnostic text but replace the real guard: only the exact
+  # `if [[ ! "${resolved}" =~ ^[0-9a-f]{40}$ ]]` condition may satisfy the
+  # checker.
+  # shellcheck disable=SC2016  # Literal shell snippet for the mutation.
+  replace_once "$(bp "$1")" \
+    '          if [[ ! "${resolved}" =~ ^[0-9a-f]{40}$ ]]; then' \
+    '          if false; then'
+}
+
+mutate_backfill_builds_workflow_ref() {
+  # shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
+  replace_once "$(bp "$1")" \
+    'ref: ${{ inputs.source_sha || github.sha }}' \
+    'ref: ${{ github.sha }}'
+}
+
+mutate_backfill_vcs_ref_uses_workflow_sha() {
+  # shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
+  replace_once "$(bp "$1")" \
+    'VCS_REF=${{ inputs.source_sha || github.sha }}' \
+    'VCS_REF=${{ github.sha }}'
+}
+
+mutate_promote_source_sha_removed() {
+  delete_matching "$1/.github/workflows/promote.yml" '^      source_sha:'
+}
+
+mutate_release_evidence_digest_comparison_removed() {
+  # shellcheck disable=SC2016  # Literal shell snippet for the mutation.
+  replace_once "$(rel "$1")" \
+    'version tag ${VERSION}: ${IMAGE_PREFIX}-${service}@${signed}' \
+    'version tag ${VERSION}: ${IMAGE_PREFIX}-${service}@latest'
+}
+
+mutate_release_evidence_signature_log_removed() {
+  # shellcheck disable=SC2016  # Literal shell snippet for the mutation.
+  replace_once "$(rel "$1")" \
+    'signing/verify-final-signature-${service}.log' \
+    'signing/verify-${service}.log'
+}
+
 expect_fail "removing the scan input is rejected" mutate_scan_input_removed
 expect_fail "a scan input defaulting to true is rejected" mutate_scan_default_true
 expect_fail "removing the security scan job is rejected" mutate_security_job_removed
@@ -608,6 +656,15 @@ expect_fail "an alias tag in the dry run is rejected" mutate_dryrun_alias_added
 expect_fail "granting the dry run contents: write is rejected" mutate_dryrun_contents_write_granted
 expect_fail "adding a GitHub Release action to the dry run is rejected" mutate_dryrun_release_action_added
 expect_fail "removing dry-run digest recording is rejected" mutate_dryrun_evidence_record_removed
+
+# --- E5 supply-chain trust: backfill SHA and release evidence binding -----
+expect_fail "removing the source_sha input is rejected" mutate_source_sha_input_removed
+expect_fail "skipping source_sha validation is rejected" mutate_source_sha_validation_removed
+expect_fail "a backfill checking out the workflow ref is rejected" mutate_backfill_builds_workflow_ref
+expect_fail "stamping VCS_REF with the workflow ref is rejected" mutate_backfill_vcs_ref_uses_workflow_sha
+expect_fail "promote not passing the gate SHA as source_sha is rejected" mutate_promote_source_sha_removed
+expect_fail "release evidence accepting a non-signed final tag digest is rejected" mutate_release_evidence_digest_comparison_removed
+expect_fail "release evidence dropping the final-signature log is rejected" mutate_release_evidence_signature_log_removed
 
 # --- Runtime allowlist proof (optional) ----------------------------------
 # The mutation case above proves statically that a broad `rck_` value pattern

@@ -198,6 +198,12 @@ jobs:
       # every tip-checked promotion so the merge job can fail closed if `main`
       # moved again while the build was running.
       expected_main_sha: ${{ needs.gate.outputs.expected_main_sha }}
+      # Build the resolved target, never the workflow ref: a manual backfill
+      # (`allow_backfill=true`, `sha=<older commit>`) must produce the requested
+      # commit's content and VCS_REF, not current `main` labelled with the old
+      # SHA. For workflow_run/normal dispatches this is the tip-checked commit,
+      # which for these callers is also github.sha.
+      source_sha: ${{ needs.gate.outputs.sha }}
       # A deliberate backfill (`allow_backfill=true`) must not roll the shared
       # `main` / `nightly` aliases backwards, so those two tags are disabled
       # for a backfill; it publishes only the immutable SHA-scoped
