@@ -202,6 +202,11 @@ pub async fn update_user_password(
         }
     }
 
+    // Enforce the configured password policy before hashing or touching any
+    // password, token-version, session, or audit state.
+    let password_rules = crate::services::auth_config::get_password_rules(&state.db).await?;
+    crate::services::auth_config::validate_password(&input.new_password, &password_rules)?;
+
     let new_hash = hash_password(&input.new_password)?;
 
     // Password, token-version fence, and session revocation commit together.
