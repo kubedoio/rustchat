@@ -270,6 +270,12 @@ fn close_action(event: &SessionRevoked) -> (u16, bool) {
     }
 }
 
+/// Apply a received `auth:revoke` event on this node.
+///
+/// Ordering guarantee: the WebSocket close is signalled before the revocation
+/// tombstone is written. The event is authoritative, so cache eviction —
+/// including all retry delays — must not delay the close. A failed eviction is
+/// retried on the same schedule and counted in `REVOCATION_EVICTION_FAILURES`.
 async fn apply_event_with_retries(
     redis: &deadpool_redis::Pool,
     event: SessionRevoked,
@@ -280,6 +286,23 @@ async fn apply_event_with_retries(
         Duration::from_millis(500),
         Duration::from_secs(2),
     ];
+
+    // Close first, evict second. The `auth:revoke` event itself is
+    // authoritative, so a slow or failing Redis must never delay the
+    // authoritative WebSocket close. Eviction is still retried below with the
+    // full schedule, but only after every matching local socket has been
+    // signalled.
+    let (code, user_wide) = close_action(&event);
+    let closed = if user_wide {
+        ws_hub
+            .close_user_with_code(event.user_id, code, "session revoked")
+            .await
+    } else {
+        ws_hub
+            .close_session_with_code(event.sid, code, "session revoked")
+            .await
+    };
+    debug!(code, closed, "closed local sockets after auth:revoke");
 
     let mut last_error = None;
     for attempt in 0..=RETRY_DELAYS.len() {
@@ -297,20 +320,6 @@ async fn apply_event_with_retries(
             }
         }
     }
-
-    // Closing a socket never depends on cache eviction succeeding: the event
-    // itself is authoritative, and a failed eviction is still retried later.
-    let (code, user_wide) = close_action(&event);
-    let closed = if user_wide {
-        ws_hub
-            .close_user_with_code(event.user_id, code, "session revoked")
-            .await
-    } else {
-        ws_hub
-            .close_session_with_code(event.sid, code, "session revoked")
-            .await
-    };
-    debug!(code, closed, "closed local sockets after auth:revoke");
 
     if let Some(error) = last_error {
         let failures = REVOCATION_EVICTION_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
@@ -359,5 +368,77 @@ mod tests {
             code,
             "eviction failure must not block the close"
         );
+    }
+
+    /// The authoritative close must be signalled before eviction is attempted.
+    ///
+    /// The stand-in Redis accepts one TCP connection and never answers, so the
+    /// first `mark_revoked` attempt blocks instead of failing fast. Under the
+    /// old ordering the close could not be signalled at all while Redis hung;
+    /// with the close first it arrives immediately. The wait is deliberately
+    /// generous so scheduler contention cannot turn this into a flake, and the
+    /// pre-fix ordering still fails it regardless of load. Once the stand-in is
+    /// stopped the remaining attempts fail fast, which also proves the retry
+    /// schedule still runs to completion after the close.
+    #[tokio::test]
+    async fn closes_sockets_while_eviction_is_blocked() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stand-in redis listener");
+        let redis_addr = listener.local_addr().expect("read stand-in redis address");
+
+        // Accept the first connection and hold it open without replying.
+        let hanging_server = tokio::spawn(async move {
+            if let Ok((socket, _peer)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                drop(socket);
+            }
+        });
+
+        let redis = deadpool_redis::Config::from_url(format!("redis://{redis_addr}/"))
+            .create_pool(Some(deadpool_redis::Runtime::Tokio1))
+            .expect("build hanging redis pool");
+        let hub = Arc::new(WsHub::new());
+        let user_id = Uuid::new_v4();
+        let sid = Uuid::new_v4();
+        let (close_tx, mut close_rx) = tokio::sync::watch::channel(None);
+        let (_conn, _rx) = hub
+            .add_connection_with_close(user_id, "u".to_string(), Some(sid), close_tx)
+            .await;
+
+        let task = tokio::spawn({
+            let hub = Arc::clone(&hub);
+            async move {
+                apply_event_with_retries(
+                    &redis,
+                    SessionRevoked {
+                        sid,
+                        user_id,
+                        reason: Some("logout".to_string()),
+                        current_version: None,
+                    },
+                    &hub,
+                )
+                .await;
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), close_rx.changed())
+            .await
+            .expect("close must be signalled while eviction is still blocked")
+            .expect("close channel must stay open until the event is applied");
+
+        let signal = close_rx
+            .borrow()
+            .clone()
+            .expect("close signal must be delivered");
+        assert_eq!(4001, signal.code, "logout closes only the session");
+
+        // Stop hanging: the blocked attempt fails and the retry schedule runs.
+        hanging_server.abort();
+        tokio::time::timeout(Duration::from_secs(15), task)
+            .await
+            .expect("eviction retries must complete once Redis stops hanging")
+            .expect("revocation applier task must finish");
     }
 }
