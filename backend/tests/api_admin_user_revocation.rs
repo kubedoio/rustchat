@@ -1,14 +1,16 @@
-//! E2-T7: admin deactivation revokes sessions and bumps the token version.
+//! Admin deactivation and soft deletion revoke sessions and bump the token
+//! version.
 //!
 //! Exercises the v1 admin user API against real PostgreSQL and Redis. A
-//! deactivation must be atomic (inactive user, version bump, revoked rows), the
-//! version fence must reach the cache, and the audit trail must name the admin
-//! actor and the deactivated target.
+//! deactivation or soft deletion must be atomic (inactive user, version bump,
+//! revoked rows), the version fence must reach the cache, and the audit trail
+//! must name the admin actor and the deactivated or deleted target.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::StatusCode;
+use rustchat::auth::revocation::{session_cache_key, user_version_cache_key};
 use serde_json::json;
 use tokio::sync::Barrier;
 use tokio::time::{sleep, timeout, Instant};
@@ -159,6 +161,34 @@ async fn token_version(app: &TestApp, user_id: Uuid) -> i64 {
         .expect("read users.token_version")
 }
 
+async fn latest_session_id(app: &TestApp, user_id: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT id FROM user_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("read latest user session id")
+}
+
+async fn cached_session_value(app: &TestApp, sid: Uuid) -> Option<String> {
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    deadpool_redis::redis::cmd("GET")
+        .arg(session_cache_key(sid))
+        .query_async(&mut conn)
+        .await
+        .expect("read cached session value")
+}
+
+async fn cached_token_version(app: &TestApp, user_id: Uuid) -> Option<String> {
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    deadpool_redis::redis::cmd("GET")
+        .arg(user_version_cache_key(user_id))
+        .query_async(&mut conn)
+        .await
+        .expect("read cached token version")
+}
+
 async fn is_active(app: &TestApp, user_id: Uuid) -> bool {
     sqlx::query_scalar("SELECT is_active FROM users WHERE id = $1")
         .bind(user_id)
@@ -168,6 +198,10 @@ async fn is_active(app: &TestApp, user_id: Uuid) -> bool {
 }
 
 async fn session_revocation_counts(app: &TestApp, user_id: Uuid) -> (i64, i64) {
+    session_revocation_counts_for(app, user_id, "deactivate").await
+}
+
+async fn session_revocation_counts_for(app: &TestApp, user_id: Uuid, reason: &str) -> (i64, i64) {
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions WHERE user_id = $1")
         .bind(user_id)
         .fetch_one(&app.db_pool)
@@ -179,14 +213,31 @@ async fn session_revocation_counts(app: &TestApp, user_id: Uuid) -> (i64, i64) {
         FROM user_sessions
         WHERE user_id = $1
           AND revoked_at IS NOT NULL
-          AND revoked_reason = 'deactivate'
+          AND revoked_reason = $2
         "#,
     )
     .bind(user_id)
+    .bind(reason)
     .fetch_one(&app.db_pool)
     .await
     .expect("count revoked session rows");
     (total, revoked)
+}
+
+async fn is_deleted(app: &TestApp, user_id: Uuid) -> bool {
+    sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&app.db_pool)
+        .await
+        .expect("read users.deleted_at")
+}
+
+async fn deletion_metadata(app: &TestApp, user_id: Uuid) -> (Option<Uuid>, Option<String>) {
+    sqlx::query_as("SELECT deleted_by, delete_reason FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&app.db_pool)
+        .await
+        .expect("read users.deletion metadata")
 }
 
 async fn deactivate_audit_count(app: &TestApp, actor_id: Uuid, target_id: Uuid) -> i64 {
@@ -225,6 +276,49 @@ async fn reactivate_audit_count(app: &TestApp, actor_id: Uuid, target_id: Uuid) 
     .fetch_one(&app.db_pool)
     .await
     .expect("count reactivation audit rows")
+}
+
+async fn soft_delete_audit_count(
+    app: &TestApp,
+    actor_id: Uuid,
+    target_id: Uuid,
+    reason: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM audit_logs
+        WHERE actor_user_id = $1
+          AND action = 'user.soft_delete'
+          AND target_type = 'user'
+          AND target_id = $2
+          AND metadata->>'reason' = $3
+          AND metadata ? 'username'
+          AND metadata ? 'email'
+        "#,
+    )
+    .bind(actor_id)
+    .bind(target_id)
+    .bind(reason)
+    .fetch_one(&app.db_pool)
+    .await
+    .expect("count user.soft_delete audit rows")
+}
+
+async fn delete_admin_user_request(
+    app: &TestApp,
+    token: &str,
+    subject: Uuid,
+    confirm: &str,
+    reason: Option<&str>,
+) -> reqwest::Response {
+    app.api_client
+        .delete(format!("{}/api/v1/admin/users/{}", app.address, subject))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"confirm": confirm, "reason": reason}))
+        .send()
+        .await
+        .expect("delete admin user request")
 }
 
 fn failure_function(row_id: Uuid) -> String {
@@ -836,5 +930,294 @@ async fn concurrent_admin_deactivations_are_serialized() {
         1,
         active_system_admin_count(&app).await,
         "exactly one active system admin remains"
+    );
+}
+
+#[tokio::test]
+async fn admin_soft_delete_revokes_sessions_and_writes_audit() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "deladmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "deltarget").await;
+    let first = v4_login(&app, &target).await;
+    let second = v4_login(&app, &target).await;
+    assert_eq!(StatusCode::OK, get_me_status(&app, &first).await);
+    assert_eq!(StatusCode::OK, get_me_status(&app, &second).await);
+
+    let version_before = token_version(&app, target.id).await;
+    let reason = "policy violation";
+
+    let response =
+        delete_admin_user_request(&app, &admin_token, target.id, &target.email, Some(reason)).await;
+    assert_eq!(StatusCode::OK, response.status());
+    let body: serde_json::Value = response.json().await.expect("delete JSON");
+    assert_eq!(body["status"], "deleted");
+    assert_eq!(body["user_id"], target.id.to_string());
+    assert!(
+        body["deleted_at"].is_string(),
+        "response reports the committed deleted_at"
+    );
+    assert_eq!(
+        body["token_version"].as_i64(),
+        Some(version_before + 1),
+        "response reports the new token version"
+    );
+
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &first).await,
+        "first target token is revoked"
+    );
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &second).await,
+        "second target token is revoked"
+    );
+
+    assert!(!is_active(&app, target.id).await, "target is inactive");
+    assert!(is_deleted(&app, target.id).await, "target is soft-deleted");
+    assert_eq!(
+        (Some(admin.id), Some(reason.to_string())),
+        deletion_metadata(&app, target.id).await,
+        "deleter and reason are recorded"
+    );
+    assert_eq!(
+        version_before + 1,
+        token_version(&app, target.id).await,
+        "token version is incremented exactly once"
+    );
+
+    let (total, revoked) = session_revocation_counts_for(&app, target.id, "delete").await;
+    assert!(total >= 2, "both logins created session rows");
+    assert_eq!(
+        total, revoked,
+        "every target session row is revoked with reason=delete"
+    );
+
+    assert_eq!(
+        1,
+        soft_delete_audit_count(&app, admin.id, target.id, reason).await,
+        "actor, action, target, username/email, and reason are recorded"
+    );
+}
+
+#[tokio::test]
+async fn soft_delete_rejects_warm_cached_session_immediately() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "cacheadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "cachetarget").await;
+    let target_token = v4_login(&app, &target).await;
+    let version_before = token_version(&app, target.id).await;
+    let sid = latest_session_id(&app, target.id).await;
+
+    // The first authenticated request populates `sess:{sid}` and
+    // `uver:{user_id}` for up to the 60s auth cache TTL.
+    assert_eq!(
+        StatusCode::OK,
+        get_me_status(&app, &target_token).await,
+        "member request succeeds and warms the auth cache"
+    );
+    assert_eq!(
+        Some(target.id.to_string()),
+        cached_session_value(&app, sid).await,
+        "the warm-up request cached the session under sess:{{sid}}"
+    );
+    assert_eq!(
+        Some(version_before.to_string()),
+        cached_token_version(&app, target.id).await,
+        "the warm-up request cached the old token version"
+    );
+
+    let response = delete_admin_user_request(
+        &app,
+        &admin_token,
+        target.id,
+        &target.email,
+        Some("cache fence"),
+    )
+    .await;
+    assert_eq!(StatusCode::OK, response.status());
+
+    assert_eq!(
+        Some((version_before + 1).to_string()),
+        cached_token_version(&app, target.id).await,
+        "the published fence moved the cached token version"
+    );
+
+    // No sleep: the version fence published with the new token version must
+    // reject the still-warm positive cache entry right away.
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &target_token).await,
+        "warm cached session is rejected immediately after deletion"
+    );
+}
+
+#[tokio::test]
+async fn last_active_system_admin_cannot_be_deleted() {
+    let app = spawn_app().await;
+    let caller = register_member(&app, "dellastcaller").await;
+    promote_to_system_admin(&app, caller.id).await;
+    let caller_token = v4_login(&app, &caller).await;
+
+    let target = register_member(&app, "dellasttarget").await;
+    promote_to_system_admin(&app, target.id).await;
+    let target_version = token_version(&app, target.id).await;
+
+    // Leave the target as the only active system_admin while the caller's
+    // signed token still carries system_admin for `require_global_admin`.
+    set_role(&app, caller.id, "member").await;
+
+    let response =
+        delete_admin_user_request(&app, &caller_token, target.id, &target.email, None).await;
+    assert_eq!(
+        StatusCode::CONFLICT,
+        response.status(),
+        "the handler's last-global-admin pre-check refuses the delete"
+    );
+    assert!(is_active(&app, target.id).await, "target stays active");
+    assert!(!is_deleted(&app, target.id).await, "target stays undeleted");
+    assert_eq!(
+        target_version,
+        token_version(&app, target.id).await,
+        "refused delete must not bump the version"
+    );
+
+    // A multi-role string bypasses the handler's exact-equality pre-check, so
+    // the repository guard must apply the same role matching as deactivation.
+    set_role(&app, target.id, "member, system_admin").await;
+    let response =
+        delete_admin_user_request(&app, &caller_token, target.id, &target.email, None).await;
+    assert_eq!(StatusCode::FORBIDDEN, response.status());
+    let body: serde_json::Value = response.json().await.expect("last-admin JSON");
+    let message = body["error"]["message"]
+        .as_str()
+        .expect("error message is a string");
+    assert!(
+        message.contains("last active system administrator"),
+        "clear last-admin message, got: {message}"
+    );
+    assert!(is_active(&app, target.id).await, "target stays active");
+    assert!(!is_deleted(&app, target.id).await, "target stays undeleted");
+    assert_eq!(
+        target_version,
+        token_version(&app, target.id).await,
+        "refused delete must not bump the version"
+    );
+}
+
+#[tokio::test]
+async fn soft_delete_db_failure_rolls_back() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "delrollbackadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "delrollbacktarget").await;
+    let target_token = v4_login(&app, &target).await;
+    assert_eq!(StatusCode::OK, get_me_status(&app, &target_token).await);
+    let version_before = token_version(&app, target.id).await;
+
+    install_revocation_failure(&app, target.id).await;
+    let response = delete_admin_user_request(
+        &app,
+        &admin_token,
+        target.id,
+        &target.email,
+        Some("rollback"),
+    )
+    .await;
+    drop_revocation_failure(&app, target.id).await;
+
+    assert_eq!(
+        StatusCode::SERVICE_UNAVAILABLE,
+        response.status(),
+        "transaction failure is reported as 503"
+    );
+    assert!(
+        is_active(&app, target.id).await,
+        "user row update rolled back"
+    );
+    assert!(
+        !is_deleted(&app, target.id).await,
+        "soft delete rolled back atomically"
+    );
+    assert_eq!(
+        (None, None),
+        deletion_metadata(&app, target.id).await,
+        "deleter and reason rolled back"
+    );
+    assert_eq!(
+        version_before,
+        token_version(&app, target.id).await,
+        "version bump rolled back"
+    );
+    let (_, revoked) = session_revocation_counts_for(&app, target.id, "delete").await;
+    assert_eq!(0, revoked, "no session row was revoked");
+    assert_eq!(
+        0,
+        soft_delete_audit_count(&app, admin.id, target.id, "rollback").await,
+        "rolled-back deletions are not audited"
+    );
+    assert_eq!(
+        StatusCode::OK,
+        get_me_status(&app, &target_token).await,
+        "the old bearer survives the rollback"
+    );
+}
+
+#[tokio::test]
+async fn soft_delete_publish_failure_is_503_and_audited() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "delpubfailadmin").await;
+    promote_to_system_admin(&app, admin.id).await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "delpubfailtarget").await;
+    let target_token = v4_login(&app, &target).await;
+    assert_eq!(StatusCode::OK, get_me_status(&app, &target_token).await);
+    let version_before = token_version(&app, target.id).await;
+
+    // Closing the pool makes only the publish step fail; the database still
+    // commits the deletion and the audit row.
+    app.redis_pool.close();
+
+    let response = delete_admin_user_request(
+        &app,
+        &admin_token,
+        target.id,
+        &target.email,
+        Some("publish failure"),
+    )
+    .await;
+    assert_eq!(
+        StatusCode::SERVICE_UNAVAILABLE,
+        response.status(),
+        "publish failure must not be reported as 200 or 500"
+    );
+
+    assert!(!is_active(&app, target.id).await, "deletion committed");
+    assert!(is_deleted(&app, target.id).await, "deletion committed");
+    assert_eq!(
+        version_before + 1,
+        token_version(&app, target.id).await,
+        "version bump committed"
+    );
+    let (total, revoked) = session_revocation_counts_for(&app, target.id, "delete").await;
+    assert_eq!(total, revoked, "session revocation committed");
+    assert_eq!(
+        1,
+        soft_delete_audit_count(&app, admin.id, target.id, "publish failure").await,
+        "the audit row exists even though the request returned 503"
+    );
+    assert_eq!(
+        StatusCode::UNAUTHORIZED,
+        get_me_status(&app, &target_token).await,
+        "database revocation still stops the token when Redis is unavailable"
     );
 }

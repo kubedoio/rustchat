@@ -234,6 +234,67 @@ pub async fn deactivate_admin_user(
     Ok(new_version)
 }
 
+/// Soft delete an admin-managed user, bump their token version, revoke every
+/// session, record the audit entry, and publish the version fence.
+///
+/// Mirrors [`deactivate_admin_user`]: the database write is durable before any
+/// of the follow-up work runs, and the audit is attempted *before* publishing
+/// so a publish failure (reported as 503) can never leave a committed deletion
+/// unaudited. Audit failure stays warn-only. Without the version fence a warm
+/// `sess:{sid}` entry could keep accepting the deleted user's token for up to
+/// the 60s auth cache TTL on other nodes; a database failure is mapped to 503
+/// because the whole transaction rolled back and the request is safe to retry.
+/// Returns the committed row and the new token version for the response.
+pub async fn soft_delete_admin_user(
+    state: &AppState,
+    actor_user_id: Uuid,
+    target_user_id: Uuid,
+    reason: Option<&str>,
+) -> Result<(crate::models::User, i64), AppError> {
+    let (deleted_user, new_version) = AdminRepository::new(&state.db)
+        .soft_delete_user_and_revoke_sessions(target_user_id, actor_user_id, reason)
+        .await
+        .map_err(|error| match error {
+            AppError::Database(error) => {
+                tracing::error!(%error, "user deletion transaction failed");
+                AppError::ServiceUnavailable("user deletion unavailable".to_string())
+            }
+            other => other,
+        })?;
+
+    if let Err(error) = audit(
+        &state.db,
+        Some(actor_user_id),
+        AuditAction::UserSoftDelete,
+        "user",
+        Some(target_user_id),
+        json!({
+            "username": deleted_user.username,
+            "email": deleted_user.email,
+            "reason": reason,
+        }),
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to record user.soft_delete audit entry");
+    }
+
+    publish_revoke(
+        &state.redis,
+        Uuid::new_v4(),
+        target_user_id,
+        "delete",
+        Some(new_version),
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "failed to publish deletion revocation");
+        AppError::ServiceUnavailable("session revocation unavailable".to_string())
+    })?;
+
+    Ok((deleted_user, new_version))
+}
+
 /// Publish the `auth:revoke` fence after a password transaction committed.
 ///
 /// The version bump and row revocation committed with the password write; this

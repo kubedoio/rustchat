@@ -91,6 +91,77 @@ async fn websocket_deactivation_closes_with_4002() {
 }
 
 #[tokio::test]
+async fn websocket_soft_delete_closes_with_4003_and_blocks_new_handshake() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Delete Org").await;
+    let (_admin_token, admin_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_delete_admin",
+        "ws_delete_admin@example.com",
+    )
+    .await;
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE id = $1")
+        .bind(admin_id)
+        .execute(&app.db_pool)
+        .await
+        .expect("promote admin");
+    // Re-login so the signed token carries the new role.
+    let admin_token = login_v4(&app, "ws_delete_admin@example.com").await;
+
+    let target_email = "ws_delete_target@example.com";
+    let (target_token, target_id) =
+        register_and_login(&app, org_id, "ws_delete_target", target_email).await;
+    let (other_token, _other_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_delete_other",
+        "ws_delete_other@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&target_token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+    let mut other_ws = app.connect_ws_v4(&other_token).await;
+    app.wait_for_event(&mut other_ws, "hello", 5000).await;
+
+    let response = app
+        .api_client
+        .delete(format!("{}/api/v1/admin/users/{}", app.address, target_id))
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .json(&json!({"confirm": target_email, "reason": "websocket lifecycle"}))
+        .send()
+        .await
+        .expect("delete request");
+    assert_eq!(StatusCode::OK, response.status());
+
+    // Deletion publishes a version fence (`current_version` is set), which
+    // close_action maps to 4003 for every session of the user; deactivation
+    // uses its reason-specific 4002 path instead.
+    assert_eq!(
+        Some(4003),
+        wait_for_close_code(&mut ws, 5000).await,
+        "soft deletion must close the target socket with 4003"
+    );
+    assert!(
+        wait_for_close_code(&mut other_ws, 1500).await.is_none(),
+        "an unrelated user's socket must stay open"
+    );
+
+    // The deleted user's token cannot complete a new handshake: no hello.
+    let mut rejected = app.connect_ws_v4(&target_token).await;
+    let hello = wait_for_possible_event(&mut rejected, "hello", 1500).await;
+    assert!(
+        hello.is_none(),
+        "a deleted user's session must be rejected before hello"
+    );
+    let _ = rejected.close(None).await;
+
+    let _ = other_ws.close(None).await;
+}
+
+#[tokio::test]
 async fn websocket_logout_closes_with_4001_and_blocks_new_handshake() {
     let app = spawn_app().await;
 
