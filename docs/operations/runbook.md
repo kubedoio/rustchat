@@ -545,51 +545,208 @@ docker exec <frontend-container> id
 
 If the container is running as `root`, check `docker/frontend.Dockerfile` for the `USER rustchat` directive and rebuild the image.
 
-### Backup Procedures
+### Backup and Restore
+
+The canonical procedure — daily job, retention, encryption, off-site copy and
+verification requirements — is [Backup and Restore](../admin/backup-restore.md).
+This section is the operational summary.
+
+**Declared targets.** RPO **24 hours**, conditional on the daily job running
+**both** the database dump and the object mirror; RTO **1 hour** for the
+procedure below with the backup set already reachable from the recovery host.
+Compose ships no scheduler: the 24-hour RPO holds only while the operator's
+daily job succeeds, so alert when its `last-success` marker is older than 26
+hours. PITR is **operator-supplied** (WAL archiving, `wal_level`, base backups,
+retention) and **not shipped**; do not claim a recovery point better than the
+last dump.
+
+**Reach the data services on the Compose network.** `docker-compose.prod.yml`
+publishes only the frontend (`8080`) and calls media (`8443`) ports; PostgreSQL
+and RustFS have no host port and are reachable only as `postgres:5432` and
+`http://rustfs:9000`. Host-side `psql`/`mc` against `localhost` will not connect,
+so run the object commands in a one-off client container on that network
+(`docker compose exec` already enters the database container). From
+`/opt/rustchat`, with the deployment variables exported:
 
 ```bash
-# Database backup (custom format — the format the restore procedure and the
-# CI backup/restore check below are validated against)
-pg_dump -Fc "$RUSTCHAT_DATABASE_URL" -f rustchat_backup_$(date +%Y%m%d).dump
-
-# Redis backup (if using persistence)
-redis-cli BGSAVE
-
-# Configuration backup
-cp .env .env.backup_$(date +%Y%m%d)
+cd /opt/rustchat
+set -a; . ./.env; set +a     # interactive shell only; the scheduler loads .env itself
+export NETWORK="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}_default"
+export CLIENT_IMAGE="pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
+export S3_ENDPOINT_INTERNAL="http://rustfs:9000"
+export BUCKET="${RUSTCHAT_S3_BUCKET:-rustchat-uploads}"
+# Confirm the names if the directory is not the Compose project name:
+docker compose -f docker-compose.prod.yml ps
+docker network ls | grep -F _default
 ```
+
+Inside the network the S3 endpoint is the `rustfs` service, **not** the
+browser-facing `RUSTCHAT_S3_ENDPOINT` from `.env`. The client image contains
+`psql`/`pg_dump`/`pg_restore` but no `mc`, so bind-mount the pinned host client.
+
+**Back up both legs**, paired under one timestamp:
+
+```bash
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+
+# 1. Database: custom format — the format the restore procedure and the
+#    backup/restore drills are validated against.
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_dump -U rustchat -Fc -d rustchat > "rustchat-${STAMP}.dump"
+test -s "rustchat-${STAMP}.dump"
+
+# 2. Objects: pinned mc inside the Compose network, path-style addressing.
+docker run --rm --network "$NETWORK" \
+  -v "/backups/rustchat/objects/${STAMP}:/backup" \
+  -v "$(command -v mc):/usr/local/bin/mc:ro" \
+  -e RUSTCHAT_S3_ENDPOINT="$S3_ENDPOINT_INTERNAL" \
+  -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
+  -e BUCKET="$BUCKET" \
+  --entrypoint bash "$CLIENT_IMAGE" -c '
+    set -euo pipefail
+    mc alias set rustfs "$RUSTCHAT_S3_ENDPOINT" "$RUSTCHAT_S3_ACCESS_KEY" \
+      "$RUSTCHAT_S3_SECRET_KEY" --api S3v4 --path on
+    mc mirror --overwrite "rustfs/${BUCKET}" "/backup/${BUCKET}"
+  '
+
+# 3. Record the dump checksum, then copy both legs off-site (host-side mc to
+#    the https:// off-site alias: same pairing, outside this failure domain).
+sha256sum "rustchat-${STAMP}.dump" > "rustchat-${STAMP}.dump.sha256"
+mc cp "rustchat-${STAMP}.dump" "offsite/rustchat-db/"
+mc mirror --overwrite "/backups/rustchat/objects/${STAMP}/${BUCKET}" \
+  "offsite/rustchat-objects/${BUCKET}"
+
+# 4. Redis needs no backup (cache/sessions/pub-sub rebuild from PostgreSQL).
+# 5. Back up .env, TLS keys and reverse-proxy config through your secret
+#    manager — never inside the object bucket.
+```
+
+Cron does not inherit Compose's `.env` (Compose reads it for containers; it does
+not export it to the scheduler), so the daily job must load it explicitly:
+systemd `EnvironmentFile=/opt/rustchat/.env`, or a `chmod 700` wrapper doing
+`set -a; . /opt/rustchat/.env; set +a`. `.env` holds the Postgres password and
+S3/JWT keys — keep it mode 600. Retention, encryption (encrypted volume at rest,
+`https://`/SSH in transit, never `mc --insecure`) and the off-site copy
+requirement are defined in the admin guide; the sample daily job there enforces
+14 local days and writes a `last-success` marker (alert at 26 hours). An empty
+bucket is a valid snapshot: the job records `object_count=0` and still succeeds.
 
 ### Restore Procedure and Verification
 
-Restore the custom-format dump into a **fresh database**, never over the
-live one:
+Restore in this order: **database → objects → reference verification**, with the
+application still stopped. Restore the custom-format dump into a **fresh
+database**, never over the live one:
 
 ```bash
-# 1. Create the target database
-createdb -T template0 rustchat_restored
+# NETWORK, CLIENT_IMAGE, S3_ENDPOINT_INTERNAL and BUCKET are exported above.
 
-# 2. Restore the dump
-pg_restore --no-owner --no-privileges -d rustchat_restored rustchat_backup_YYYYMMDD.dump
+# 0. Start only the dependencies and wait for their healthchecks; keep
+#    backend/frontend/push-proxy stopped.
+docker compose -f docker-compose.prod.yml up -d --wait postgres rustfs
 
-# 3. Point the deployment at the restored database (or rename it into place
-#    during a maintenance window), then restart the backend.
+# 1. Database: recreate empty from template0 and restore the dump.
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'rustchat' AND pid <> pg_backend_pid();"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c "DROP DATABASE IF EXISTS rustchat;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U rustchat -d postgres -c \
+  "CREATE DATABASE rustchat OWNER rustchat TEMPLATE template0;"
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U rustchat -d rustchat --no-owner --no-privileges --exit-on-error \
+  < rustchat-YYYYMMDDTHHMMSSZ.dump
+
+# 2. Objects: restore the snapshot with the SAME timestamp as the dump; create
+#    the bucket first, as the drill scripts do.
+docker run --rm --network "$NETWORK" \
+  -v "/backups/rustchat/objects:/backup:ro" \
+  -v "$(command -v mc):/usr/local/bin/mc:ro" \
+  -e RUSTCHAT_S3_ENDPOINT="$S3_ENDPOINT_INTERNAL" \
+  -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
+  -e BUCKET="$BUCKET" -e SNAPSHOT="YYYYMMDDTHHMMSSZ" \
+  --entrypoint bash "$CLIENT_IMAGE" -c '
+    set -euo pipefail
+    mc alias set rustfs "$RUSTCHAT_S3_ENDPOINT" "$RUSTCHAT_S3_ACCESS_KEY" \
+      "$RUSTCHAT_S3_SECRET_KEY" --api S3v4 --path on
+    mc mb --ignore-existing "rustfs/${BUCKET}"
+    mc mirror --overwrite "/backup/${SNAPSHOT}/${BUCKET}" "rustfs/${BUCKET}"
+  '
+
+# 3. Reference verification: every files row must have its object. The client
+#    image has no jq, so key extraction runs on the host.
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U rustchat -d rustchat -Atc "SELECT key FROM files ORDER BY key" \
+  > /tmp/files-keys.txt
+docker run --rm --network "$NETWORK" \
+  -v "$(command -v mc):/usr/local/bin/mc:ro" \
+  -e RUSTCHAT_S3_ENDPOINT="$S3_ENDPOINT_INTERNAL" \
+  -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
+  -e BUCKET="$BUCKET" \
+  --entrypoint bash "$CLIENT_IMAGE" -c '
+    mc alias set rustfs "$RUSTCHAT_S3_ENDPOINT" "$RUSTCHAT_S3_ACCESS_KEY" \
+      "$RUSTCHAT_S3_SECRET_KEY" --api S3v4 --path on >/dev/null
+    mc ls --recursive --json "rustfs/${BUCKET}"
+  ' > /tmp/object-keys.json
+jq -r '.key' /tmp/object-keys.json | sort > /tmp/object-keys.txt
+comm -23 /tmp/files-keys.txt /tmp/object-keys.txt   # must print nothing
+
+# 4. Prove the whole path: both drills run in the client container and install
+#    their own pinned mc (full commands: admin guide, Verification requirements).
+docker run --rm --network "$NETWORK" \
+  -v "$PWD:/work:ro" -w /work \
+  -e PGHOST=postgres -e PGPORT=5432 -e PGUSER=rustchat \
+  -e PGPASSWORD="$POSTGRES_PASSWORD" \
+  -e RUSTCHAT_S3_ENDPOINT="$S3_ENDPOINT_INTERNAL" \
+  -e RUSTCHAT_S3_BUCKET="$BUCKET" \
+  -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
+  --entrypoint bash "$CLIENT_IMAGE" \
+  scripts/backup-restore-check.sh --with-objects
+docker run --rm --network "$NETWORK" \
+  -v "$PWD:/work:ro" -w /work \
+  -e PGHOST=postgres -e PGPORT=5432 -e PGUSER=rustchat \
+  -e PGPASSWORD="$POSTGRES_PASSWORD" \
+  -e RUSTCHAT_S3_ENDPOINT="$S3_ENDPOINT_INTERNAL" \
+  -e RUSTCHAT_S3_BUCKET="$BUCKET" \
+  -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
+  --entrypoint bash "$CLIENT_IMAGE" \
+  scripts/dr-consistency-check.sh
+
+# 5. Start the stack and wait for readiness.
+docker compose -f docker-compose.prod.yml up -d
+until curl -fsS http://localhost:8080/api/v1/health/ready >/dev/null; do sleep 2; done
 ```
 
-This exact path (custom-format `pg_dump -Fc` → `pg_restore` into a fresh
-database) is continuously verified in CI: the **Backup Restore** job runs
-`scripts/backup-restore-check.sh` on every change to the schema or the
-script. It applies all migrations, seeds representative data, dumps,
-restores into a fresh database, and asserts that schema objects (tables,
-columns, indexes, constraints, sequences, views, triggers, enums,
-extensions, functions), sqlx migration bookkeeping, row counts, content
-checksums, and referential integrity are all identical after the round
-trip. A green run is standing evidence that the backup format restores
-cleanly for the current schema.
+Both drills create their own scratch database and write only under a unique
+prefix in the bucket they are pointed at (`drills/e5-t5a-<pid>-<timestamp>/` or
+`dr-drill/<pid>/`), removing it on exit — `backup-restore-check.sh` warns if
+cleanup fails, while `dr-consistency-check.sh` ignores teardown errors, so check
+for a leftover `dr-drill/` prefix after an interrupted run. They never open the
+live `rustchat` database or modify an
+existing object, but the writes are real and transient, so prefer a dedicated
+drill/backup bucket. Both need the deployment's `RUSTCHAT_S3_*` variables; they
+install their own pinned `mc` (or use `RUSTCHAT_MC_BIN`, mounted into the
+client container).
+
+Recovery evidence covers both legs. `Backup Restore` in `ci.yml`
+(path-filtered) runs the database-free drill tests and
+`scripts/backup-restore-check.sh --with-objects`; the nightly `DR Drill` runs
+`scripts/dr-consistency-check.sh` on every scheduled `main` run; release
+`Restore Evidence (P006)` runs `--with-objects` on the exact tagged commit. The
+database leg proves schema objects (tables, columns, indexes, constraints,
+sequences, views, triggers, enums, extensions, functions), sqlx migration
+bookkeeping, row counts, content checksums and referential integrity; the object
+leg proves the seeded object's size, sha256 and `files` row survive the round
+trip. A measured local run (2026-12-14, PostgreSQL 16.16 + digest-pinned RustFS
+1.0.0-alpha.99 + pinned `mc`) recorded 6/6 checks in `scripts/dr-consistency-check.sh`
+and `ALL CHECKS PASSED` for `scripts/backup-restore-check.sh --with-objects`;
+see the [admin guide](../admin/backup-restore.md#measured-drill-result-2026-12-14).
 
 After any manual restore, run the same verification against the restored
 database by diffing a fresh dump of it against a dump taken before the
 incident, or re-run `scripts/backup-restore-check.sh` (it never touches
 `DATABASE_URL`; see its header for connection variables).
+
 ### AI Agent Maintenance
 
 ```bash
