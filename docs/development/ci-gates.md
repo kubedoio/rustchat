@@ -129,13 +129,20 @@ member fails the aggregate (RI-C01). The required merge contexts do not change.
 ### Image scan barrier (release, promotion, diagnostic publish)
 
 `docker-build-push.yml` exposes a `scan` input (boolean, default `false`). Its
-`build` matrix pushes each platform by digest only; a new `security` job needs
-the whole `build` matrix and scans every `repository@sha256:<digest>` for all
-three services with a pinned, checksum-verified Trivy release and
+`build` matrix pushes each platform by digest only; a new `security` job reuses
+the same platform-inclusive matrix (one scan per service × platform), needs the
+whole `build` matrix, and scans each pushed `repository@sha256:<digest>` index
+with a pinned, checksum-verified Trivy release and
 
 ```bash
-trivy image --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed <image>
+trivy image --platform <platform> --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed <image>
 ```
+
+The explicit `--platform` is required: `provenance: mode=max` makes every pushed
+digest an index, so Trivy's default `linux/amd64` resolution cannot find a child
+in the `linux/arm64` index. Each scan job downloads only its own
+`digests-<service>-<platform>` artifact, so the scanned digest and the platform
+argument can never diverge.
 
 `merge` needs `security`, so a HIGH/CRITICAL finding in any service on any
 platform leaves every digest untagged: no release tag, no moving alias and no
@@ -152,6 +159,56 @@ with it.
 default, scan job, barrier, severity, exit code, `--ignore-unfixed`, checksum
 verification, caller opt-in, PR path, OIDC, secret scan membership, gitleaks
 config, image-policy job and aggregate membership) to prove the checker fails.
+The same scripts also enforce the signing guarantees below (staging/deferred
+tags, sign-job permissions and tool pins, signing-time scan, SBOM platform,
+digest signing, attestations, OIDC verification, the signed-services tag
+barrier, digest equality, release wiring and dry-run restrictions), one
+mutation case per rule.
+
+### Image signing and provenance (release and dry run, E5-T2b)
+
+The scan barrier decides *whether* an index may be tagged; signing decides
+*which digest* the tags may name. `docker-build-push.yml` accepts
+`defer_tags` (boolean, default `false`). Its `merge` job always publishes the
+merged multi-arch index under an immutable
+`staging-<run-id>-<attempt>-<service>` tag and uploads a
+`staging-ref-<service>` artifact containing that ref and the registry digest.
+When `defer_tags` is `false` (promotion, diagnostic publish) the caller's tags
+are applied exactly as before; when it is `true` (`release.yml`,
+`release-dry-run.yml`) no caller tag is applied by the build workflow.
+
+`docker-sign.yml` is a reusable workflow (`workflow_call`) with exactly
+`contents: read`, `packages: write` and `id-token: write`. It downloads the
+staging refs and, per service:
+
+- re-scans every concrete platform of the staging index with the pinned Trivy
+  (HIGH/CRITICAL, `--ignore-unfixed`, fail closed);
+- generates an SPDX JSON SBOM with syft from the `linux/amd64` variant;
+- signs the **index digest** (`repo@sha256:...`) keyless with cosign, then
+  attaches SPDX (`--type spdxjson`) and SLSA provenance
+  (`--type slsaprovenance`, predicate built from the GitHub context)
+  attestations;
+- verifies signature and attestations against the GitHub OIDC issuer and this
+  repository's signing workflows.
+
+Tag application is a separate step that first re-checks a `signed-services`
+marker, so it runs only after **every** requested service signed. It applies
+the rendered tags with `crane tag`, asserts `crane digest repo:<tag>` equals
+the signed index digest, and re-runs `cosign verify`/`verify-attestation` on
+each final tag. SBOMs, digests and verification logs are uploaded as
+`image-security-*`.
+
+`release.yml` therefore passes `scan: true` + `defer_tags: true`; its new
+`image-sign` job owns the semver/alias tag block, and `image-evidence` needs
+`image-sign`. `release-dry-run.yml` (manual dispatch on `github.sha`) runs the
+same build and signing path with exactly one immutable
+`dryrun-<run-id>-<attempt>` tag and cannot create a GitHub Release or move an
+alias.
+
+Neither `image-sign` nor `Release Dry Run` is a pull-request gate or a member
+of `CI Complete`; the required contexts are unchanged. `docker-build-push.yml`
+never requests OIDC, so callers that do not sign keep their existing permission
+ceiling.
 
 ### Compatibility gate
 
@@ -228,7 +285,7 @@ sources:
 | Step | Guard |
 |---|---|
 | `actionlint -no-color` | GitHub Actions syntax/semantics (`go install ...@v1.7.12`, immutable via the Go module proxy/sumdb) |
-| `scripts/check-alias-policy.sh` | allowlisted `release.yml` / `promote.yml` tag sets plus a repo-wide scan for ungated or dynamic moving release aliases in `tags:` / `flavor:` inputs |
+| `scripts/check-alias-policy.sh` | allowlisted `release.yml` `image-sign` / `release-dry-run.yml` / `promote.yml` tag sets plus a repo-wide scan for ungated or dynamic moving release aliases in `tags:` / `flavor:` inputs |
 | `scripts/test-alias-policy.sh` | positive/negative regression cases for the policy checker itself |
 
 The Release workflow's `validate` job re-runs `scripts/check-alias-policy.sh`
@@ -250,7 +307,8 @@ exact candidate commit. Enforced by `.github/workflows/release.yml`:
 | alias policy (`scripts/check-alias-policy.sh`) | prereleases cannot move `X.Y`/`latest`; promotions serialize |
 | migration upgrade matrix (RI-C07, P006) | empty→HEAD and latest-stable→HEAD readiness |
 | restore evidence (P006) | `Restore Evidence (P006)` in `release.yml` runs `scripts/backup-restore-check.sh` on the exact `v*.*.*` tag regardless of changed paths; image publication and the GitHub Release depend on it |
-| image scan barrier (E5-T2a) | `docker-release` calls `docker-build-push.yml` with `scan: true`; every service platform digest is Trivy-scanned (HIGH/CRITICAL, fixed only) before `merge` creates any tag. `image-evidence` and the GitHub Release depend on `docker-release`, so a failed scan blocks both |
+| image scan barrier (E5-T2a) | `docker-release` calls `docker-build-push.yml` with `scan: true`; every service platform digest is Trivy-scanned (HIGH/CRITICAL, fixed only) before `merge` creates the staging index. A failed scan blocks signing and therefore both `image-evidence` and the GitHub Release |
+| image signing and provenance (E5-T2b) | `docker-release` defers tags; `image-sign` calls `docker-sign.yml`, which re-scans the staged index, signs and attests the index digest keyless, and applies every tag with `crane tag` only after all services verified. `image-evidence` needs `image-sign` and the GitHub Release needs `image-evidence`, so an unsigned or mismatched digest cannot be released. Tags may be applied only when `crane digest` equals the signed index digest and `cosign verify`/`verify-attestation` pass on the final tag |
 | Buzz deterministic compatibility (RI-C08, P007) | **Planned — not yet enforced in the release gate.** No Buzz compatibility job exists in `release.yml` or `ci.yml` at this revision. |
 
 Migration/recovery evidence (RI-C07, P006) is continuously proven by jobs in

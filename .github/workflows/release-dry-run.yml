@@ -1,0 +1,150 @@
+name: Release Dry Run
+
+# Manual rehearsal of the release image pipeline (E5-T2b).
+#
+# It builds the dispatched commit (`github.sha`; there is deliberately no
+# alternate-ref input), runs the Trivy scan barrier, signs and attests the
+# multi-arch index with cosign, and applies exactly one immutable
+# `dryrun-<run-id>-<attempt>` tag per service. It never creates a GitHub
+# Release and never moves a release alias (`X.Y`, `latest`) or a development
+# alias (`main`, `nightly`).
+#
+# Dispatch it from the `main` branch to rehearse what the next `v*.*.*` tag
+# will publish, including the signature/attestation verification the release
+# relies on. This workflow is not a pull-request gate and is not a member of
+# `CI Complete`: the required merge contexts are unchanged.
+
+on:
+  workflow_dispatch:
+
+# Dry-run tags are unique per run and attempt, so concurrent runs cannot
+# collide; no serialization is needed.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and stage images
+    uses: ./.github/workflows/docker-build-push.yml
+    with:
+      push: true
+      # Same barrier the release uses: every platform digest is scanned before
+      # the staged index is created.
+      scan: true
+      # Leave tagging to `image-sign`, which only tags after signing.
+      defer_tags: true
+      runner: ubuntu-latest
+      platforms: linux/amd64,linux/arm64
+      timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+
+  image-sign:
+    name: Sign and tag dry-run images
+    needs: [build]
+    uses: ./.github/workflows/docker-sign.yml
+    with:
+      # The only tag a dry run may create: immutable, run-scoped, and not a
+      # release or development alias.
+      tags: |
+        type=raw,value=dryrun-${{ github.run_id }}-${{ github.run_attempt }}
+      timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      # Keyless signing; granted only to the two signing callers.
+      id-token: write
+
+  evidence:
+    name: Record dry-run digests and verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [image-sign]
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Resolve dry-run identifiers
+        id: dryrun
+        run: |
+          set -euo pipefail
+          tag="dryrun-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          {
+            echo "TAG=${tag}"
+            echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY,,}"
+          } >> "$GITHUB_ENV"
+          echo "TAG=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Download signing evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: image-security-*
+          path: signing
+          merge-multiple: true
+
+      # Records the immutable digest of the dry-run tag (and its per-platform
+      # children) exactly as the release evidence job does, without alias
+      # enforcement: a dry run never owns `X.Y` or `latest`.
+      - name: Record dry-run image digests
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          scripts/record-image-digests.sh \
+            --prefix "${IMAGE_PREFIX}" \
+            --version "${TAG}" \
+            --output "image-digests-${TAG}.txt"
+
+      # The digest the signing job verified must be the digest the dry-run tag
+      # resolves to. A mismatch means the tag moved or was never applied.
+      - name: Verify recorded digests match the signed indexes
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          for service in backend frontend push-proxy; do
+            digest_file="signing/digest-${service}.txt"
+            if [ ! -f "$digest_file" ]; then
+              echo "ERROR: the signing job recorded no digest for ${service}" >&2
+              exit 1
+            fi
+            signed="$(sed -n 's/^digest=//p' "$digest_file")"
+            if ! grep -qF "version tag ${TAG}: ${IMAGE_PREFIX}-${service}@${signed}" \
+                "image-digests-${TAG}.txt"; then
+              echo "ERROR: ${service}:${TAG} does not resolve to the signed index ${signed}" >&2
+              exit 1
+            fi
+            if [ ! -f "signing/verify-final-signature-${service}.log" ]; then
+              echo "ERROR: no final-tag signature verification log for ${service}" >&2
+              exit 1
+            fi
+            echo "${service}: ${IMAGE_PREFIX}-${service}:${TAG} -> ${signed} (verified)"
+          done
+
+      - name: Write dry-run summary
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release dry run"
+            echo ""
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- tags: \`${TAG}\` (immutable, per service)"
+            echo "- scan: Trivy HIGH/CRITICAL before staging; re-scanned before signing"
+            echo "- signing: cosign keyless signature + SPDX and SLSA attestations"
+            echo "- no GitHub Release was created and no alias was moved"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload dry-run evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dryrun-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            image-digests-*.txt
+            signing/*.txt
+            signing/*.log
+            signing/*.spdx.json
+          if-no-files-found: error

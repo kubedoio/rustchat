@@ -42,6 +42,8 @@ MINOR_TAG="type=semver,pattern={{major}}.{{minor}}"
 MINOR_GATED="${MINOR_TAG},enable=${GATE_EXPR}"
 LATEST_TAG="type=raw,value=latest"
 LATEST_GATED="${LATEST_TAG},enable=${GATE_EXPR}"
+# shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
+DRYRUN_TAG='type=raw,value=dryrun-${{ github.run_id }}-${{ github.run_attempt }}'
 
 # ---------- fixture helpers ----------
 
@@ -215,6 +217,22 @@ append_dynamic_alias_job() {
       - uses: ./.github/workflows/docker-build-push.yml
         with:
           tags: ${{ env.EVIL_TAGS }}
+EOF
+}
+
+# Append a job that passes the caller's tag block through (the value the
+# signing workflow's allowlisted renderer accepts). It is still a dynamic value,
+# so outside docker-sign.yml's `sign` job it must be rejected.
+append_dynamic_signature_job() {
+  local file="$1"
+  cat >>"${file}" <<'EOF'
+  alias-policy-signer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ghcr.io/example/image
+          tags: ${{ inputs.tags }}
 EOF
 }
 
@@ -524,16 +542,76 @@ insert_lines_after "${f}/.github/workflows/release.yml" \
 expect_fail "line-split-gate" "a line-split gate expression is rejected" "allowlist"
 
 f="$(new_fixture duplicate-tags-key)"
-# A second YAML `tags:` key in docker-release must fail closed (actionlint also
-# rejects duplicate keys, but the policy check must not depend on it).
-insert_block_before "${f}/.github/workflows/release.yml" "timeout-minutes: 120" \
+# A second YAML `tags:` key in the signing call must fail closed (actionlint
+# also rejects duplicate keys, but the policy check must not depend on it).
+insert_block_before "${f}/.github/workflows/release.yml" "timeout-minutes: 60" \
   "tags: |" "${LATEST_GATED}"
-expect_fail "duplicate-tags-key" "a duplicated tags: key in docker-release is rejected" "exactly one tags: block"
+expect_fail "duplicate-tags-key" "a duplicated tags: key in release image-sign is rejected" "exactly one tags: block"
 
 f="$(new_fixture folded-tags-block)"
 # Folded scalars hide per-line tag structure; require an explicit literal block.
 mutate_line "${f}/.github/workflows/release.yml" "tags: |" "tags: >"
-expect_fail "folded-tags-block" "a folded (>) docker-release tags block is rejected" "folded"
+expect_fail "folded-tags-block" "a folded (>) release image-sign tags block is rejected" "folded"
+
+# ---------- E5-T2b: release/dry-run/signing tag policy ----------
+
+f="$(new_fixture release-extra-tag)"
+# The release allowlist has no room for an extra emitter next to the gated
+# lines, even an immutable-looking one.
+insert_lines_after "${f}/.github/workflows/release.yml" "${LATEST_GATED}" \
+  "type=raw,value=0.6"
+expect_fail "release-extra-tag" "an extra tag in the release image-sign block is rejected" "allowlist"
+
+f="$(new_fixture release-docker-release-latest)"
+# The release tags moved to the signing call; a `tags:` block added back to
+# docker-release must not be able to emit `latest` unsigned/unattested.
+insert_block_before "${f}/.github/workflows/release.yml" "timeout-minutes: 120" \
+  "tags: |" "type=raw,value=latest"
+expect_fail "release-docker-release-latest" "a latest tag added back to docker-release is rejected" "moving release alias"
+
+f="$(new_fixture dryrun-alias)"
+# A dry run may only publish its immutable dryrun-<run>-<attempt> tag.
+mutate_line "${f}/.github/workflows/release-dry-run.yml" "${DRYRUN_TAG}" "${LATEST_TAG}"
+expect_fail "dryrun-alias" "an alias in the dry-run tag block is rejected" "allowlist"
+
+f="$(new_fixture dryrun-extra-tag)"
+insert_lines_after "${f}/.github/workflows/release-dry-run.yml" "${DRYRUN_TAG}" \
+  "type=raw,value=dryrun-extra"
+expect_fail "dryrun-extra-tag" "an extra tag in the dry-run block is rejected" "allowlist"
+
+f="$(new_fixture dryrun-gated-minor)"
+mutate_line "${f}/.github/workflows/release-dry-run.yml" "${DRYRUN_TAG}" "${MINOR_GATED}"
+expect_fail "dryrun-gated-minor" "a rolling X.Y tag in the dry-run block is rejected" "allowlist"
+
+f="$(new_fixture signer-renderer-overridden)"
+# The signing workflow may only pass the caller's tag block through; any other
+# dynamic value could render an alias.
+mutate_line "${f}/.github/workflows/docker-sign.yml" \
+  "tags: \${{ inputs.tags }}" "tags: \${{ env.EVIL_TAGS }}"
+expect_fail "signer-renderer-overridden" "an overridden signing renderer is rejected" "may only render"
+
+f="$(new_fixture signer-renderer-removed)"
+remove_line "${f}/.github/workflows/docker-sign.yml" "tags: \${{ inputs.tags }}"
+expect_fail "signer-renderer-removed" "a missing signing renderer is rejected" "expected exactly one"
+
+f="$(new_fixture signer-renderer-elsewhere)"
+# The passthrough exception is limited to docker-sign.yml's sign job: the same
+# dynamic value in another workflow is still rejected.
+append_dynamic_signature_job "${f}/.github/workflows/release.yml"
+expect_fail "signer-renderer-elsewhere" "the passthrough wrapper outside docker-sign.yml is rejected" "dynamic tags value"
+
+f="$(new_fixture dynamic-tags-in-signer-file)"
+# Even inside docker-sign.yml the exception is job-scoped: a second job with a
+# dynamic tags value is rejected.
+append_dynamic_signature_job "${f}/.github/workflows/docker-sign.yml"
+expect_fail "dynamic-tags-in-signer-file" "a dynamic tags value in another docker-sign job is rejected" "dynamic tags value"
+
+f="$(new_fixture signer-input-default-latest)"
+# A `tags` workflow_call default in docker-sign.yml would be rendered by the
+# passthrough exception, so a moving default must fail closed.
+insert_block_before "${f}/.github/workflows/docker-sign.yml" "description: >-" \
+  "default: |" "type=raw,value=latest"
+expect_fail "signer-input-default-latest" "a moving tags default in docker-sign is rejected" "moving release alias"
 
 f="$(new_fixture promote-no-concurrency)"
 remove_line "${f}/.github/workflows/promote.yml" "concurrency:"
@@ -626,6 +704,23 @@ f="$(new_fixture ref-pr-tag)"
 # `type=ref,event=pr` is a per-PR immutable tag; only branch refs move aliases.
 append_metadata_tag_job "${f}/.github/workflows/release.yml" "type=ref,event=pr"
 expect_pass "ref-pr-tag" "a PR ref tag in another job is still allowed"
+
+f="$(new_fixture signer-renderer-comments)"
+# Comments around the passthrough renderer must neither hide it (removal) nor
+# be mistaken for a second renderer.
+insert_before_line "${f}/.github/workflows/docker-sign.yml" \
+  "tags: \${{ inputs.tags }}" "# decoy comment: tags: \${{ env.EVIL_TAGS }}"
+mutate_line "${f}/.github/workflows/docker-sign.yml" \
+  "tags: \${{ inputs.tags }}" \
+  "tags: \${{ inputs.tags }}  # passthrough from the allowlisted caller"
+expect_pass "signer-renderer-comments" "comments around the signing renderer do not break it"
+
+f="$(new_fixture dryrun-attribute-order)"
+# The dry-run allowlist normalises attribute order like the release one.
+# shellcheck disable=SC2016  # Literal workflow expression, not shell expansion.
+mutate_line "${f}/.github/workflows/release-dry-run.yml" "${DRYRUN_TAG}" \
+  'value=dryrun-${{ github.run_id }}-${{ github.run_attempt }},type=raw'
+expect_pass "dryrun-attribute-order" "reordered dry-run tag attributes pass"
 
 # ---------- totals ----------
 
