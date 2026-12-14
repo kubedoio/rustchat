@@ -32,7 +32,7 @@ stack is the separate `docker-compose.yml` file, which builds from source.
 | `rustfs` | none | `http://rustfs:9000` on the Compose network |
 | `push-proxy` | none | Optional, profile `push`; `http://push-proxy:3000` on the Compose network |
 
-Images are `${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend|frontend|push-proxy:${RUSTCHAT_VERSION:-0.5.1}`.
+Images are `${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend|frontend|push-proxy:${RUSTCHAT_VERSION:-0.6.0}`.
 The production file has **no `build:` sections**: never add `--build` to a
 `docker compose -f docker-compose.prod.yml` command. Reach the API through the
 published frontend port (`http://localhost:8080/api/v1/...`), or enter the

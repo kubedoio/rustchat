@@ -8,7 +8,7 @@
 # and optionally point RUSTCHAT_IMAGE_PREFIX at a mirror. See docs/deployment.md.
 services:
   backend:
-    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend:${RUSTCHAT_VERSION:-0.5.1}
+    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-backend:${RUSTCHAT_VERSION:-0.6.0}
     restart: always
     environment:
       - RUSTCHAT_SERVER_HOST=0.0.0.0
@@ -92,7 +92,7 @@ services:
           memory: 2G
 
   frontend:
-    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-frontend:${RUSTCHAT_VERSION:-0.5.1}
+    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-frontend:${RUSTCHAT_VERSION:-0.6.0}
     restart: always
     ports:
       - "8080:8080"
@@ -173,7 +173,7 @@ services:
           memory: 1G
 
   push-proxy:
-    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-push-proxy:${RUSTCHAT_VERSION:-0.5.1}
+    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-push-proxy:${RUSTCHAT_VERSION:-0.6.0}
     restart: always
     profiles:
       - push

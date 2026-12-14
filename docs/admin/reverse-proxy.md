@@ -129,7 +129,7 @@ services:
       - ./letsencrypt:/letsencrypt
 
   frontend:
-    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-frontend:${RUSTCHAT_VERSION:-0.5.1}
+    image: ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-frontend:${RUSTCHAT_VERSION:-0.6.0}
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.rustchat.rule=Host(`chat.example.com`)"
