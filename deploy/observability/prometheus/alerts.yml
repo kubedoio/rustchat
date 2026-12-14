@@ -124,3 +124,54 @@ groups:
           summary: "RustChat realtime replay dropped unflushed events"
           description: "Unflushed durable replay events were dropped for 5 minutes; some reconnects may require a full resync."
           runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#alert-mapping'
+
+  # Error-budget alerts (docs/operations/slo.md section 2).
+  #
+  # The availability target is 99.9% over a rolling 30 days, so the error budget
+  # is 0.1% of requests, i.e. a 30-day 5xx ratio of 0.001. These thresholds are
+  # therefore 50%, 75% and 100% of that budget:
+  #   0.001 * 0.50 = 0.0005   -> RustchatSloErrorBudget50Percent
+  #   0.001 * 0.75 = 0.00075  -> RustchatSloErrorBudget75Percent
+  #   0.001 * 1.00 = 0.001    -> RustchatSloErrorBudgetExhausted
+  #
+  # They read the 30-day recording rule rustchat:http_5xx_ratio:30d, never the
+  # 5-minute rate5m rule: a short window cannot measure budget consumption and
+  # would let the 50/75/100% policy drift without anyone noticing. They also
+  # only mean anything when Prometheus retains 30 days of samples; see
+  # deploy/observability/README.md section 2.
+  #
+  # These budget alerts complement the short-window page alerts above; both
+  # stay enabled. The page alerts are the fast path, the budget alerts are the
+  # policy path.
+  - name: rustchat-slo-budget
+    rules:
+      - alert: RustchatSloErrorBudget50Percent
+        expr: 'rustchat:http_5xx_ratio:30d > 0.0005'
+        for: 1h
+        labels:
+          severity: warning
+          service: rustchat
+        annotations:
+          summary: "RustChat has consumed 50 percent of its 30-day error budget"
+          description: "The 30-day 5xx ratio has exceeded 0.0005 (0.05 percent of requests, 50 percent of the 0.1 percent availability error budget) for 1 hour."
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#error-budget-policy'
+      - alert: RustchatSloErrorBudget75Percent
+        expr: 'rustchat:http_5xx_ratio:30d > 0.00075'
+        for: 1h
+        labels:
+          severity: warning
+          service: rustchat
+        annotations:
+          summary: "RustChat has consumed 75 percent of its 30-day error budget"
+          description: "The 30-day 5xx ratio has exceeded 0.00075 (0.075 percent of requests, 75 percent of the 0.1 percent availability error budget) for 1 hour."
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#error-budget-policy'
+      - alert: RustchatSloErrorBudgetExhausted
+        expr: 'rustchat:http_5xx_ratio:30d > 0.001'
+        for: 1h
+        labels:
+          severity: critical
+          service: rustchat
+        annotations:
+          summary: "RustChat has exhausted its 30-day error budget"
+          description: "The 30-day 5xx ratio has exceeded 0.001 (0.1 percent of requests, 100 percent of the availability error budget) for 1 hour; the 30-day window must recover below the threshold before the feature freeze is lifted."
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#error-budget-policy'

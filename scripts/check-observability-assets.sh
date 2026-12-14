@@ -16,6 +16,10 @@ set -euo pipefail
 #   * the dashboard has the stable ${DS_PROMETHEUS} datasource variable and no
 #     hard-coded Prometheus datasource UID;
 #   * every required alert exists with severity, for and a runbook_url;
+#   * the 30-day SLO recording rules exist and keep their 30-day window, and the
+#     error-budget alerts read rustchat:http_5xx_ratio:30d (never the 5-minute
+#     rate5m rule) at the pinned 0.0005/0.00075/0.001 thresholds with for: 1h,
+#     so the 50/75/100% policy cannot be silently downgraded;
 #   * the scrape example carries Bearer-token guidance, the 404/401 contract,
 #     Alertmanager routing and rule-loading instructions;
 #   * the readiness metric gap is documented in docs/operations/slo.md and the
@@ -109,7 +113,33 @@ REQUIRED_ALERTS = [
     "RustchatRealtimeReplayLagHigh",
     "RustchatRealtimeReplayResyncRequired",
     "RustchatRealtimeReplayDroppedTail",
+    "RustchatSloErrorBudget50Percent",
+    "RustchatSloErrorBudget75Percent",
+    "RustchatSloErrorBudgetExhausted",
 ]
+
+# 30-day SLO recording rules (rules.yml group rustchat-slo-30d). They are
+# required by name so a future edit cannot quietly drop the 30-day window and
+# leave the error-budget alerts without an SLI source.
+SLO_BUDGET_SERIES = "rustchat:http_5xx_ratio:30d"
+REQUIRED_RECORDINGS = [
+    ("rustchat:http_5xx_ratio:30d", ['[30d]', 'status="5xx"']),
+    ("rustchat:http_request_duration_seconds:p99_30d", ["[30d]", "sum by (le)"]),
+]
+
+# Error-budget policy thresholds from docs/operations/slo.md section 2: the
+# 99.9% availability target leaves a 0.1% error budget, i.e. a 0.001 30-day 5xx
+# ratio. 0.0005, 0.00075 and 0.001 are exactly 50%, 75% and 100% of it; the
+# literal thresholds are pinned here so a loosened budget alert fails closed.
+SLO_BUDGET_ALERTS = [
+    ("RustchatSloErrorBudget50Percent", "0.0005", "50", "warning"),
+    ("RustchatSloErrorBudget75Percent", "0.00075", "75", "warning"),
+    ("RustchatSloErrorBudgetExhausted", "0.001", "100", "critical"),
+]
+
+# Markers of a short alerting window. A budget alert must never read one of
+# these instead of the 30-day ratio.
+SHORT_WINDOW_MARKERS = ("rate5m", "rate30m", "rate1h", "[5m]", "[30m]", "[1h]", "[6h]", "[1d]")
 
 
 def structural_yaml_check(text, label):
@@ -521,6 +551,78 @@ def check_annotation_labels(label, alerts, recording_labels):
     return True
 
 
+def check_slo_recordings(label, recording_names, recording_exprs):
+    problems = []
+    for name, fragments in REQUIRED_RECORDINGS:
+        if name not in recording_names:
+            problems.append("missing 30-day SLO recording rule: " + name)
+            continue
+        expression = recording_exprs.get(name)
+        if expression is None:
+            continue  # structural fallback without per-rule expressions
+        for fragment in fragments:
+            if fragment not in expression:
+                problems.append(
+                    "recording rule " + name + " must keep a 30-day window and "
+                    "bounded labels (" + fragment + " missing): " + expression)
+    if problems:
+        for problem in problems:
+            bad(label + ": " + problem)
+        return False
+    ok(label + ": 30-day SLO recording rules are present and use the 30-day window")
+    return True
+
+
+def check_slo_budget_alerts(label, alerts):
+    problems = []
+    for name, threshold, percent, severity in SLO_BUDGET_ALERTS:
+        entry = alerts.get(name)
+        if not entry:
+            continue  # already reported as a missing required alert
+        expression = (entry.get("expr") or "").strip()
+        if SLO_BUDGET_SERIES not in expression:
+            problems.append(
+                "alert " + name + " must be computed from the 30-day SLI " +
+                SLO_BUDGET_SERIES + ": " + (expression or "<empty expr>"))
+        for marker in SHORT_WINDOW_MARKERS:
+            if marker in expression:
+                problems.append(
+                    "alert " + name + " must not read the short window " + marker +
+                    " instead of the 30-day SLI: " + expression)
+        match = re.fullmatch(
+            re.escape(SLO_BUDGET_SERIES) +
+            r"\s*>\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)", expression)
+        if match is None:
+            problems.append(
+                "alert " + name + " must be a bare comparison of " +
+                SLO_BUDGET_SERIES + " with one threshold, found: " +
+                (expression or "<empty expr>"))
+        elif abs(float(match.group(1)) - float(threshold)) > 1e-12:
+            problems.append(
+                "alert " + name + " threshold drifted to " + expression +
+                "; expected " + SLO_BUDGET_SERIES + " > " + threshold + " (" +
+                percent + " percent of the 0.1 percent error budget)")
+        duration = (entry.get("for") or "").strip()
+        if duration != "1h":
+            problems.append("alert " + name + " must use for: 1h, found: " +
+                            (duration or "<missing>"))
+        actual_severity = entry.get("severity")
+        if actual_severity != severity:
+            problems.append("alert " + name + " must be severity " + severity +
+                            ", found: " + str(actual_severity))
+        runbook = entry.get("runbook_url") or ""
+        if "slo.md#error-budget-policy" not in runbook:
+            problems.append("alert " + name + " runbook_url must point at "
+                            "docs/operations/slo.md#error-budget-policy")
+    if problems:
+        for problem in problems:
+            bad(label + ": " + problem)
+        return False
+    ok(label + ": error-budget alerts read the 30-day ratio at the pinned "
+       "50/75/100 percent thresholds")
+    return True
+
+
 rules_doc, rules_text = load_yaml(RULES, "rules.yml")
 alerts_doc, alerts_text = load_yaml(ALERTS, "alerts.yml")
 
@@ -535,6 +637,7 @@ else:
     rule_exprs = exprs_from_text(rules_text)
 
 recording_labels = {}
+recording_exprs = {}
 if rules_doc is not None and not rules_doc.get("__fallback__"):
     for group in rules_doc.get("groups") or []:
         if not isinstance(group, dict):
@@ -543,11 +646,13 @@ if rules_doc is not None and not rules_doc.get("__fallback__"):
             if (isinstance(rule, dict) and isinstance(rule.get("record"), str)
                     and isinstance(rule.get("expr"), str)):
                 recording_labels[rule["record"]] = expression_output_labels(rule["expr"])
+                recording_exprs[rule["record"]] = rule["expr"]
 else:
     record_names = RECORD_LINE_RE.findall(rules_text)
     if len(record_names) == len(rule_exprs):
         for record_name, record_expr in zip(record_names, rule_exprs):
             recording_labels[record_name] = expression_output_labels(record_expr)
+            recording_exprs[record_name] = record_expr
 
 if alerts_doc is not None and not alerts_doc.get("__fallback__"):
     alerts = alerts_from_doc(alerts_doc)
@@ -617,11 +722,13 @@ if rules_valid:
     check_status_selectors("rules.yml", rule_exprs)
     check_histogram_quantiles("rules.yml", rule_exprs)
     check_promql_labels("rules.yml", rule_exprs)
+    check_slo_recordings("rules.yml", recording_names, recording_exprs)
 if alerts_valid:
     check_expr_metrics("alerts.yml", alert_exprs)
     check_status_selectors("alerts.yml", alert_exprs)
     check_histogram_quantiles("alerts.yml", alert_exprs)
     check_promql_labels("alerts.yml", alert_exprs)
+    check_slo_budget_alerts("alerts.yml", alerts)
 
 # ---- required alert names and metadata -------------------------------------
 
@@ -721,6 +828,8 @@ readme_checks = [
     ("link to docs/operations/slo.md", "docs/operations/slo.md" in readme_text),
     ("RustchatReadinessFailing gap named", "RustchatReadinessFailing" in readme_text),
     ("external probe_success fallback documented", "probe_success" in readme_text),
+    ("30-day SLO recording rule group documented", "rustchat-slo-30d" in readme_text),
+    ("30-day retention guidance documented", "retention" in readme_lower),
 ]
 for description, present in readme_checks:
     if present:
@@ -739,6 +848,9 @@ slo_checks = [
     ("known metric gaps", "known metric gaps" in slo_lower),
     ("RustchatReadinessFailing gap named", "RustchatReadinessFailing" in slo_text),
     ("runbook link", "runbook.md" in slo_text),
+    ("30-day recording rules named", "rustchat:http_5xx_ratio:30d" in slo_text),
+    ("30-day retention requirement", "retention" in slo_lower),
+    ("error-budget alerts named", "RustchatSloErrorBudgetExhausted" in slo_text),
 ]
 for description, present in slo_checks:
     if present:

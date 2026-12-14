@@ -101,6 +101,22 @@ metrics that exist in `backend/src/telemetry/metrics.rs`. Note that the HTTP
 `status` label is the bounded status class (`2xx`, `5xx`, ...), so selectors
 must use `status="5xx"` rather than `status=~"5.."`.
 
+`rules.yml` also ships the `rustchat-slo-30d` group
+(`rustchat:http_5xx_ratio:30d` and
+`rustchat:http_request_duration_seconds:p99_30d`), which is the 30-day SLI
+source for the `RustchatSloErrorBudget*` alerts and for
+[docs/operations/slo.md](../../docs/operations/slo.md). **These rules require a
+Prometheus retention of at least 30 days**, for example:
+
+```bash
+--storage.tsdb.retention.time=30d   # or longer
+--storage.tsdb.retention.size=...   # large enough to hold the history
+```
+
+With a shorter retention, `increase(...[30d])` and `rate(...[30d])` only see the
+retained tail of the window, so the recorded ratio silently under-reports
+error-budget consumption and the 50/75/100% budget alerts become unreliable.
+
 ## 3. Alertmanager route and receiver
 
 Minimal routing example. Replace the receiver address with your own
@@ -145,7 +161,9 @@ alerting:
 
 Every alert in `alerts.yml` carries `severity`, `for` and a `runbook_url`
 annotation pointing at the alert mapping in
-[docs/operations/slo.md](../../docs/operations/slo.md#alert-mapping).
+[docs/operations/slo.md](../../docs/operations/slo.md#alert-mapping); the three
+`RustchatSloErrorBudget*` alerts point at the error-budget policy instead
+([#error-budget-policy](../../docs/operations/slo.md#error-budget-policy)).
 
 ## 4. Import the Grafana dashboard
 

@@ -218,6 +218,44 @@ sed -i 's/runbook_url:/docs_url:/' \
   "${fixture}/deploy/observability/prometheus/alerts.yml"
 expect_fail "alerts: missing runbook_url is rejected" "${fixture}"
 
+# ---------- 30-day SLO window / error-budget contract -----------------------
+
+fixture="$(new_fixture budget_alert_short_window)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/alerts.yml" \
+  'rustchat:http_5xx_ratio:30d > 0.00075' \
+  'rustchat:http_5xx_ratio:rate5m > 0.00075'
+expect_fail "slo: budget alert downgraded to the 5-minute ratio is rejected" "${fixture}"
+
+fixture="$(new_fixture budget_threshold_moved)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/alerts.yml" \
+  'rustchat:http_5xx_ratio:30d > 0.001' \
+  'rustchat:http_5xx_ratio:30d > 0.01'
+expect_fail "slo: budget threshold loosened to 0.01 is rejected" "${fixture}"
+
+fixture="$(new_fixture budget_for_downgraded)"
+sed -i '0,/^        for: 1h$/s//        for: 5m/' \
+  "${fixture}/deploy/observability/prometheus/alerts.yml"
+expect_fail "slo: budget alert for: 5m instead of 1h is rejected" "${fixture}"
+
+fixture="$(new_fixture slo_30d_ratio_rule_removed)"
+sed -i '/record: rustchat:http_5xx_ratio:30d/,+1d' \
+  "${fixture}/deploy/observability/prometheus/rules.yml"
+expect_fail "slo: removing the 30d 5xx ratio recording rule is rejected" "${fixture}"
+
+fixture="$(new_fixture slo_30d_latency_rule_removed)"
+sed -i '/record: rustchat:http_request_duration_seconds:p99_30d/,+1d' \
+  "${fixture}/deploy/observability/prometheus/rules.yml"
+expect_fail "slo: removing the 30d p99 recording rule is rejected" "${fixture}"
+
+fixture="$(new_fixture slo_30d_window_shortened)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/rules.yml" \
+  'rustchat_http_request_duration_seconds_bucket[30d]' \
+  'rustchat_http_request_duration_seconds_bucket[5m]'
+expect_fail "slo: 30d recording rule shortened to 5m is rejected" "${fixture}"
+
 # ---------- scrape/auth/docs contract --------------------------------------
 
 fixture="$(new_fixture missing_auth_guidance)"
