@@ -246,6 +246,26 @@ python3 tools/mm-compat/check_contract_schemas.py \
 The compat tooling unit tests exercise the same negative cases:
 `python3 -m unittest discover -s tools/mm-compat/tests`.
 
+### Observability endpoints
+
+`backend/tests/observability.rs` runs in the `Backend Integration Suite` (part
+of the required `Backend Integration Tests` context) and enforces the
+operational-surface contract:
+
+| Route | Access |
+|---|---|
+| `/api/v1/health/live`, `/api/v1/health/ready` | public, unchanged |
+| `/api/v1/health/metrics` (Prometheus), `/api/v1/health/stats` (JSON) | `Authorization: Bearer $RUSTCHAT_METRICS_TOKEN` |
+
+When `RUSTCHAT_METRICS_TOKEN` is unset both operational routes return `404`
+rather than `401`, so an unconfigured deployment does not advertise them.
+With a token configured, a missing or wrong credential returns `401` with a
+`WWW-Authenticate: Bearer` challenge, and scrapes must send the bearer header.
+The same test file asserts that parameterised routes are labelled by router
+template (one bounded label set, never the raw URI) and that a `/metrics`
+scrape refreshes the DB-pool gauges. This changes no API contract beyond
+authentication of those two operational routes.
+
 ## Promotion gate
 
 Required before a moving development alias (`main`, `nightly`, `nightly-*`) or

@@ -3,7 +3,14 @@
 //! Provides liveness and readiness probes for Kubernetes/Docker,
 //! plus metrics endpoint for Prometheus.
 
-use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+use axum::{
+    extract::{Request, State},
+    http::{header, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -35,12 +42,93 @@ pub struct MetricsResponse {
 }
 
 /// Build health check routes
-pub fn router() -> Router<AppState> {
+///
+/// `/live` and `/ready` are public probes. `/metrics` (Prometheus) and
+/// `/stats` (JSON) are operational surfaces and are gated by
+/// [`require_metrics_token`]; when `RUSTCHAT_METRICS_TOKEN` is unset both
+/// return `404` so their existence is not advertised.
+pub fn router(state: AppState) -> Router<AppState> {
+    let operational = Router::new()
+        .route("/metrics", get(metrics_endpoint))
+        .route("/stats", get(stats))
+        .route_layer(middleware::from_fn_with_state(state, require_metrics_token));
+
     Router::new()
         .route("/live", get(liveness))
         .route("/ready", get(readiness))
-        .route("/metrics", get(metrics_endpoint))
-        .route("/stats", get(stats))
+        .merge(operational)
+}
+
+/// Require `Authorization: Bearer <RUSTCHAT_METRICS_TOKEN>` for the operational
+/// endpoints.
+///
+/// * Token configured, header matches → request continues.
+/// * Token configured, header missing/wrong → `401 Unauthorized` with a
+///   `WWW-Authenticate: Bearer` challenge.
+/// * Token unset → `404 Not Found`, exactly as if the routes did not exist.
+///
+/// The configured token is never logged and only ever compared in constant
+/// time (see [`constant_time_eq`]).
+async fn require_metrics_token(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(expected) = state
+        .config
+        .security
+        .metrics_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let presented = bearer_token(&request);
+    if presented.is_some_and(|token| constant_time_eq(token, expected)) {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            "Unauthorized",
+        )
+            .into_response()
+    }
+}
+
+/// Extract the credential from a `Bearer` authorization header.
+fn bearer_token(request: &Request) -> Option<&str> {
+    let value = request
+        .headers()
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    (!token.is_empty()).then_some(token)
+}
+
+/// Constant-time token comparison.
+///
+/// Both values are hashed first so the comparison runs over fixed-length
+/// digests: there is no early return on a length or prefix mismatch and the
+/// configured token is never compared as plaintext.
+fn constant_time_eq(presented: &str, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+
+    let presented = Sha256::digest(presented.as_bytes());
+    let expected = Sha256::digest(expected.as_bytes());
+
+    let mut diff = 0u8;
+    for (a, b) in presented.iter().zip(expected.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }
 
 /// Liveness probe - checks if the application is running
@@ -189,7 +277,13 @@ async fn readiness(State(state): State<AppState>) -> Result<Json<ReadinessRespon
 }
 
 /// Prometheus metrics endpoint
-async fn metrics_endpoint() -> impl IntoResponse {
+///
+/// Refreshes the DB-pool gauges before rendering so a Prometheus scrape can
+/// never observe pool values left behind by an earlier `/stats` call (or by
+/// nothing at all).
+async fn metrics_endpoint(State(state): State<AppState>) -> impl IntoResponse {
+    let _ = refresh_db_pool_gauges(&state);
+
     let encoder = prometheus::TextEncoder::new();
     let metric_families = prometheus::gather();
 
@@ -210,23 +304,34 @@ async fn stats(State(state): State<AppState>) -> Json<MetricsResponse> {
     let ws_connections = state.ws_hub.count_connections().await as i64;
     let active_users = state.ws_hub.online_users().await.len() as i64;
 
-    let max_connections = state.config.db_pool.max_connections.max(1) as f64;
-    let current_size = state.db.size() as f64;
-    let idle = state.db.num_idle() as f64;
-    let in_use = (current_size - idle).max(0.0);
-    let db_pool_saturation = (in_use / max_connections).clamp(0.0, 1.0);
-
     // Update gauges
     metrics::WS_ACTIVE_CONNECTIONS.set(ws_connections);
     metrics::ACTIVE_USERS.set(active_users);
-    metrics::DB_CONNECTIONS_ACTIVE.set(in_use as i64);
-    metrics::DB_POOL_SATURATION.set(db_pool_saturation);
+    let (_, db_pool_saturation) = refresh_db_pool_gauges(&state);
 
     Json(MetricsResponse {
         websocket_connections: ws_connections,
         active_users,
         db_pool_saturation,
     })
+}
+
+/// Snapshot the database pool and publish the pool gauges.
+///
+/// Shared by `/metrics` and `/stats` so both report identical, freshly
+/// computed pool values instead of duplicating (and drifting from) the
+/// arithmetic. Returns `(connections_in_use, saturation_ratio)`.
+fn refresh_db_pool_gauges(state: &AppState) -> (i64, f64) {
+    let max_connections = state.config.db_pool.max_connections.max(1) as f64;
+    let current_size = state.db.size() as f64;
+    let idle = state.db.num_idle() as f64;
+    let in_use = (current_size - idle).max(0.0);
+    let db_pool_saturation = (in_use / max_connections).clamp(0.0, 1.0);
+
+    metrics::DB_CONNECTIONS_ACTIVE.set(in_use as i64);
+    metrics::DB_POOL_SATURATION.set(db_pool_saturation);
+
+    (in_use as i64, db_pool_saturation)
 }
 
 /// Check Redis connectivity
