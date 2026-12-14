@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-14
+
+Patch release for two defects found while running the `v0.6.0` release and
+preparing the realtime burn-in. No database migration, schema or API-contract
+change; the backend and frontend sources are unchanged from `0.6.0` (images are
+rebuilt and re-signed for the patch tag).
+
+### Fixed
+- **Documented settings now reach the backend in Compose deployments.** Both Compose files pass the backend an explicit environment allowlist, so variables documented in `.env.example` but absent from that list were silently ignored. The release's advertised opt-ins were affected: durable replay (`REALTIME_REPLAY_ENABLED` and its tuning settings) and strict session enforcement (`AUTH_SESSION_ENFORCEMENT`). JWT expiry, S3 region, log level, the unread/thread feature flags, the orphan-scan retention settings and the calls STUN/TURN TTL settings are forwarded as well. Unset defaults match the backend, so existing deployments are unchanged; only values an operator sets in `.env` now take effect.
+- **Release and promotion gates wait 45 minutes instead of 30.** `CodeQL Analysis` ran 30m46s on the `v0.6.0` tagged commit and `Security Complete` arrived six seconds after the old budget expired, failing the gate on a timing race and requiring a manual rerun. The gates now pass `--wait-timeout 2700` with matching job headroom and document that a timeout remains fail-closed.
+- **Configuration reference corrections.** Email delivery is documented as configured from the admin console/server configuration rather than the six `RUSTCHAT_SMTP_*` variables that no code reads; logging documents `RUST_LOG` and `RUSTCHAT_LOG_LEVEL` (the unimplemented `RUSTCHAT_LOG_FORMAT` row is gone); the unsupported `RUSTCHAT_LOCAL_EMBEDDING_MODEL` fallback is removed.
+- **Executable-docs checker.** A new `env-forwarded` rule fails when a variable documented in `.env.example` is not forwarded by `docker-compose.prod.yml`, so a setting cannot be documented and silently ignored again. The runbook mutation fixtures now derive the current version from `VERSION`, so a release bump cannot turn them into harness errors.
+
 ## [0.6.0] - 2026-12-14
 
 Production-readiness release: revocable sessions and personal access tokens,

@@ -38,7 +38,7 @@ For a production-oriented single-host deployment, use the standalone production 
 cp .env.example .env
 # Set all required production secrets and public URLs (see the hardening
 # checklist below), then pin the release version:
-# RUSTCHAT_VERSION=0.5.1
+# RUSTCHAT_VERSION=0.6.1
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
@@ -116,7 +116,7 @@ Use `docker-compose.prod.yml` as the production baseline for single-host deploym
 The production file runs published images. Pull the release you intend to run, then start it:
 
 ```bash
-export RUSTCHAT_VERSION=0.5.1   # or leave unset to use the repository VERSION
+export RUSTCHAT_VERSION=0.6.1   # or leave unset to use the repository VERSION
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 # Optional mobile push sidecar:
