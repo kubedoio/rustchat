@@ -46,7 +46,7 @@ of interleaving them.
 3. Restore evidence (P006) runs `scripts/backup-restore-check.sh --with-objects` (database **and** objects) against a fresh PostgreSQL 16/pgvector database on the exact tagged commit; a failed restore blocks the remaining steps
 4. Every platform digest of the multi-arch images (`linux/amd64`, `linux/arm64`) is scanned by Trivy (HIGH/CRITICAL, fixed vulnerabilities only) and pushed to GHCR; the merged multi-arch index is staged under an immutable `staging-<run-id>-<attempt>-<service>` tag
 5. The `image-sign` job re-scans the staged index, generates an SPDX SBOM, signs the index digest with cosign keyless (GitHub OIDC), attaches SPDX and SLSA provenance attestations, verifies signature and attestations, and only then applies the `X.Y.Z` (`{{version}}`) tag and — for stable releases — the `X.Y` and `latest` aliases to that same digest
-6. The `image-evidence` job resolves the immutable digest of every published tag, verifies the `X.Y` and `latest` aliases point at the same manifest, and collects the SPDX SBOMs produced from the signed indexes
+6. The `image-evidence` job resolves the immutable digest of every published tag, verifies the `X.Y` and `latest` aliases point at the same manifest, fails if a final version tag does not resolve to the signed staging digest (its digest record and final-tag signature verification log are required), and collects the SPDX SBOMs produced from the signed indexes
 7. The digest record and SBOMs are attached to the GitHub Release as assets (`image-digests-<version>.txt`, `sbom-<service>-<version>.spdx.json`)
 8. GitHub Release is created with changelog content and the evidence assets
 
@@ -121,10 +121,15 @@ while the images were building.
 default the main-tip check still applies, so dispatching an older commit exits
 as superseded with a step summary that tells the operator to set
 `allow_backfill=true`. That input is the only deliberate override of the tip
-check. A backfill publishes **only** the immutable `nightly-<sha>` tag — it
-never repoints the shared `main` or `nightly` aliases, so re-publishing an older
-commit cannot roll either alias backwards. Use it only to re-publish a specific
-commit, never as a substitute for normal promotion.
+check. A backfill checks out and builds **the requested commit**, and stamps
+that same SHA into the image's `VCS_REF`, so the image content and its build
+metadata both match the request rather than the current head of `main` (the
+reusable build workflow receives the resolved target as `source_sha` and rejects
+anything that is not a full 40-character hex commit SHA before building). It
+publishes **only** the immutable `nightly-<sha>` tag — never the shared `main`
+or `nightly` aliases — so re-publishing an older commit cannot roll either alias
+backwards. Use it only to re-publish a specific commit, never as a substitute
+for normal promotion.
 
 ## Release Gate
 
@@ -155,14 +160,28 @@ Release and dry-run images are signed **before** any release tag exists.
    commit, ref, workflow, run id/attempt, service, signed digest). Signatures and
    attestations are verified immediately against the GitHub OIDC issuer and this
    repository's signing workflows.
-3. Only after **every** requested service was scanned, signed, attested and
-   verified does the signing job apply the rendered tags with `crane tag`. It
-   then asserts `crane digest repo:<tag>` equals the signed index digest and
-   re-runs `cosign verify`/`verify-attestation` on each final tag. A failure in
-   any service aborts before a single release tag is created.
+3. Tag application is gated by an all-services scan/sign barrier: the tag step
+   only starts after **every** requested service was scanned, signed, attested
+   and verified, and it re-checks that signed-services marker first, so a
+   partial signing run creates no tags at all. Once the barrier passes, tags are
+   applied sequentially (per service and per tag, including the immutable
+   `{{version}}` tag) with `crane tag`; each tag is then checked with
+   `crane digest repo:<tag>` against the signed index digest and re-verified
+   with `cosign verify`/`verify-attestation`. Because application is
+   sequential, a registry failure partway through can leave earlier
+   services/tags applied while later ones are missing. If that happens, recover
+   by re-running signing for the missing service (reusing the same run-scoped
+   staging index/digest) or, if a tag must be withdrawn, restore the prior
+   digest before republishing; never hand-repoint a partially applied tag.
 4. `image-evidence` records the digests of the **final** tags (not the staging
-   tags), re-checks `X.Y`/`latest` consistency for stable releases, and attaches
-   the SBOMs generated at signing time.
+   tags) and re-checks `X.Y`/`latest` consistency for stable releases. It also
+   binds the evidence to the signed indexes: for every service it requires the
+   signing job's `digest-<service>.txt` and final-tag verification log, and
+   fails if a final version tag does not resolve to exactly the signed staging
+   digest. Only then are the SBOMs generated at signing time attached. Dry-run
+   signatures produced by `release-dry-run.yml` are rehearsal evidence, not
+   release evidence: they cover a `dryrun-<run-id>-<attempt>` tag and are never
+   accepted as proof that a release image was signed.
 
 `release-dry-run.yml` (manual dispatch, `main` recommended) rehearses this
 end-to-end on `github.sha`: it builds and pushes, runs the scan barrier, signs
@@ -302,24 +321,35 @@ docker pull ghcr.io/kubedoio/rustchat-frontend:0.5.1
 docker manifest inspect ghcr.io/kubedoio/rustchat-backend:0.5.1
 
 # Verify the keyless signature and both attestations. The identity is the
-# signing workflow in this repository; pinning the issuer and identity is
-# mandatory (an unconstrained `cosign verify` proves nothing).
+# reusable signing workflow invoked at the release tag; pinning the issuer and
+# identity is mandatory (an unconstrained `cosign verify` proves nothing).
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release|release-dry-run)\.yml@refs/(heads|tags)/.+$' \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/docker-sign\.yml@refs/tags/v[0-9].*$' \
   ghcr.io/kubedoio/rustchat-backend:0.5.1
 cosign verify-attestation \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release|release-dry-run)\.yml@refs/(heads|tags)/.+$' \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/docker-sign\.yml@refs/tags/v[0-9].*$' \
   --type spdxjson ghcr.io/kubedoio/rustchat-backend:0.5.1
 cosign verify-attestation \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/(docker-sign|release|release-dry-run)\.yml@refs/(heads|tags)/.+$' \
+  --certificate-identity-regexp '^https://github\.com/kubedoio/rustchat/\.github/workflows/docker-sign\.yml@refs/tags/v[0-9].*$' \
   --type slsaprovenance ghcr.io/kubedoio/rustchat-backend:0.5.1
 
 # Confirm the tag still resolves to the digest recorded in the release assets
 crane digest ghcr.io/kubedoio/rustchat-backend:0.5.1
 ```
+
+**Identity policy.** Release artifacts are signed by the reusable
+`docker-sign.yml` workflow invoked from the `Release` workflow at a
+`refs/tags/v*` ref, so the commands above pin exactly that identity. Internally,
+`docker-sign.yml` and `release-dry-run.yml` verify with a broader regexp —
+`(docker-sign|release|release-dry-run)@refs/(heads|tags)/.+` — because the same
+signing workflow is reused for `main` rehearsals and branch runs. That broad
+identity intentionally accepts dry-run and branch signatures; it is for internal
+verification only and **must not** be cited as proof of a release. Only the
+tag-scoped identity above proves a released image was signed by the release
+pipeline.
 
 The Release workflow also attaches evidence assets to every GitHub Release:
 
@@ -428,7 +458,7 @@ To automate retention, consider enabling GitHub's built-in package retention or 
 
 ## Automation Notes
 
-- **Development image promotion:** Triggered by the post-merge `Integration Tests` workflow completing on `main` (and by manual dispatch). Advances `main`/`nightly`/`nightly-<sha>` only while the target is still `main` head. A manual `allow_backfill=true` dispatch is limited to the immutable `nightly-<sha>` tag and never moves the shared aliases.
+- **Development image promotion:** Triggered by the post-merge `Integration Tests` workflow completing on `main` (and by manual dispatch). Advances `main`/`nightly`/`nightly-<sha>` only while the target is still `main` head. A manual `allow_backfill=true` dispatch builds and labels the requested commit and is limited to the immutable `nightly-<sha>` tag; it never moves the shared aliases.
 - **Nightly:** The scheduled 02:00 UTC run is a full CI run on `main`; it no longer publishes images.
 - **Stable:** Triggered only by pushing a `v*.*.*` tag. No automatic stable releases.
 - **Dependabot** may open PRs for security fixes. These should be merged and released as patch versions promptly.
