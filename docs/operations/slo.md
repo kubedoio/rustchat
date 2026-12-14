@@ -15,28 +15,29 @@ per-channel.
 
 ## 1. SLIs and targets
 
-The **30-day column is the SLO measurement**. For availability and latency it
-is computed by the 30-day recording rules in
+The **long-window column is the SLO measurement**: 30 days for availability,
+latency, readiness and the database pool, and 7 days for realtime delivery.
+For availability and latency it is computed by the 30-day recording rules in
 `deploy/observability/prometheus/rules.yml` (group `rustchat-slo-30d`); the
 remaining SLIs are evaluated with ad hoc range queries over the retained
 window. The **5-minute expressions are the alerting path only**: they exist so
-a page fires long before a 30-day ratio visibly moves, and they are not the
-30-day SLI source.
+a page fires long before a long-window ratio visibly moves, and they are not
+the SLO measurement source.
 
-| SLI | 30-day measurement | 5-minute alerting expression | Target |
+| SLI | Long-window measurement | 5-minute alerting expression | Target |
 |---|---|---|---|
 | Availability | `1 - rustchat:http_5xx_ratio:30d` (recording rule) | `rustchat:http_5xx_ratio:rate5m` | 99.9% non-5xx |
 | Latency | `rustchat:http_request_duration_seconds:p99_30d` (recording rule) | `rustchat:http_request_duration_seconds:p99_5m` | p99 <= 500 ms |
 | Readiness | External blackbox probe of `/api/v1/health/ready`, e.g. `avg_over_time(probe_success[30d])`; no application metric exists | Same probe, `for: 2m` | 99.9% probe success |
-| Database pool | `max(max_over_time(rustchat_db_pool_saturation_ratio[30d]))` and `max(max_over_time(rustchat_db_connections_active[30d]))` (ad hoc; no recording rule) | `max(rustchat_db_pool_saturation_ratio)` | saturation < 0.8 for 99% of samples |
+| Database pool | `quantile_over_time(0.99, rustchat_db_pool_saturation_ratio[30d]) < 0.8` and `max(max_over_time(rustchat_db_connections_active[30d]))` (peak, informational; ad hoc, no recording rule) | `max(rustchat_db_pool_saturation_ratio)` | saturation < 0.8 for 99% of samples |
 | WebSocket delivery | `sum by (reason) (increase(rustchat_websocket_dropped_messages_total[7d]))` (ad hoc, 7-day window) | `sum by (reason) (rate(rustchat_websocket_dropped_messages_total[5m]))` | no sustained drops; any sustained drop is an incident |
 | Realtime replay lag | `max(max_over_time(realtime_replay_durable_lag_events[7d]))` and `max(max_over_time(realtime_replay_queue_depth[7d]))` (ad hoc) | `max(realtime_replay_durable_lag_events)` | durable lag <= 1000 events |
 | Realtime resync | `sum by (reason) (increase(realtime_replay_resync_required_total[7d]))` (ad hoc) | `sum by (reason) (rate(realtime_replay_resync_required_total[5m]))` | no `resync_required` emissions; any emission is an incident |
 
-**Retention requirement.** Every 30-day expression above needs Prometheus to
-retain at least 30 days of samples: set `--storage.tsdb.retention.time=30d` or
-longer, with a `--storage.tsdb.retention.size` large enough to hold that
-history. With a shorter retention, `increase(...[30d])`, `rate(...[30d])` and
+**Retention requirement.** Every 30-day expression above (and the 7-day
+realtime expressions, which share the same store) needs Prometheus to retain at
+least 30 days of samples: set `--storage.tsdb.retention.time=30d` or longer,
+with a `--storage.tsdb.retention.size` large enough to hold that history. With a shorter retention, `increase(...[30d])`, `rate(...[30d])` and
 `max_over_time(...[30d])` silently evaluate over the retained tail of the
 window only, so the recorded SLI and the error-budget alerts under-report
 consumption instead of failing loudly. A deployment that cannot retain 30 days
