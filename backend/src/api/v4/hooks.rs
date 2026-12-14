@@ -149,7 +149,13 @@ pub async fn create_incoming_hook(
         )
         .await?;
 
-    Ok(Json(map_incoming_hook(hook)))
+    // RustChat executes incoming hooks by token (`/api/v4/hooks/{token}`), so
+    // this create response is the only point where the caller can learn it.
+    // Read APIs (GET/list) map the token to `None` and must keep doing so.
+    let token = hook.token.clone();
+    let mut response = map_incoming_hook(hook);
+    response.token = Some(token);
+    Ok(Json(response))
 }
 
 pub async fn list_incoming_hooks(
@@ -250,6 +256,7 @@ fn map_incoming_hook(h: IncomingWebhook) -> mm::IncomingWebhook {
         team_id: encode_mm_id(h.team_id),
         display_name: h.display_name.unwrap_or_default(),
         description: h.description.unwrap_or_default(),
+        token: None,
     }
 }
 
@@ -268,6 +275,7 @@ fn map_outgoing_hook(h: OutgoingWebhook) -> mm::OutgoingWebhook {
         display_name: h.display_name.unwrap_or_default(),
         description: h.description.unwrap_or_default(),
         content_type: h.content_type.unwrap_or_default(),
+        token: None,
     }
 }
 
@@ -473,7 +481,11 @@ async fn regen_outgoing_hook_token(
         .await
         .map_err(|_| AppError::WebhookNotFound)?;
 
-    Ok(Json(map_outgoing_hook(hook)))
+    // The regeneration response is the only place the new token is returned.
+    let token = hook.token.clone();
+    let mut response = map_outgoing_hook(hook);
+    response.token = Some(token);
+    Ok(Json(response))
 }
 
 /// Public endpoint for executing incoming webhooks (no auth required)
