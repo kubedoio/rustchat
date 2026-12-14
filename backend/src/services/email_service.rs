@@ -8,9 +8,112 @@ use sqlx::PgPool;
 use tracing::info;
 use uuid::Uuid;
 
+use crate::middleware::request_id::{self, RequestContext};
 use crate::models::email::*;
 use crate::services::email_provider::{EmailAddress, EmailContent};
 use crate::services::template_renderer::{RenderContext, TemplateRenderer};
+
+pub use crate::middleware::request_id::is_valid_traceparent;
+
+/// Reserved, server-owned key merged into `email_outbox.payload_json`.
+///
+/// Caller input carrying this key is stripped before template rendering (so
+/// templates never see spoofed data) and replaced with the validated request
+/// correlation context immediately before the row is written.
+pub const TRACE_CONTEXT_KEY: &str = "_rustchat_trace";
+
+/// Correlation context recovered from an outbox payload.
+///
+/// Both fields are optional: a payload may carry only the request id, only the
+/// traceparent, or neither. `None` means there is no usable stored context.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EmailTraceContext {
+    pub request_id: Option<String>,
+    pub traceparent: Option<String>,
+}
+
+/// Remove any caller-supplied reserved trace object from a payload.
+///
+/// This runs before template rendering so `_rustchat_trace` can never become
+/// template input; the server-owned object is attached afterwards.
+fn strip_caller_trace(payload: &mut serde_json::Value) {
+    if let Some(object) = payload.as_object_mut() {
+        object.remove(TRACE_CONTEXT_KEY);
+    }
+}
+
+/// Merge the server-owned correlation context into a payload.
+///
+/// Any caller-supplied `_rustchat_trace` is dropped defensively first (it was
+/// normally removed before rendering), then the validated request id and
+/// traceparent are inserted. Invalid fields are omitted individually, and the
+/// whole object is omitted when neither survives.
+pub fn attach_trace_context(payload: &mut serde_json::Value, context: Option<&RequestContext>) {
+    strip_caller_trace(payload);
+
+    let Some(object) = payload.as_object_mut() else {
+        // Outbox payloads are JSON objects in every call path. If one is not,
+        // leave it untouched rather than inventing a different shape.
+        return;
+    };
+
+    let Some(context) = context else {
+        return;
+    };
+
+    let mut trace = serde_json::Map::new();
+    if request_id::is_valid_request_id(&context.request_id) {
+        trace.insert(
+            "request_id".to_owned(),
+            serde_json::Value::String(context.request_id.clone()),
+        );
+    }
+    if let Some(traceparent) = context
+        .traceparent
+        .as_deref()
+        .filter(|value| is_valid_traceparent(value))
+    {
+        trace.insert(
+            "traceparent".to_owned(),
+            serde_json::Value::String(traceparent.to_owned()),
+        );
+    }
+
+    if !trace.is_empty() {
+        object.insert(
+            TRACE_CONTEXT_KEY.to_owned(),
+            serde_json::Value::Object(trace),
+        );
+    }
+}
+
+/// Extract and validate the server-owned correlation context from a payload.
+///
+/// Returns `None` when the key is missing, malformed, or contains no valid
+/// field. Invalid individual fields are dropped, never propagated.
+pub fn extract_trace_context(payload: &serde_json::Value) -> Option<EmailTraceContext> {
+    let trace = payload.get(TRACE_CONTEXT_KEY)?.as_object()?;
+
+    let request_id = trace
+        .get("request_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| request_id::is_valid_request_id(value))
+        .map(str::to_owned);
+    let traceparent = trace
+        .get("traceparent")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| is_valid_traceparent(value))
+        .map(str::to_owned);
+
+    if request_id.is_none() && traceparent.is_none() {
+        None
+    } else {
+        Some(EmailTraceContext {
+            request_id,
+            traceparent,
+        })
+    }
+}
 
 /// Errors that can occur in the email service
 #[derive(Debug, thiserror::Error)]
@@ -56,9 +159,13 @@ impl EmailService {
         workflow_key: &str,
         recipient_email: &str,
         recipient_user_id: Option<Uuid>,
-        payload: serde_json::Value,
+        mut payload: serde_json::Value,
         options: EnqueueOptions,
     ) -> EmailServiceResult<Uuid> {
+        // Never let caller input for the reserved key reach the template engine
+        // or the stored row; the server-owned context is attached after render.
+        strip_caller_trace(&mut payload);
+
         // Get tenant from recipient if provided
         let tenant_id = if let Some(user_id) = recipient_user_id {
             self.get_user_tenant(user_id).await?
@@ -115,6 +222,12 @@ impl EmailService {
         } else {
             None
         };
+
+        // Attach the server-owned correlation context. This overwrites any
+        // caller-supplied `_rustchat_trace` and is intentionally done after
+        // rendering so the reserved key never becomes template input.
+        let request_context = request_id::current_context();
+        attach_trace_context(&mut payload, request_context.as_ref());
 
         // Insert into outbox
         let outbox_id = sqlx::query_scalar::<_, Uuid>(
@@ -605,4 +718,145 @@ pub struct OutboxFilters {
     pub workflow_key: Option<String>,
     pub recipient_email: Option<String>,
     pub recipient_user_id: Option<Uuid>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    fn context(request_id: &str, traceparent: Option<&str>) -> RequestContext {
+        RequestContext {
+            request_id: request_id.to_owned(),
+            traceparent: traceparent.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn traceparent_validation_is_w3c_strict() {
+        assert!(is_valid_traceparent(VALID_TRACEPARENT));
+        for invalid in [
+            "",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+            "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+            "0-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\n",
+            "zz-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        ] {
+            assert!(
+                !is_valid_traceparent(invalid),
+                "{invalid:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn attach_replaces_caller_supplied_trace_and_never_adds_credentials() {
+        let mut payload = serde_json::json!({
+            "user_name": "Test",
+            "_rustchat_trace": {
+                "request_id": "spoofed",
+                "traceparent": "00-00000000000000000000000000000000-0000000000000000-00",
+                "access_token": "leaked-token"
+            }
+        });
+
+        attach_trace_context(
+            &mut payload,
+            Some(&context("server.req-1", Some(VALID_TRACEPARENT))),
+        );
+
+        let trace = payload[TRACE_CONTEXT_KEY]
+            .as_object()
+            .expect("server trace object");
+        assert_eq!(trace["request_id"], "server.req-1");
+        assert_eq!(trace["traceparent"], VALID_TRACEPARENT);
+        assert_eq!(trace.len(), 2, "only request_id + traceparent are written");
+        for forbidden in ["access_token", "authorization", "password", "token"] {
+            assert!(!trace.contains_key(forbidden));
+        }
+    }
+
+    #[test]
+    fn attach_omits_invalid_fields_individually() {
+        let mut payload = serde_json::json!({});
+        attach_trace_context(
+            &mut payload,
+            Some(&context("bad request id", Some("not-a-traceparent"))),
+        );
+        assert!(
+            payload.get(TRACE_CONTEXT_KEY).is_none(),
+            "both invalid -> no trace object"
+        );
+
+        attach_trace_context(
+            &mut payload,
+            Some(&context("valid-id", Some("not-a-traceparent"))),
+        );
+        let trace = payload[TRACE_CONTEXT_KEY].as_object().unwrap();
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace["request_id"], "valid-id");
+        assert!(!trace.contains_key("traceparent"));
+    }
+
+    #[test]
+    fn attach_without_context_removes_caller_trace() {
+        let mut payload = serde_json::json!({
+            "_rustchat_trace": {"request_id": "spoofed"}
+        });
+        attach_trace_context(&mut payload, None);
+        assert!(payload.get(TRACE_CONTEXT_KEY).is_none());
+    }
+
+    #[test]
+    fn strip_removes_only_the_reserved_key() {
+        let mut payload = serde_json::json!({
+            "user_name": "Test",
+            "nested": {"keep": true},
+            TRACE_CONTEXT_KEY: {
+                "request_id": "spoofed",
+                "traceparent": VALID_TRACEPARENT,
+            },
+        });
+
+        strip_caller_trace(&mut payload);
+
+        assert!(payload.get(TRACE_CONTEXT_KEY).is_none());
+        assert_eq!(payload["user_name"], "Test");
+        assert_eq!(payload["nested"]["keep"], true);
+    }
+
+    #[test]
+    fn extract_reads_and_validates_stored_context() {
+        let payload = serde_json::json!({
+            TRACE_CONTEXT_KEY: {
+                "request_id": "req-42",
+                "traceparent": VALID_TRACEPARENT,
+            }
+        });
+        let extracted = extract_trace_context(&payload).expect("valid context");
+        assert_eq!(extracted.request_id.as_deref(), Some("req-42"));
+        assert_eq!(extracted.traceparent.as_deref(), Some(VALID_TRACEPARENT));
+
+        let partial = serde_json::json!({
+            TRACE_CONTEXT_KEY: {
+                "request_id": "req-42",
+                "traceparent": "not-valid",
+            }
+        });
+        let extracted = extract_trace_context(&partial).expect("request id survives");
+        assert_eq!(extracted.request_id.as_deref(), Some("req-42"));
+        assert!(extracted.traceparent.is_none());
+
+        let invalid = serde_json::json!({
+            TRACE_CONTEXT_KEY: {
+                "request_id": "bad id",
+                "traceparent": "not-valid",
+            }
+        });
+        assert!(extract_trace_context(&invalid).is_none());
+
+        assert!(extract_trace_context(&serde_json::json!({})).is_none());
+    }
 }
