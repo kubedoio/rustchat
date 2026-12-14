@@ -5,6 +5,8 @@
 use crate::config::Config;
 use serde::Deserialize;
 
+use super::{non_blank_env, parse_bool_env, parse_csv_list, parse_u32_env};
+
 /// Minimum entropy requirements for secrets (in bits)
 pub const MIN_JWT_SECRET_ENTROPY_BITS: usize = 128;
 pub const MIN_ENCRYPTION_KEY_ENTROPY_BITS: usize = 128;
@@ -344,4 +346,36 @@ fn default_rate_limit_auth_per_minute() -> u32 {
 
 fn default_rate_limit_ws_per_minute() -> u32 {
     30
+}
+
+/// Apply the documented `RUSTCHAT_SECURITY_*` environment overrides.
+///
+/// The `config` crate source has no nesting separator, so nested keys such as
+/// `security.rate_limit_auth_per_minute` are never populated from these names.
+/// Whitespace-only values are treated as unset, and
+/// `RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY` stays owned by `validate_security`.
+pub fn apply_security_env_overrides_to(security: &mut SecurityConfig) -> anyhow::Result<()> {
+    if let Some(raw) = non_blank_env("RUSTCHAT_SECURITY_RATE_LIMIT_ENABLED") {
+        security.rate_limit_enabled = parse_bool_env("RUSTCHAT_SECURITY_RATE_LIMIT_ENABLED", &raw)?;
+    }
+    if let Some(raw) = non_blank_env("RUSTCHAT_SECURITY_RATE_LIMIT_AUTH_PER_MINUTE") {
+        security.rate_limit_auth_per_minute =
+            positive_u32("RUSTCHAT_SECURITY_RATE_LIMIT_AUTH_PER_MINUTE", &raw)?;
+    }
+    if let Some(raw) = non_blank_env("RUSTCHAT_SECURITY_RATE_LIMIT_WS_PER_MINUTE") {
+        security.rate_limit_ws_per_minute =
+            positive_u32("RUSTCHAT_SECURITY_RATE_LIMIT_WS_PER_MINUTE", &raw)?;
+    }
+    if let Some(raw) = non_blank_env("RUSTCHAT_SECURITY_TRUSTED_PROXIES") {
+        security.trusted_proxies = parse_csv_list(&raw);
+    }
+    Ok(())
+}
+
+fn positive_u32(name: &str, raw: &str) -> anyhow::Result<u32> {
+    let value = parse_u32_env(name, raw)?;
+    if value == 0 {
+        anyhow::bail!("{name} must be greater than 0 (got 0)");
+    }
+    Ok(value)
 }

@@ -8,6 +8,8 @@ use serde::Deserialize;
 pub mod security;
 pub use security::SecurityConfig;
 
+pub mod pool;
+
 mod realtime_replay;
 
 pub use realtime_replay::RealtimeReplayConfig;
@@ -965,6 +967,16 @@ impl Config {
         apply_retention_env_overrides_to(&mut self.retention)
     }
 
+    /// Apply `RUSTCHAT_SECURITY_*` overrides.
+    fn apply_security_env_overrides(&mut self) -> anyhow::Result<()> {
+        security::apply_security_env_overrides_to(&mut self.security)
+    }
+
+    /// Apply `RUSTCHAT_DB_POOL_*` overrides.
+    fn apply_db_pool_env_overrides(&mut self) -> anyhow::Result<()> {
+        pool::apply_db_pool_env_overrides_to(&mut self.db_pool)
+    }
+
     /// Read the bare `AUTH_SESSION_ENFORCEMENT` variable.
     ///
     /// The `config` crate handles `RUSTCHAT_AUTH_SESSION_ENFORCEMENT`; this
@@ -1066,6 +1078,11 @@ impl Config {
         settings.apply_metrics_env_overrides();
         settings.apply_agent_env_overrides()?;
         settings.apply_integrations_env_overrides()?;
+
+        // Documented nested names are not reachable through the `config`
+        // source (no nesting separator), so apply them explicitly.
+        settings.apply_security_env_overrides()?;
+        settings.apply_db_pool_env_overrides()?;
 
         // Validate security settings
         settings.validate_security()?;
@@ -1225,10 +1242,13 @@ fn apply_retention_env_overrides_to(retention: &mut RetentionJobConfig) -> anyho
     Ok(())
 }
 
-/// Read `bare` first, then `RUSTCHAT_<bare>`.
-///
-/// Returns the variable name that supplied the value so parse errors point at
-/// the operator's actual setting.
+/// Read an environment variable, treating whitespace-only values as unset.
+fn non_blank_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+}
+
 fn parse_bool_env(name: &str, raw: &str) -> anyhow::Result<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
