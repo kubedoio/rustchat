@@ -8,7 +8,7 @@ use rustchat::auth::jwt::{
     create_session_token_with_policy, create_token_with_policy, validate_token_with_policy,
 };
 use rustchat::auth::middleware::{authenticate_claims, populate_auth_cache};
-use rustchat::auth::revocation::publish_revoke;
+use rustchat::auth::revocation::{publish_revoke, REVOCATION_TOMBSTONE_TTL_SECS};
 use rustchat::models::session::NewUserSession;
 use rustchat::repositories::SessionRepository;
 use serde_json::json;
@@ -406,6 +406,7 @@ async fn publish_revoke_writes_tombstones_and_blocks_next_request() {
         user.user_id,
         "test revoke",
         Some(user.token_version),
+        REVOCATION_TOMBSTONE_TTL_SECS,
     )
     .await
     .expect("publish_revoke writes both local keys and publishes");
@@ -462,6 +463,7 @@ async fn revocation_tombstone_blocks_in_flight_cache_population() {
         user.user_id,
         "interleaved revoke",
         Some(bumped_version),
+        REVOCATION_TOMBSTONE_TTL_SECS,
     )
     .await
     .expect("publish_revoke");
@@ -531,6 +533,7 @@ async fn stale_revocation_does_not_move_version_fence_backwards() {
         user.user_id,
         "newer revoke",
         Some(newer_version),
+        REVOCATION_TOMBSTONE_TTL_SECS,
     )
     .await
     .expect("publish_revoke");
@@ -548,6 +551,7 @@ async fn stale_revocation_does_not_move_version_fence_backwards() {
         user.user_id,
         "stale revoke",
         Some(stale_version),
+        REVOCATION_TOMBSTONE_TTL_SECS,
     )
     .await
     .expect("stale publish_revoke is a no-op, not an error");
