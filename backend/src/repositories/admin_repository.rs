@@ -1502,17 +1502,6 @@ impl<'a> AdminRepository<'a> {
         Ok(member)
     }
 
-    /// Remove a member from a team
-    pub async fn remove_team_member(&self, team_id: Uuid, user_id: Uuid) -> ApiResult<()> {
-        sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
-            .bind(team_id)
-            .bind(user_id)
-            .execute(self.pool)
-            .await?;
-
-        Ok(())
-    }
-
     /// List channels with optional team filter and search
     pub async fn list_channels(
         &self,

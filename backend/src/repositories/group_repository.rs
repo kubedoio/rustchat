@@ -820,19 +820,4 @@ impl<'a> GroupRepository<'a> {
         .fetch_one(self.pool)
         .await
     }
-
-    // --- Group membership tracking ---
-
-    pub async fn remove_team_member(
-        &self,
-        team_id: Uuid,
-        user_id: Uuid,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
-            .bind(team_id)
-            .bind(user_id)
-            .execute(self.pool)
-            .await?;
-        Ok(())
-    }
 }

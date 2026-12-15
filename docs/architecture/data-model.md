@@ -121,15 +121,21 @@ CREATE TABLE preferences (
 reactions, reminders, and channel-scoped integrations authorize against this
 table directly.
 
-Group-sync team revocation deletes the user's non-DM `channel_members` rows for
-that team's channels (`channels.type NOT IN ('direct', 'group')`) in the same
-transaction as their `team_members` row, consistent with the team-removal rule
-(#540; the API team-removal paths land separately). Direct and group channel
-memberships survive because they are user-scoped even when the channel row
-records the creator's team id. Post history and other channel content are
-retained: membership is access, not history. Database revocation is immediate,
-but live WebSocket channel/team subscriptions established before group-sync
-revocation are not yet automatically unsubscribed (tracked in #555).
+Removing a user from a team deletes the user's non-DM `channel_members` rows
+for that team's channels (`channels.type NOT IN ('direct', 'group')`) in the
+same transaction as their `team_members` row. This shared team-removal rule
+(#540) applies to API team removal
+(`TeamRepository::remove_team_member_and_channel_memberships`) and to
+group-sync team revocation (reconcile, unlink, soft delete, and channel/team
+purges). Direct and group channel memberships survive because they are
+user-scoped even when the channel row records the creator's team id. Post
+history and other channel content are retained: membership is access, not
+history.
+
+Database revocation is immediate. API team-removal paths also unsubscribe live
+WebSocket channel/team subscriptions; group-sync revocation does not yet
+automatically unsubscribe subscriptions established before revocation (tracked
+in #555).
 
 Group-sync `auto_add` syncables re-add group members to their linked team or
 channel on the next reconcile, including members removed manually. To keep a
