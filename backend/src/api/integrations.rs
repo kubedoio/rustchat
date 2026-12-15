@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::command_authz::{ensure_command_execution_allowed, is_current_team_member};
 use super::integrations_authz::{
     ensure_channel_member, ensure_team_integration_manager, ensure_team_member,
+    ensure_team_slash_command_manager,
 };
 use super::AppState;
 use crate::api::integrations_views::{
@@ -336,6 +337,7 @@ async fn create_slash_command(
     Query(query): Query<TeamQuery>,
     Json(input): Json<CreateSlashCommand>,
 ) -> ApiResult<Json<SlashCommand>> {
+    ensure_team_slash_command_manager(&state, &auth, query.team_id).await?;
     if !input.trigger.starts_with('/') && input.trigger.len() < 2 {
         return Err(AppError::Validation("Invalid trigger format".to_string()));
     }
@@ -1171,18 +1173,19 @@ async fn create_bot(
     auth: AuthUser,
     Json(input): Json<CreateBot>,
 ) -> ApiResult<Json<Bot>> {
+    if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        return Err(AppError::InsufficientPermissions);
+    }
     // Create a user account for the bot
     let bot_username = format!(
         "bot_{}",
         uuid::Uuid::new_v4().to_string().split('-').next().unwrap()
     );
     let bot_email = format!("{}@bot.rustchat.local", bot_username);
+    let repo = IntegrationRepository::new(&state.db);
 
-    let bot_user_id = IntegrationRepository::new(&state.db)
-        .create_bot_user(&bot_username, &bot_email)
-        .await?;
-
-    let bot = IntegrationRepository::new(&state.db)
+    let bot_user_id = repo.create_bot_user(&bot_username, &bot_email).await?;
+    let bot = repo
         .create_bot(
             bot_user_id,
             auth.user_id,
