@@ -292,16 +292,7 @@ async fn apply_event_with_retries(
     // authoritative WebSocket close. Eviction is still retried below with the
     // full schedule, but only after every matching local socket has been
     // signalled.
-    let (code, user_wide) = close_action(&event);
-    let closed = if user_wide {
-        ws_hub
-            .close_user_with_code(event.user_id, code, "session revoked")
-            .await
-    } else {
-        ws_hub
-            .close_session_with_code(event.sid, code, "session revoked")
-            .await
-    };
+    let (code, closed) = signal_close(ws_hub, &event).await;
     debug!(code, closed, "closed local sockets after auth:revoke");
 
     let mut last_error = None;
@@ -331,6 +322,39 @@ async fn apply_event_with_retries(
             "failed to apply auth:revoke after retries"
         );
     }
+
+    // Defence in depth: a socket that completed hub registration before this
+    // sweep is closed here even if it registered while the retries ran. A
+    // registration that linearizes after this sweep's snapshot remains bounded
+    // by the post-registration check and the 5-minute revalidation backstop.
+    // The sweep itself is idempotent.
+    let (_, reclosed) = signal_close(ws_hub, &event).await;
+    if reclosed > 0 {
+        debug!(
+            code,
+            signalled = reclosed,
+            "second sweep signalled sockets still registered after eviction"
+        );
+    }
+}
+
+/// Signal the authoritative close for `event` on this node.
+///
+/// Returns the contract close code and the number of matching connections that
+/// were signalled. Safe to call more than once for the same event: the hub only
+/// signals connections that are still registered.
+async fn signal_close(ws_hub: &Arc<WsHub>, event: &SessionRevoked) -> (u16, usize) {
+    let (code, user_wide) = close_action(event);
+    let closed = if user_wide {
+        ws_hub
+            .close_user_with_code(event.user_id, code, "session revoked")
+            .await
+    } else {
+        ws_hub
+            .close_session_with_code(event.sid, code, "session revoked")
+            .await
+    };
+    (code, closed)
 }
 
 #[cfg(test)]
@@ -378,8 +402,10 @@ mod tests {
     /// with the close first it arrives immediately. The wait is deliberately
     /// generous so scheduler contention cannot turn this into a flake, and the
     /// pre-fix ordering still fails it regardless of load. Once the stand-in is
-    /// stopped the remaining attempts fail fast, which also proves the retry
-    /// schedule still runs to completion after the close.
+    /// stopped the remaining attempts fail fast, and awaiting the task proves
+    /// the applier finishes (including its second sweep) after the close. The
+    /// exact number of retry attempts is not asserted here; the ordering is what
+    /// this test pins.
     #[tokio::test]
     async fn closes_sockets_while_eviction_is_blocked() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -440,5 +466,77 @@ mod tests {
             .await
             .expect("eviction retries must complete once Redis stops hanging")
             .expect("revocation applier task must finish");
+    }
+
+    /// A socket that registers while eviction is still blocked must be closed
+    /// too. The first sweep closes every socket present when the event arrives;
+    /// the session can then be re-presented before eviction completes, and the
+    /// second sweep closes it at the end of the retries instead of letting it
+    /// survive to the 5-minute revalidation backstop.
+    #[tokio::test]
+    async fn closes_sockets_registered_during_eviction_retries() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stand-in redis listener");
+        let redis_addr = listener.local_addr().expect("read stand-in redis address");
+
+        // Accept the first connection and hold it open without replying, so
+        // eviction stays blocked while the late socket registers. This pins the
+        // interleaving instead of relying on the retry window's wall-clock size.
+        let hanging_server = tokio::spawn(async move {
+            if let Ok((socket, _peer)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                drop(socket);
+            }
+        });
+
+        let redis = deadpool_redis::Config::from_url(format!("redis://{redis_addr}/"))
+            .create_pool(Some(deadpool_redis::Runtime::Tokio1))
+            .expect("build hanging redis pool");
+        let hub = Arc::new(WsHub::new());
+        let user_id = Uuid::new_v4();
+        let sid = Uuid::new_v4();
+        let event = SessionRevoked {
+            sid,
+            user_id,
+            reason: Some("logout".to_string()),
+            current_version: None,
+        };
+
+        let (first_tx, mut first_rx) = tokio::sync::watch::channel(None);
+        let _first = hub
+            .add_connection_with_close(user_id, "u1".to_string(), Some(sid), first_tx)
+            .await;
+
+        let task = tokio::spawn({
+            let hub = Arc::clone(&hub);
+            let event = event.clone();
+            async move { apply_event_with_retries(&redis, event, &hub).await }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), first_rx.changed())
+            .await
+            .expect("the first sweep must close the socket present at event time")
+            .expect("close channel must stay open until the event is applied");
+
+        // Eviction is still blocked here, so this registration is guaranteed to
+        // land between the first sweep and the final one.
+        let (late_tx, late_rx) = tokio::sync::watch::channel(None);
+        let _late = hub
+            .add_connection_with_close(user_id, "u2".to_string(), Some(sid), late_tx)
+            .await;
+
+        // Stop hanging: the blocked attempt fails and the retries complete.
+        hanging_server.abort();
+        tokio::time::timeout(Duration::from_secs(15), task)
+            .await
+            .expect("the revocation applier must finish after its retries")
+            .expect("the revocation applier task must not panic");
+
+        let signal = late_rx
+            .borrow()
+            .clone()
+            .expect("the second sweep must close a socket admitted during retries");
+        assert_eq!(4001, signal.code, "logout closes only the session");
     }
 }
