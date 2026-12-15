@@ -12,6 +12,7 @@ use super::integrations_authz::{
     ensure_channel_member, ensure_team_integration_manager, ensure_team_member,
 };
 use super::AppState;
+use crate::api::integrations_views::{IncomingWebhookListItem, OutgoingWebhookListItem};
 use crate::auth::policy::permissions;
 use crate::auth::AuthUser;
 use crate::calls::state::{CallState, Participant};
@@ -95,14 +96,16 @@ async fn list_incoming_webhooks(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(query): Query<TeamQuery>,
-) -> ApiResult<Json<Vec<IncomingWebhook>>> {
+) -> ApiResult<Json<Vec<IncomingWebhookListItem>>> {
     ensure_team_member(&state, query.team_id, auth.user_id).await?;
 
     let webhooks = IntegrationRepository::new(&state.db)
         .list_incoming_webhooks_by_team(query.team_id)
         .await?;
 
-    Ok(Json(webhooks))
+    Ok(Json(
+        webhooks.iter().map(IncomingWebhookListItem::from).collect(),
+    ))
 }
 
 async fn create_incoming_webhook(
@@ -203,14 +206,16 @@ async fn list_outgoing_webhooks(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(query): Query<TeamQuery>,
-) -> ApiResult<Json<Vec<OutgoingWebhook>>> {
+) -> ApiResult<Json<Vec<OutgoingWebhookListItem>>> {
     ensure_team_member(&state, query.team_id, auth.user_id).await?;
 
     let webhooks = IntegrationRepository::new(&state.db)
         .list_outgoing_webhooks_by_team(query.team_id)
         .await?;
 
-    Ok(Json(webhooks))
+    Ok(Json(
+        webhooks.iter().map(OutgoingWebhookListItem::from).collect(),
+    ))
 }
 
 async fn create_outgoing_webhook(
