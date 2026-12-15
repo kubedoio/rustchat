@@ -275,6 +275,59 @@ pub async fn execute_incoming_webhook(
     Ok(())
 }
 
+/// Select the outgoing webhooks that may deliver a message from `channel_id`.
+///
+/// A hook observes only channels its creator can currently read. Delivery must
+/// never be wider than read access, so the creator must be a member of the
+/// source channel and must still be an active account.
+///
+/// This floor is deliberately stricter than the current post-read path
+/// (`PostRepository::require_channel_membership` checks only
+/// `channel_members`): it also requires a live team membership for
+/// `public`/`private` channels, so a stale `channel_members` row left behind
+/// when a user leaves the team (#540) cannot leak, and it skips soft-deleted
+/// channels and deactivated creators. Direct and group channels skip the team
+/// floor because a DM participant need not share the creator's team. As a
+/// result, an admin-created team-wide hook (`channel_id IS NULL`) sees only the
+/// channels that admin belongs to.
+pub async fn select_deliverable_outgoing_hooks(
+    db: &sqlx::PgPool,
+    channel_id: Uuid,
+    team_id: Uuid,
+) -> ApiResult<Vec<OutgoingWebhook>> {
+    let hooks = sqlx::query_as::<_, OutgoingWebhook>(
+        r#"
+        SELECT h.*
+        FROM outgoing_webhooks h
+        JOIN channels c ON c.id = $2
+        JOIN users u ON u.id = h.creator_id
+        WHERE h.is_active = true
+          AND h.team_id = $1
+          AND (h.channel_id IS NULL OR h.channel_id = $2)
+          AND c.deleted_at IS NULL
+          AND u.is_active = true
+          AND u.deleted_at IS NULL
+          AND EXISTS (
+              SELECT 1 FROM channel_members cm
+              WHERE cm.channel_id = $2 AND cm.user_id = h.creator_id
+          )
+          AND (
+              c.type IN ('direct', 'group')
+              OR EXISTS (
+                  SELECT 1 FROM team_members tm
+                  WHERE tm.team_id = h.team_id AND tm.user_id = h.creator_id
+              )
+          )
+        "#,
+    )
+    .bind(team_id)
+    .bind(channel_id)
+    .fetch_all(db)
+    .await?;
+
+    Ok(hooks)
+}
+
 /// Check for outgoing webhook triggers and execute them
 pub async fn check_outgoing_triggers(
     state: &AppState,
@@ -289,19 +342,8 @@ pub async fn check_outgoing_triggers(
     let first_word = message.split_whitespace().next().unwrap_or("");
     let message_lower = message.to_lowercase();
 
-    // 2. Find matching outgoing webhooks
-    let hooks: Vec<OutgoingWebhook> = sqlx::query_as(
-        r#"
-        SELECT * FROM outgoing_webhooks 
-        WHERE is_active = true 
-          AND team_id = $1
-          AND (channel_id IS NULL OR channel_id = $2)
-        "#,
-    )
-    .bind(team_id)
-    .bind(channel_id)
-    .fetch_all(&state.db)
-    .await?;
+    // 2. Find matching outgoing webhooks whose creator may read this channel
+    let hooks = select_deliverable_outgoing_hooks(&state.db, channel_id, team_id).await?;
 
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_OUTGOING_WEBHOOKS));
 
