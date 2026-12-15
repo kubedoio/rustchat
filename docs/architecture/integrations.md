@@ -50,15 +50,21 @@ These rules are enforced today and apply to any new integration:
     and additionally requires the channel to exist, to belong to the requested
     team, and the caller to be a member of it. An empty `channel_id` (what the
     Mattermost webapp submits) means a team-wide hook.
-  - A team-wide outgoing hook receives messages from every channel in the team,
-    including private channels its creator may not read, so creating one
-    requires administration scoped to that team: system administration is
-    global, an `org_admin` (or its `admin` alias) is limited to teams in its own
-    organization, and otherwise a team-scoped `admin`/`owner`/`team_admin`
-    membership role is required. `TEAM_MANAGE` alone is not sufficient, because
-    the JWT role is global and both `team_admin` and `org_admin` grant it.
+  - Creating a team-wide outgoing hook requires administration scoped to that
+    team: system administration is global, an `org_admin` (or its `admin`
+    alias) is limited to teams in its own organization, and otherwise a
+    team-scoped `admin`/`owner`/`team_admin` membership role is required.
+    `TEAM_MANAGE` alone is not sufficient, because the JWT role is global and
+    both `team_admin` and `org_admin` grant it.
   - Incoming webhooks can only post into channels; file and message access
     always checks channel membership.
+  - Outgoing delivery re-checks, per message, that the hook's creator is still
+    a member of the source channel, still a member of the team for team
+    channels, and still an active account, so a hook cannot deliver content its
+    creator can no longer read. A team-wide hook therefore observes only the
+    channels its creator currently belongs to: an administrator who is not a
+    member of the team can create one, but it delivers from no team channel
+    until the administrator joins both the team and the channels.
 - **Optional by default:** integrations that depend on external credentials
   are registered only when their configuration is present. The application
   starts normally without them.
