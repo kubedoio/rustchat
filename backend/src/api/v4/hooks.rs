@@ -42,7 +42,7 @@ use crate::mattermost_compat::{
     models as mm,
 };
 use crate::models::{IncomingWebhook, OutgoingWebhook};
-use crate::repositories::IntegrationRepository;
+use crate::repositories::{ChannelRepository, IntegrationRepository, TeamRepository};
 use axum::extract::Path;
 use uuid::Uuid;
 
@@ -73,6 +73,123 @@ async fn can_manage_outgoing_hook(
         .get_outgoing_webhook_creator_id(hook_id)
         .await?;
     Ok(creator_id == Some(auth.user_id))
+}
+
+/// Denial shared by every caller who cannot manage a team, so a missing team
+/// and an existing-but-unauthorized team produce an indistinguishable response.
+const TEAM_WIDE_DENIED: &str = "Team-wide webhooks require team administration";
+
+/// True when the token's role claim names organization administration.
+///
+/// `admin` is an explicit alias for `org_admin` in `Role::from_name`, and the
+/// admin user endpoints can assign it, so both spellings are accepted. The
+/// claim is split exactly as `PolicyEngine` splits it — on whitespace and on
+/// commas — because SSO role mappings copy their configured string into
+/// `users.role` without validating it, so a comma-separated claim is possible
+/// and must not be less privileged here than it is in the policy engine.
+fn has_org_admin_role(role: &str) -> bool {
+    role.split(|c: char| c.is_whitespace() || c == ',')
+        .any(|token| token == "org_admin" || token == "admin")
+}
+
+/// Verify the caller may create a team-wide outgoing hook.
+///
+/// Delivery is team-scoped: `services::webhooks::check_outgoing_triggers`
+/// selects every active hook with `team_id = $1 AND (channel_id IS NULL OR
+/// channel_id = $2)`, so a team-wide hook observes traffic from every channel
+/// in the team, private channels included. Plain membership therefore must not
+/// be enough to create one.
+///
+/// Privileged access is deliberately narrow: `SYSTEM_MANAGE` is global, a team
+/// `admin`/`owner`/`team_admin` row only covers its own team, and `org_admin`
+/// only covers teams in the caller's own organization. Holding `TEAM_MANAGE` is
+/// not enough on its own because both `Role::team_admin` and `Role::org_admin`
+/// grant it while the JWT role is global.
+async fn ensure_team_integration_manager(
+    state: &AppState,
+    auth: &MmAuthUser,
+    team_id: Uuid,
+) -> ApiResult<()> {
+    // Resolve the team before deciding: a system admin gets a not-found error
+    // instead of a foreign-key failure on insert, and everyone else gets the
+    // same 403 they would get for an existing team, so this endpoint is not a
+    // team-existence oracle for callers who could not manage it anyway.
+    let team = TeamRepository::new(&state.db)
+        .get_team_by_id(team_id)
+        .await?;
+
+    if auth.has_permission(&permissions::SYSTEM_MANAGE) {
+        // System administration is genuinely global, and a system admin may
+        // legitimately need to learn that the referenced team is missing.
+        return team.map(|_| ()).ok_or(AppError::TeamNotFound);
+    }
+
+    let Some(team) = team else {
+        return Err(AppError::Forbidden(TEAM_WIDE_DENIED.to_string()));
+    };
+
+    let role = TeamRepository::new(&state.db)
+        .get_member_role(team_id, auth.user_id)
+        .await?;
+    if matches!(role.as_deref(), Some("admin" | "owner" | "team_admin")) {
+        return Ok(());
+    }
+
+    if has_org_admin_role(&auth.role) && auth.org_id == Some(team.org_id) {
+        return Ok(());
+    }
+
+    Err(AppError::Forbidden(TEAM_WIDE_DENIED.to_string()))
+}
+
+/// Verify the caller may create an outgoing hook for `team_id`.
+///
+/// Mirrors the v1 creation rules (`api::integrations_authz`): team membership is
+/// the floor for channel-scoped hooks, and such a hook additionally requires the
+/// channel to exist, to belong to the requested team, and the caller to be a
+/// member of it. A team-wide hook requires team-wide administration instead,
+/// because it observes every channel in the team.
+async fn ensure_outgoing_hook_create_allowed(
+    state: &AppState,
+    auth: &MmAuthUser,
+    team_id: Uuid,
+    channel_id: Option<Uuid>,
+) -> ApiResult<()> {
+    let Some(channel_id) = channel_id else {
+        return ensure_team_integration_manager(state, auth, team_id).await;
+    };
+
+    // v4 team removal deletes only the `team_members` row and leaves
+    // `channel_members` behind, so without this floor a removed team member
+    // keeps a persistent external delivery path into the old team.
+    if !TeamRepository::new(&state.db)
+        .is_team_member(team_id, auth.user_id)
+        .await?
+    {
+        return Err(AppError::NotOnTeam);
+    }
+
+    let channel = ChannelRepository::new(&state.db)
+        .get_by_id_optional(channel_id)
+        .await?
+        .ok_or(AppError::ChannelNotFound)?;
+
+    if channel.team_id != team_id {
+        return Err(AppError::Validation(
+            "Channel does not belong to the specified team".to_string(),
+        ));
+    }
+
+    if !ChannelRepository::new(&state.db)
+        .is_channel_member(channel_id, auth.user_id)
+        .await?
+    {
+        return Err(AppError::Forbidden(
+            "Not a member of this channel".to_string(),
+        ));
+    }
+
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -118,11 +235,15 @@ pub async fn create_incoming_hook(
     let channel_id =
         parse_mm_or_uuid(&input.channel_id).ok_or_else(|| AppError::ValidationInvalidChannelId)?;
 
-    // Get team_id for the channel and verify the caller is a member
-    let team_id: Uuid = sqlx::query_scalar("SELECT team_id FROM channels WHERE id = $1")
-        .bind(channel_id)
-        .fetch_one(&state.db)
-        .await?;
+    // Get team_id for the channel and verify the caller is a member.
+    // `fetch_optional` keeps an unknown or soft-deleted channel a 404 instead
+    // of letting `fetch_one`'s RowNotFound surface as a 500.
+    let team_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT team_id FROM channels WHERE id = $1 AND deleted_at IS NULL")
+            .bind(channel_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let team_id = team_id.ok_or(AppError::ChannelNotFound)?;
 
     let is_member: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM channel_members WHERE channel_id = $1 AND user_id = $2)",
@@ -187,6 +308,24 @@ pub async fn create_outgoing_hook(
     auth: MmAuthUser,
     Json(input): Json<CreateOutgoingRequest>,
 ) -> ApiResult<Json<mm::OutgoingWebhook>> {
+    let team_id =
+        parse_mm_or_uuid(&input.team_id).ok_or_else(|| AppError::ValidationInvalidTeamId)?;
+
+    // Mattermost's webapp initializes this field to `""` and submits it for a
+    // team-wide hook, so an empty value is exactly the same as an omitted one.
+    // A non-empty but malformed id stays a validation error rather than
+    // silently becoming a team-wide hook.
+    let channel_id = match input.channel_id.as_deref() {
+        None | Some("") => None,
+        Some(raw) => {
+            Some(parse_mm_or_uuid(raw).ok_or_else(|| AppError::ValidationInvalidChannelId)?)
+        }
+    };
+
+    // Authorize before validating callback URLs so a non-member cannot probe
+    // the URL validator's behaviour.
+    ensure_outgoing_hook_create_allowed(&state, &auth, team_id, channel_id).await?;
+
     // Validate callback URLs to prevent SSRF
     for url in &input.callback_urls {
         if !crate::services::webhooks::is_valid_callback_url(url) {
@@ -196,11 +335,6 @@ pub async fn create_outgoing_hook(
             )));
         }
     }
-
-    let team_id =
-        parse_mm_or_uuid(&input.team_id).ok_or_else(|| AppError::ValidationInvalidTeamId)?;
-
-    let channel_id = input.channel_id.and_then(|id| parse_mm_or_uuid(&id));
 
     let hook: OutgoingWebhook = IntegrationRepository::new(&state.db)
         .create_outgoing_webhook(
