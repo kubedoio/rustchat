@@ -105,7 +105,6 @@ pub async fn exchange_token(
         &state,
         payload.user_id,
         &payload.email,
-        &payload.role,
         payload.org_id,
         user_agent,
         None,

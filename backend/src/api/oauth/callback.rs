@@ -15,6 +15,7 @@ use crate::services::membership_policies::apply_auto_membership_for_new_user;
 use crate::services::oauth_token_exchange::{
     create_exchange_code, create_exchange_code_with_sso, SsoExchangeChallenge,
 };
+use crate::services::session_revocation::sync_oidc_role_and_publish;
 
 use super::providers::{exchange_github_token, exchange_oidc_token};
 use super::utils::{append_query_param, build_exchange_code_cookie, get_site_url, oauth_state_key};
@@ -297,9 +298,13 @@ async fn find_or_create_user(
             .await?
         {
             let should_sync_role = config.provider_type == "oidc" && !desired_role.is_empty();
-            let updated_user = repo
-                .update_user_login(user.id, should_sync_role, &desired_role)
-                .await?;
+            let mut updated_user = repo.update_user_login(user.id).await?;
+            if should_sync_role {
+                sync_oidc_role_and_publish(state, updated_user.id, &desired_role).await?;
+                // Keep the in-memory user in sync for the exchange payload;
+                // exchange token issuance signs the current database role.
+                updated_user.role = desired_role;
+            }
             return Ok(updated_user);
         }
     }
@@ -330,16 +335,15 @@ async fn find_or_create_user(
             let should_link =
                 external_id.is_some() && current_link.as_ref().and_then(|l| l.1.as_ref()).is_none();
             let should_sync_role = config.provider_type == "oidc" && !desired_role.is_empty();
-            let updated_user = repo
-                .update_user_login_and_link(
-                    user.id,
-                    should_link,
-                    provider_key,
-                    external_id,
-                    should_sync_role,
-                    &desired_role,
-                )
+            let mut updated_user = repo
+                .update_user_login_and_link(user.id, should_link, provider_key, external_id)
                 .await?;
+            if should_sync_role {
+                sync_oidc_role_and_publish(state, updated_user.id, &desired_role).await?;
+                // Keep the in-memory user in sync for the exchange payload;
+                // exchange token issuance signs the current database role.
+                updated_user.role = desired_role;
+            }
 
             return Ok(updated_user);
         }
