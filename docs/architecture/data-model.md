@@ -115,6 +115,18 @@ CREATE TABLE preferences (
 );
 ```
 
+## Membership lifecycle
+
+`channel_members` is the channel access grant: channel reads, posting, search,
+reactions, reminders, and channel-scoped integrations authorize against this
+table directly.
+
+Removing a user from a team deletes the user's `channel_members` rows for that
+team's channels in the same transaction as their `team_members` row
+(`TeamRepository::remove_team_member_and_channel_memberships`). Direct and group
+channel membership is unaffected, and post history and other channel content are
+retained: membership is access, not history.
+
 ## Migrations
 
 Migrations are in `backend/migrations/`:
