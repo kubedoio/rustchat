@@ -24,27 +24,19 @@ These rules are enforced today and apply to any new integration:
   validated at creation time and resolved/validated again at request time,
   with redirects disabled, to prevent DNS-rebinding SSRF.
 - **Credential isolation:** external credentials (webhook secrets, provider
-  API keys) are encrypted at rest and never returned by read APIs or included
-  in logs. Two deliberate exceptions return a credential once, because
-  RustChat's execution route is token-based (`/api/v4/hooks/{token}`): the
-  **v4** incoming-webhook create response and the **v4** outgoing-webhook
-  token-regeneration response. GET and list responses omit the token. The v1
-  webhook list endpoints still return tokens to any team member; that exposure
-  is tracked as a security follow-up in issue #529.
-- **Membership enforcement:** webhook creation is authorized before callback
-  URLs are validated, so a non-member cannot probe the SSRF validator. Team
-  membership is the floor for **channel-scoped** hooks; such a hook additionally
-  requires the channel to exist, to belong to the requested team, and the caller
-  to be a member of it. An empty `channel_id` (what the Mattermost webapp
-  submits) means a team-wide hook. Because a team-wide outgoing hook receives
-  messages from every channel in the team, including private channels its
-  creator may not read, creating one requires one of: system administration
-  (`SYSTEM_MANAGE`), a team `admin`/`owner`/`team_admin` row for that specific
-  team, or the `org_admin` role — including its `admin` alias — for a team in
-  the caller's own organization. `TEAM_MANAGE` alone is not sufficient, because
-  the JWT role is global and both `team_admin` and `org_admin` grant it. Incoming
-  webhooks can only post into channels; file and message access always checks
-  channel membership.
+  API keys) are encrypted at rest, never logged, and never returned by list
+  responses. RustChat's execution route is token-based
+  (`/api/v4/hooks/{token}`), so exactly these responses return a token:
+  - The **v4** incoming-webhook create response returns the token, and the
+    **v4** outgoing-webhook token-regeneration response returns the rotated
+    token. v4 GET and list responses omit it.
+  - The **v1** webhook create responses return the token to the creator, and
+    `GET /api/v1/hooks/incoming/{id}` / `GET /api/v1/hooks/outgoing/{id}`
+    return it only to the hook's creator or a caller with `ADMIN_FULL` (a
+    full system admin; org and team admins do not qualify). The v1 list
+    endpoints return token-free projections.
+- **Membership enforcement:** incoming webhooks can only post into channels;
+  file and message access always checks channel membership.
 - **Optional by default:** integrations that depend on external credentials
   are registered only when their configuration is present. The application
   starts normally without them.
@@ -70,7 +62,8 @@ External system
 - Deliveries to external systems go through a durable outbox with retries;
   RustChat transactions never block on external network success.
 - Connector credentials are encrypted at rest, rotatable, and never exposed by
-  read APIs after the one-time v4 create/regeneration response.
+  list responses; the only responses that return a token are the ones
+  enumerated in the credential-isolation rule above.
 - Events created by a bridge carry a stable origin marker to prevent
   forwarding loops.
 
