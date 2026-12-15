@@ -32,6 +32,10 @@ Role-based access control (RBAC) is implemented:
 
 Permissions are checked at the API handler layer before reaching services.
 
+### Session and Role Revocation
+
+System role changes (`PUT /api/v4/users/{id}/roles`, `POST /api/v4/users/{id}/demote`, `POST /api/v4/users/{id}/promote`) commit the new role, a `users.token_version` bump, and the revocation of all of that user's session rows in a single transaction. The handler then publishes the `auth:revoke` fence on Redis so other nodes' warm session and version cache entries fail validation immediately (they are invalidated, not physically removed), because v4 authorization reads the role claim from the signed token and the old tokens would otherwise keep their previous privileges until expiry. A request that does not change the stored role is a no-op: it writes nothing and revokes nothing, so idempotent client retries do not log the user out. Team and channel roles are resolved from the database on each request rather than from token claims, so changing them does not revoke sessions.
+
 ## Dependency Security Process
 
 - **Dependabot** monitors Cargo, npm, GitHub Actions, and Docker dependencies
