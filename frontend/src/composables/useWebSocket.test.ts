@@ -349,8 +349,9 @@ describe('useWebSocket', () => {
     vi.advanceTimersByTime(1)
     expect(FakeWebSocket.instances).toHaveLength(10)
     expect(ws.reconnectAttempt.value).toBe(9)
-    // The 30s elapsed-time threshold already moved the status to failed while
-    // a retry is still pending (the retry guard uses reconnectAttempts < MAX).
+    // The 30s elapsed-time threshold (measured from the first close) already
+    // moved the status to failed while a retry is still pending (the retry
+    // guard uses reconnectAttempts < MAX).
     expect(ws.connectionStatus.value).toBe('failed')
 
     // Attempt 10 still passes the `reconnectAttempts < MAX_RECONNECT_ATTEMPTS`
@@ -365,10 +366,82 @@ describe('useWebSocket', () => {
     // Attempt 11: reconnectAttempts (10) is no longer < MAX_RECONNECT_ATTEMPTS
     // (10), so no timer is scheduled and no further sockets are created.
     lastSocket().emitClose(1000, '')
+    expect(vi.getTimerCount()).toBe(0)
     vi.advanceTimersByTime(120_000)
     expect(FakeWebSocket.instances).toHaveLength(11)
     expect(ws.reconnectAttempt.value).toBe(11)
     expect(ws.connectionStatus.value).toBe('failed')
+  })
+
+  it('keeps the outage clock and status progression across failed retry sockets', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const first = FakeWebSocket.instances[0]!
+    openSocket(first)
+
+    first.emitClose(1006, 'network lost')
+    const outageStartedAt = ws.disconnectedAt.value!.getTime()
+    expect(ws.connectionStatus.value).toBe('reconnecting')
+    expect(vi.getTimerCount()).toBe(3)
+
+    // Retry attempt 1 fires at 2000ms. Its immediate close must not reset the
+    // outage clock, regress status, or leak an extra status interval.
+    vi.advanceTimersByTime(reconnectDelay(1))
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    FakeWebSocket.instances[1]!.emitClose(1006, 'retry failed')
+    expect(ws.disconnectedAt.value!.getTime()).toBe(outageStartedAt)
+    expect(ws.connectionStatus.value).toBe('reconnecting')
+    expect(vi.getTimerCount()).toBe(3)
+
+    // Retry attempt 2 fires at 4750ms total and closes immediately.
+    vi.advanceTimersByTime(reconnectDelay(2))
+    expect(FakeWebSocket.instances).toHaveLength(3)
+    FakeWebSocket.instances[2]!.emitClose(1006, 'retry failed')
+    expect(ws.disconnectedAt.value!.getTime()).toBe(outageStartedAt)
+    expect(ws.connectionStatus.value).toBe('reconnecting')
+    expect(vi.getTimerCount()).toBe(3)
+
+    // The 5s threshold is measured from the first close, not from retry 2's
+    // close at 4750ms.
+    vi.advanceTimersByTime(250)
+    expect(ws.connectionStatus.value).toBe('disconnected')
+    expect(ws.disconnectedAt.value!.getTime()).toBe(outageStartedAt)
+
+    // Retry attempt 3 fires at 8625ms total and closes while disconnected; the
+    // close must not regress the status to reconnecting.
+    vi.advanceTimersByTime(3625)
+    expect(FakeWebSocket.instances).toHaveLength(4)
+    FakeWebSocket.instances[3]!.emitClose(1006, 'retry failed')
+    expect(ws.disconnectedAt.value!.getTime()).toBe(outageStartedAt)
+    expect(ws.connectionStatus.value).toBe('disconnected')
+    expect(vi.getTimerCount()).toBe(3)
+
+    // Retries 4 and 5 also close immediately; status stays disconnected.
+    vi.advanceTimersByTime(reconnectDelay(4))
+    expect(FakeWebSocket.instances).toHaveLength(5)
+    FakeWebSocket.instances[4]!.emitClose(1006, 'retry failed')
+    expect(ws.connectionStatus.value).toBe('disconnected')
+
+    vi.advanceTimersByTime(reconnectDelay(5))
+    expect(FakeWebSocket.instances).toHaveLength(6)
+    FakeWebSocket.instances[5]!.emitClose(1006, 'retry failed')
+    expect(ws.connectionStatus.value).toBe('disconnected')
+
+    // t = 22281.25ms; advance to the 30s threshold measured from the first
+    // close. The status timer and countdown stop, leaving only retry 6 pending.
+    vi.advanceTimersByTime(7718.75)
+    expect(ws.connectionStatus.value).toBe('failed')
+    expect(ws.disconnectedAt.value!.getTime()).toBe(outageStartedAt)
+    expect(vi.getTimerCount()).toBe(1)
+
+    // Retry attempt 6 fires at 34171.875ms and closes; failed stays failed and
+    // only the next retry timer remains.
+    vi.advanceTimersByTime(4171.875)
+    expect(FakeWebSocket.instances).toHaveLength(7)
+    FakeWebSocket.instances[6]!.emitClose(1006, 'retry failed')
+    expect(ws.disconnectedAt.value!.getTime()).toBe(outageStartedAt)
+    expect(ws.connectionStatus.value).toBe('failed')
+    expect(vi.getTimerCount()).toBe(1)
   })
 
   it('progresses through reconnecting, disconnected, and failed by elapsed time in production', async () => {
@@ -410,14 +483,46 @@ describe('useWebSocket', () => {
     expect(ws.reconnectAttempt.value).toBe(9)
     expect(ws.connectionStatus.value).toBe('reconnecting')
 
+    // The 10th close hits reconnectAttempt >= MAX and still schedules the last
+    // retry because the scheduling guard checks reconnectAttempts (9 < 10).
     sock.emitClose(1006, '')
     expect(ws.reconnectAttempt.value).toBe(10)
     expect(ws.connectionStatus.value).toBe('failed')
+    vi.advanceTimersByTime(reconnectDelay(10))
+    expect(FakeWebSocket.instances).toHaveLength(2)
 
-    // No status timer remains to flip the status back while the final retry
-    // timer (if any) is pending.
-    vi.advanceTimersByTime(60_000)
+    // Closing that final retry (attempt 11) is terminal: no retry is scheduled
+    // and every timer is cleared.
+    lastSocket().emitClose(1006, '')
+    expect(ws.reconnectAttempt.value).toBe(11)
     expect(ws.connectionStatus.value).toBe('failed')
+    expect(vi.getTimerCount()).toBe(0)
+
+    vi.advanceTimersByTime(60_000)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect(ws.connectionStatus.value).toBe('failed')
+  })
+
+  it('stops the production status timer on explicit disconnect without a later status flip', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitClose(1006, 'network lost')
+    vi.advanceTimersByTime(5000)
+    expect(ws.connectionStatus.value).toBe('disconnected')
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    ws.disconnect()
+    // Explicit disconnect keeps its existing 'reconnecting' status semantics,
+    // but stops the status timer so it cannot later flip to failed.
+    expect(ws.connectionStatus.value).toBe('reconnecting')
+    expect(vi.getTimerCount()).toBe(0)
+
+    vi.advanceTimersByTime(120_000)
+    expect(ws.connectionStatus.value).toBe('reconnecting')
+    expect(FakeWebSocket.instances).toHaveLength(2)
   })
 
   it('returns to connected and stops the status timer when the socket reopens', async () => {

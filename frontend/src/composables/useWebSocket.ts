@@ -655,10 +655,16 @@ export function useWebSocket() {
         log.debug('WebSocket disconnected', event.code, event.reason)
         connected.value = false
         ws.value = null
-        disconnectedAt.value = new Date()
+        // Pin the outage start to the first close; failed automatic retries
+        // must not reset the 5s/30s status thresholds.
+        if (!disconnectedAt.value) {
+          disconnectedAt.value = new Date()
+        }
         reconnectAttempt.value++
-        updateConnectionStatus()
+        // Start the countdown before evaluating the status so the failed branch
+        // can stop it instead of leaving a timer behind.
         startCountdown()
+        updateConnectionStatus()
 
         if (isAuthExpiryCloseEvent(event)) {
           clearReconnectTimer()
