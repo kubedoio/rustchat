@@ -31,8 +31,18 @@ These rules are enforced today and apply to any new integration:
   token-regeneration response. GET and list responses omit the token. The v1
   webhook list endpoints still return tokens to any team member; that exposure
   is tracked as a security follow-up in issue #529.
-- **Membership enforcement:** incoming webhooks can only post into channels;
-  file and message access always checks channel membership.
+- **Membership enforcement:** v1 incoming and outgoing webhook creation
+  requires team membership. A channel-scoped hook additionally requires the
+  channel to belong to the requested team and the caller to be a member of it;
+  this extends the v4 incoming-hook channel-membership principle with explicit
+  team membership and channel/team consistency checks. Because a team-wide
+  outgoing hook receives messages from every channel in the team, including
+  private channels its creator may not read, creating one requires team
+  administration scoped to that team: system administration is global, an
+  `org_admin` is limited to teams in its own organization, and otherwise a
+  team-scoped `admin`/`owner`/`team_admin` membership role is required.
+  Incoming webhooks can only post into channels; file and message access always
+  checks channel membership.
 - **Optional by default:** integrations that depend on external credentials
   are registered only when their configuration is present. The application
   starts normally without them.
