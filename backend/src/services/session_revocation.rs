@@ -15,6 +15,12 @@ use crate::error::AppError;
 use crate::repositories::{AdminRepository, SessionRepository};
 use crate::services::audit::{audit, AuditAction};
 
+/// Tombstone TTL for this node: one day, or the configured JWT lifetime when
+/// that is longer, so a tombstone outlives every token it invalidates.
+fn tombstone_ttl(state: &AppState) -> u64 {
+    crate::auth::revocation::tombstone_ttl_secs(state.jwt_expiry_hours)
+}
+
 /// Revoke `sid` for `user_id` and mark the reason as `logout`.
 ///
 /// Both the Redis publish and the database update must succeed. Dependency
@@ -27,20 +33,28 @@ pub async fn revoke_current_session(
 ) -> Result<(), AppError> {
     // Ordering guarantee: the tombstone is published before the row update so
     // a warm positive cache cannot keep accepting the token while the database
-    // write is in flight. Limitation: the tombstone TTL (24h) is shorter than a
-    // sufficiently long-lived JWT. If the row update then fails, the token is
-    // rejected until the tombstone expires, after which validation falls back
-    // to the still-active row. The caller sees the 503 and can retry; this
-    // slice does not redesign the merged revocation module.
-    publish_revoke(&state.redis, sid, user_id, "logout", None)
-        .await
-        .map_err(|error| {
-            tracing::error!(
-                %error,
-                "failed to publish session revocation on logout"
-            );
-            AppError::ServiceUnavailable("session revocation unavailable".to_string())
-        })?;
+    // write is in flight. The tombstone TTL is `max(24h, configured JWT
+    // lifetime)`, so a sufficiently long-lived JWT is still covered. If the row
+    // update then fails, the token is rejected until the tombstone expires,
+    // after which validation falls back to the still-active row only when the
+    // tombstone expired before the token did. The caller sees the 503 and can
+    // retry; this slice does not redesign the merged revocation module.
+    publish_revoke(
+        &state.redis,
+        sid,
+        user_id,
+        "logout",
+        None,
+        tombstone_ttl(state),
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(
+            %error,
+            "failed to publish session revocation on logout"
+        );
+        AppError::ServiceUnavailable("session revocation unavailable".to_string())
+    })?;
 
     SessionRepository::new(&state.db)
         .revoke_session(sid, user_id, "logout")
@@ -90,9 +104,16 @@ pub async fn revoke_session_and_publish(
     user_id: Uuid,
     reason: &str,
 ) -> Result<(), AppError> {
-    publish_revoke(&state.redis, sid, user_id, reason, None)
-        .await
-        .map_err(|e| revocation_unavailable(e, "publish revoke"))?;
+    publish_revoke(
+        &state.redis,
+        sid,
+        user_id,
+        reason,
+        None,
+        tombstone_ttl(state),
+    )
+    .await
+    .map_err(|e| revocation_unavailable(e, "publish revoke"))?;
     let rows = SessionRepository::new(&state.db)
         .revoke_session(sid, user_id, reason)
         .await
@@ -134,11 +155,18 @@ pub async fn revoke_all_sessions_and_publish(
     // then fails, a warm positive cache on any node still stops accepting
     // those tokens; the caller gets a 503 and can retry.
     for sid in &active_sids {
-        publish_revoke(&state.redis, *sid, user_id, reason, None)
-            .await
-            .map_err(|e| {
-                RevokeAllError::NotCommitted(revocation_unavailable(e, "revoke-all tombstone"))
-            })?;
+        publish_revoke(
+            &state.redis,
+            *sid,
+            user_id,
+            reason,
+            None,
+            tombstone_ttl(state),
+        )
+        .await
+        .map_err(|e| {
+            RevokeAllError::NotCommitted(revocation_unavailable(e, "revoke-all tombstone"))
+        })?;
     }
 
     let (new_version, revoked_sids) = SessionRepository::new(&state.db)
@@ -159,6 +187,7 @@ pub async fn revoke_all_sessions_and_publish(
         user_id,
         reason,
         Some(new_version),
+        tombstone_ttl(state),
     )
     .await
     .map_err(|e| RevokeAllError::Committed {
@@ -224,6 +253,7 @@ pub async fn deactivate_admin_user(
         target_user_id,
         "deactivated",
         Some(new_version),
+        tombstone_ttl(state),
     )
     .await
     .map_err(|error| {
@@ -285,6 +315,7 @@ pub async fn soft_delete_admin_user(
         target_user_id,
         "delete",
         Some(new_version),
+        tombstone_ttl(state),
     )
     .await
     .map_err(|error| {
@@ -399,6 +430,7 @@ pub async fn publish_password_change_revocation(
         user_id,
         reason,
         Some(new_version),
+        tombstone_ttl(state),
     )
     .await
     .map_err(|error| {
