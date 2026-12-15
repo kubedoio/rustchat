@@ -318,6 +318,27 @@ async fn cleanup_tracking_membership(
             .await?;
         }
     } else if tracked.target_type == "team" {
+        // Revoke the user's team-channel access before removing the team
+        // membership (channel_members then team_members, matching the
+        // shared team-removal rule (#540) and the lock order used by the
+        // other cleanup paths).
+        // Direct/group channels are user-scoped even though their channels
+        // row carries the creator's team_id, so they survive.
+        sqlx::query(
+            r#"
+            DELETE FROM channel_members cm
+            USING channels c
+            WHERE cm.channel_id = c.id
+              AND c.team_id = $1
+              AND cm.user_id = $2
+              AND c.type NOT IN ('direct'::channel_type, 'group'::channel_type)
+            "#,
+        )
+        .bind(tracked.target_id)
+        .bind(tracked.user_id)
+        .execute(&mut *conn)
+        .await?;
+
         sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
             .bind(tracked.target_id)
             .bind(tracked.user_id)
@@ -610,13 +631,10 @@ pub(crate) async fn purge_team_syncables(
     .execute(&mut *tx)
     .await?;
 
-    // Exactly the rows the team delete would cascade — deleted first to
-    // take their locks in canonical order.
-    sqlx::query("DELETE FROM team_members WHERE team_id = $1")
-        .bind(team_id)
-        .execute(&mut *tx)
-        .await?;
-
+    // Exactly the rows the team delete would cascade — deleted first in
+    // canonical order: channel_members before team_members. A hard team
+    // delete cascades every channel anchored to the team (including DMs),
+    // so removing all of their channel memberships is correct here.
     sqlx::query(
         r#"
         DELETE FROM channel_members cm
@@ -626,6 +644,11 @@ pub(crate) async fn purge_team_syncables(
     .bind(team_id)
     .execute(&mut *tx)
     .await?;
+
+    sqlx::query("DELETE FROM team_members WHERE team_id = $1")
+        .bind(team_id)
+        .execute(&mut *tx)
+        .await?;
 
     sqlx::query(
         r#"
@@ -647,9 +670,13 @@ pub(crate) async fn purge_team_syncables(
 /// `channel_members` cascade with the channel, but a channel syncable
 /// also grants its TEAM memberships — those are revoked here (or
 /// re-converged when another active grant keeps them) or the group's
-/// members silently keep team access. The links themselves are removed
-/// because nothing enforces an FK on `group_syncables.syncable_id` and
-/// dangling links abort reconciliation for their groups.
+/// members silently keep team access. Revoking a team membership also
+/// deletes the user's non-DM `channel_members` rows for the team's
+/// channels (direct/group channels survive), matching the shared
+/// team-removal rule (#540).
+/// The links themselves are removed because nothing enforces an FK on
+/// `group_syncables.syncable_id` and dangling links abort reconciliation
+/// for their groups.
 ///
 /// Lock order: link rows, then membership rows, then tracking rows — the
 /// canonical order shared with every other grant-cleanup path. The
@@ -667,6 +694,35 @@ pub(crate) async fn purge_channel_syncables(
         .bind(channel_id)
         .execute(&mut *tx)
         .await?;
+
+    // The vulnerable set is the same (team_id, user_id) pairs whose team
+    // membership is revoked below. Delete their non-DM channel memberships
+    // first (channel_members then team_members, matching the shared
+    // team-removal rule (#540) and cleanup_tracking_membership);
+    // direct/group channels stay intact.
+    sqlx::query(
+        r#"
+        DELETE FROM channel_members cm
+        USING channels c
+        WHERE cm.channel_id = c.id
+          AND c.type NOT IN ('direct'::channel_type, 'group'::channel_type)
+          AND (c.team_id, cm.user_id) IN (
+                    SELECT gsm.target_id, gsm.user_id
+                    FROM group_syncable_memberships gsm
+                    WHERE gsm.syncable_type = 'channel'
+                      AND gsm.syncable_id = $1
+                      AND gsm.target_type = 'team')
+          AND NOT EXISTS (
+                    SELECT 1
+                    FROM group_syncable_active_grants g
+                    WHERE g.target_type = 'team'
+                      AND g.target_id = c.team_id
+                      AND g.user_id = cm.user_id)
+        "#,
+    )
+    .bind(channel_id)
+    .execute(&mut *tx)
+    .await?;
 
     // Revoke team memberships granted by this channel's syncables that no
     // other active grant keeps alive...
