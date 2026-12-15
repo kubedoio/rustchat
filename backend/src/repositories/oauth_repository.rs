@@ -134,39 +134,29 @@ impl<'a> OAuthRepository<'a> {
             .await
     }
 
-    /// Update user's last login and optionally sync role
-    pub async fn update_user_login(
-        &self,
-        user_id: Uuid,
-        should_sync_role: bool,
-        role: &str,
-    ) -> Result<User, sqlx::Error> {
+    /// Update user's last login timestamp
+    pub async fn update_user_login(&self, user_id: Uuid) -> Result<User, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
             UPDATE users
             SET last_login_at = NOW(),
-                updated_at = NOW(),
-                role = CASE WHEN $2 THEN $3 ELSE role END
+                updated_at = NOW()
             WHERE id = $1
             RETURNING *
             "#,
         )
         .bind(user_id)
-        .bind(should_sync_role)
-        .bind(role)
         .fetch_one(self.pool)
         .await
     }
 
-    /// Update user's last login, SSO link, and optionally sync role
+    /// Update user's last login and SSO link
     pub async fn update_user_login_and_link(
         &self,
         user_id: Uuid,
         should_link: bool,
         provider_key: &str,
         external_id: Option<&str>,
-        should_sync_role: bool,
-        role: &str,
     ) -> Result<User, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
@@ -174,8 +164,7 @@ impl<'a> OAuthRepository<'a> {
             SET last_login_at = NOW(),
                 updated_at = NOW(),
                 auth_provider = CASE WHEN $2 THEN $3 ELSE auth_provider END,
-                auth_provider_id = CASE WHEN $2 THEN $4 ELSE auth_provider_id END,
-                role = CASE WHEN $5 THEN $6 ELSE role END
+                auth_provider_id = CASE WHEN $2 THEN $4 ELSE auth_provider_id END
             WHERE id = $1
             RETURNING *
             "#,
@@ -184,8 +173,6 @@ impl<'a> OAuthRepository<'a> {
         .bind(should_link)
         .bind(provider_key)
         .bind(external_id)
-        .bind(should_sync_role)
-        .bind(role)
         .fetch_one(self.pool)
         .await
     }

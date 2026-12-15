@@ -258,17 +258,9 @@ async fn register(
             }
 
             // Generate a durable, session-bound token for immediate login.
-            let token = issue_session_token(
-                &state,
-                user.id,
-                &user.email,
-                &user.role,
-                user.org_id,
-                None,
-                None,
-            )
-            .await?
-            .token;
+            let token = issue_session_token(&state, user.id, &user.email, user.org_id, None, None)
+                .await?
+                .token;
             let headers = build_auth_cookie_header(&state, &token)?;
 
             Ok((
@@ -316,17 +308,9 @@ async fn register(
 
         if has_password {
             // Generate a durable, session-bound token for immediate login.
-            let token = issue_session_token(
-                &state,
-                user.id,
-                &user.email,
-                &user.role,
-                user.org_id,
-                None,
-                None,
-            )
-            .await?
-            .token;
+            let token = issue_session_token(&state, user.id, &user.email, user.org_id, None, None)
+                .await?
+                .token;
             let headers = build_auth_cookie_header(&state, &token)?;
 
             Ok((
@@ -455,17 +439,9 @@ async fn login_inner(
         .await?;
 
     // Generate a durable, session-bound token.
-    let token = issue_session_token(
-        &state,
-        user.id,
-        &user.email,
-        &user.role,
-        user.org_id,
-        None,
-        None,
-    )
-    .await?
-    .token;
+    let token = issue_session_token(&state, user.id, &user.email, user.org_id, None, None)
+        .await?
+        .token;
 
     let headers = build_auth_cookie_header(&state, &token)?;
 

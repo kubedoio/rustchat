@@ -128,17 +128,9 @@ pub async fn login(
     let user_agent = headers
         .get(axum::http::header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
-    let token = issue_session_token(
-        &state,
-        user.id,
-        &user.email,
-        &user.role,
-        user.org_id,
-        user_agent,
-        None,
-    )
-    .await?
-    .token;
+    let token = issue_session_token(&state, user.id, &user.email, user.org_id, user_agent, None)
+        .await?
+        .token;
 
     let mm_user: mm::User = user.into();
 
@@ -259,7 +251,6 @@ pub async fn login_sso_code_exchange(
         &state,
         payload.user_id,
         &payload.email,
-        &payload.role,
         payload.org_id,
         user_agent,
         None,
