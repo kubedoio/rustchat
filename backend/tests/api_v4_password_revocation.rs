@@ -246,6 +246,12 @@ fn strong_password() -> String {
     format!("New-{}!", Uuid::new_v4().simple())
 }
 
+/// Fails the default policy (missing the required uppercase character) while
+/// staying unique per call, so it is not a reusable credential literal.
+fn weak_password() -> String {
+    format!("weak-{}", Uuid::new_v4().simple())
+}
+
 #[tokio::test]
 async fn v4_self_change_revokes_every_session() {
     let app = spawn_app().await;
@@ -460,6 +466,163 @@ async fn failed_change_leaves_sessions_and_version_untouched() {
         0,
         password_audit(&app, member.id, member.id).await.0,
         "failed changes are not audited as successes"
+    );
+}
+
+#[tokio::test]
+async fn v4_self_change_rejects_weak_password_without_mutation() {
+    let app = spawn_app().await;
+    let member = register_member(&app, "v4weakself").await;
+    let version_before = token_version(&app, member.id).await;
+
+    let acting = v4_login(&app, &member).await;
+    assert_eq!(200, get_me(&app, &acting).await);
+    let active_before = active_session_count(&app, member.id).await;
+
+    let weak = weak_password();
+    let response =
+        v4_change_password(&app, &acting, member.id, Some(&member.password), &weak).await;
+
+    // `AppError::Validation` maps to 422 in v4; a policy rejection is a client
+    // error, never a server failure.
+    assert_eq!(422, response.status().as_u16());
+
+    assert_eq!(
+        version_before,
+        token_version(&app, member.id).await,
+        "policy rejection must not bump token_version"
+    );
+    assert_eq!(
+        active_before,
+        active_session_count(&app, member.id).await,
+        "policy rejection must not revoke sessions"
+    );
+    assert_eq!(
+        200,
+        get_me(&app, &acting).await,
+        "the caller's session survives a rejected change"
+    );
+    assert_eq!(
+        200,
+        v4_login_response(&app, &member.email, &member.password)
+            .await
+            .status()
+            .as_u16(),
+        "the old password still verifies"
+    );
+    assert_eq!(
+        401,
+        v4_login_response(&app, &member.email, &weak)
+            .await
+            .status()
+            .as_u16(),
+        "the weak password was never stored"
+    );
+    assert_eq!(
+        0,
+        password_audit(&app, member.id, member.id).await.0,
+        "a rejected change is not audited as a success"
+    );
+}
+
+#[tokio::test]
+async fn v4_self_change_checks_current_password_before_policy() {
+    let app = spawn_app().await;
+    let member = register_member(&app, "v4order").await;
+    let version_before = token_version(&app, member.id).await;
+
+    let acting = v4_login(&app, &member).await;
+    assert_eq!(200, get_me(&app, &acting).await);
+    let active_before = active_session_count(&app, member.id).await;
+
+    let response = v4_change_password(
+        &app,
+        &acting,
+        member.id,
+        Some("definitely-wrong"),
+        &weak_password(),
+    )
+    .await;
+
+    // Verifying the current password is an authorization check, so it wins
+    // over the weak new password: 400, not the 422 a policy rejection returns.
+    assert_eq!(400, response.status().as_u16());
+
+    assert_eq!(
+        version_before,
+        token_version(&app, member.id).await,
+        "a rejected change must not bump token_version"
+    );
+    assert_eq!(
+        active_before,
+        active_session_count(&app, member.id).await,
+        "a rejected change must not revoke sessions"
+    );
+    assert_eq!(
+        200,
+        get_me(&app, &acting).await,
+        "the caller's session survives a rejected change"
+    );
+}
+
+#[tokio::test]
+async fn v4_admin_reset_rejects_weak_password_without_mutation() {
+    let app = spawn_app().await;
+    let admin = register_member(&app, "v4weakadmin").await;
+    set_role(&app, admin.id, "system_admin").await;
+    let admin_token = v4_login(&app, &admin).await;
+
+    let target = register_member(&app, "v4weaktarget").await;
+    let target_token = v4_login(&app, &target).await;
+    assert_eq!(200, get_me(&app, &target_token).await);
+
+    let version_before = token_version(&app, target.id).await;
+    let active_before = active_session_count(&app, target.id).await;
+
+    let weak = weak_password();
+    let response = v4_change_password(&app, &admin_token, target.id, None, &weak).await;
+    assert_eq!(422, response.status().as_u16());
+
+    assert_eq!(
+        version_before,
+        token_version(&app, target.id).await,
+        "policy rejection must not bump the target's token_version"
+    );
+    assert_eq!(
+        active_before,
+        active_session_count(&app, target.id).await,
+        "policy rejection must not revoke the target's sessions"
+    );
+    assert_eq!(
+        200,
+        get_me(&app, &target_token).await,
+        "the target's session survives a rejected reset"
+    );
+    assert_eq!(
+        200,
+        get_me(&app, &admin_token).await,
+        "the admin's own session is unaffected"
+    );
+    assert_eq!(
+        200,
+        v4_login_response(&app, &target.email, &target.password)
+            .await
+            .status()
+            .as_u16(),
+        "the target's old password still verifies"
+    );
+    assert_eq!(
+        401,
+        v4_login_response(&app, &target.email, &weak)
+            .await
+            .status()
+            .as_u16(),
+        "the weak password was never stored"
+    );
+    assert_eq!(
+        0,
+        password_audit(&app, admin.id, target.id).await.0,
+        "a rejected admin reset is not audited as a success"
     );
 }
 
