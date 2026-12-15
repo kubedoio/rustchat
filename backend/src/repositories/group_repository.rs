@@ -374,6 +374,56 @@ impl<'a> GroupRepository<'a> {
             // this group for every statement below.
             sqlx::query(
                 r#"
+                DELETE FROM channel_members cm
+                WHERE (cm.channel_id, cm.user_id) IN (
+                          SELECT target_id, user_id
+                          FROM group_syncable_memberships
+                          WHERE group_id = $1 AND target_type = 'channel'
+                      )
+                  AND NOT EXISTS (
+                          SELECT 1
+                          FROM group_syncable_active_grants g
+                          WHERE g.target_type = 'channel'
+                            AND g.target_id = cm.channel_id
+                            AND g.user_id = cm.user_id
+                      )
+                "#,
+            )
+            .bind(group_id)
+            .execute(&mut *tx)
+            .await?;
+
+            // A revoked team membership also removes the user's public and
+            // private channel memberships in that team (direct/group
+            // channels are user-scoped and survive), matching the shared
+            // team-removal rule (#540). Channel membership rows are locked
+            // before team membership rows.
+            sqlx::query(
+                r#"
+                DELETE FROM channel_members cm
+                USING channels c
+                WHERE cm.channel_id = c.id
+                  AND c.type NOT IN ('direct'::channel_type, 'group'::channel_type)
+                  AND (c.team_id, cm.user_id) IN (
+                            SELECT target_id, user_id
+                            FROM group_syncable_memberships
+                            WHERE group_id = $1 AND target_type = 'team'
+                        )
+                  AND NOT EXISTS (
+                            SELECT 1
+                            FROM group_syncable_active_grants g
+                            WHERE g.target_type = 'team'
+                              AND g.target_id = c.team_id
+                              AND g.user_id = cm.user_id
+                        )
+                "#,
+            )
+            .bind(group_id)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                r#"
                 DELETE FROM team_members tm
                 WHERE (tm.team_id, tm.user_id) IN (
                           SELECT target_id, user_id
@@ -395,18 +445,17 @@ impl<'a> GroupRepository<'a> {
 
             sqlx::query(
                 r#"
-                DELETE FROM channel_members cm
+                UPDATE channel_members cm SET role = (
+                    SELECT CASE WHEN bool_or(g.role = 'admin') THEN 'admin' ELSE 'member' END
+                    FROM group_syncable_active_grants g
+                    WHERE g.target_type = 'channel'
+                      AND g.target_id = cm.channel_id
+                      AND g.user_id = cm.user_id
+                )
                 WHERE (cm.channel_id, cm.user_id) IN (
                           SELECT target_id, user_id
                           FROM group_syncable_memberships
                           WHERE group_id = $1 AND target_type = 'channel'
-                      )
-                  AND NOT EXISTS (
-                          SELECT 1
-                          FROM group_syncable_active_grants g
-                          WHERE g.target_type = 'channel'
-                            AND g.target_id = cm.channel_id
-                            AND g.user_id = cm.user_id
                       )
                 "#,
             )
@@ -427,26 +476,6 @@ impl<'a> GroupRepository<'a> {
                           SELECT target_id, user_id
                           FROM group_syncable_memberships
                           WHERE group_id = $1 AND target_type = 'team'
-                      )
-                "#,
-            )
-            .bind(group_id)
-            .execute(&mut *tx)
-            .await?;
-
-            sqlx::query(
-                r#"
-                UPDATE channel_members cm SET role = (
-                    SELECT CASE WHEN bool_or(g.role = 'admin') THEN 'admin' ELSE 'member' END
-                    FROM group_syncable_active_grants g
-                    WHERE g.target_type = 'channel'
-                      AND g.target_id = cm.channel_id
-                      AND g.user_id = cm.user_id
-                )
-                WHERE (cm.channel_id, cm.user_id) IN (
-                          SELECT target_id, user_id
-                          FROM group_syncable_memberships
-                          WHERE group_id = $1 AND target_type = 'channel'
                       )
                 "#,
             )
