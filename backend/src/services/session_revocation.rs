@@ -366,8 +366,9 @@ pub async fn update_user_role_and_publish(
 /// Uses the same transaction and fence as [`update_user_role_and_publish`] so a
 /// demotion at the IdP takes effect immediately on the user's other devices and
 /// existing tokens. There is no acting admin user, so the audit row has no
-/// actor. An unchanged stored role is a no-op and returns `Ok(false)` with no
-/// audit, revocation, or publish; a change returns `Ok(true)`.
+/// actor. An unchanged stored role, or a target user that no longer exists, is
+/// a no-op and returns `Ok(false)` with no audit, revocation, or publish; a
+/// change returns `Ok(true)`.
 pub async fn sync_oidc_role_and_publish(
     state: &AppState,
     target_user_id: Uuid,

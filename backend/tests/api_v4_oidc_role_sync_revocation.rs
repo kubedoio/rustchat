@@ -14,6 +14,7 @@ use axum::{
     Json, Router,
 };
 use reqwest::StatusCode;
+use rustchat::auth::jwt::validate_token_with_policy;
 use serde_json::json;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -34,6 +35,7 @@ type SharedIdentity = Arc<Mutex<MockIdentity>>;
 #[derive(Clone)]
 struct MockOidcState {
     issuer: String,
+    access_token: String,
     identity: SharedIdentity,
 }
 
@@ -65,6 +67,7 @@ async fn spawn_mock_oidc_provider(identity: MockIdentity) -> MockOidcProvider {
     let identity = Arc::new(Mutex::new(identity));
     let state = MockOidcState {
         issuer: issuer.clone(),
+        access_token: format!("access-{}", Uuid::new_v4().simple()),
         identity: identity.clone(),
     };
 
@@ -97,10 +100,10 @@ async fn discovery(State(state): State<MockOidcState>) -> Json<serde_json::Value
     }))
 }
 
-async fn token(State(_state): State<MockOidcState>) -> Json<serde_json::Value> {
+async fn token(State(state): State<MockOidcState>) -> Json<serde_json::Value> {
     // Deliberately omit id_token so the callback exercises the userinfo fallback.
     Json(json!({
-        "access_token": "mock-access-token",
+        "access_token": state.access_token,
         "token_type": "Bearer",
         "expires_in": 3600,
     }))
@@ -185,6 +188,8 @@ async fn create_oidc_sso_config(
     provider_key: &str,
     issuer: &str,
 ) {
+    let client_id = format!("client-{}", Uuid::new_v4().simple());
+    let client_secret = format!("secret-{}", Uuid::new_v4().simple());
     let response = app
         .api_client
         .post(format!("{}/api/v1/admin/sso", app.address))
@@ -194,8 +199,8 @@ async fn create_oidc_sso_config(
             "provider_type": "oidc",
             "display_name": "OIDC Role Sync",
             "issuer_url": issuer,
-            "client_id": "test-client-id",
-            "client_secret": "test-client-secret",
+            "client_id": client_id,
+            "client_secret": client_secret,
             "is_active": true,
             "auto_provision": true,
             "default_role": "member",
@@ -260,7 +265,7 @@ async fn register_local_user(app: &TestApp, email: &str) -> String {
     password
 }
 
-async fn complete_oidc_login(app: &TestApp, provider_key: &str) -> String {
+async fn oidc_login_exchange_code(app: &TestApp, provider_key: &str) -> String {
     let login = app
         .api_client
         .get(format!(
@@ -303,8 +308,10 @@ async fn complete_oidc_login(app: &TestApp, provider_key: &str) -> String {
         .and_then(|value| value.to_str().ok())
         .expect("callback sets the exchange cookie")
         .to_string();
-    let code = cookie_value(&set_cookie, "RCOAUTHCODE").expect("exchange code cookie");
+    cookie_value(&set_cookie, "RCOAUTHCODE").expect("exchange code cookie")
+}
 
+async fn exchange_code_for_token(app: &TestApp, code: &str) -> String {
     let exchange = app
         .api_client
         .post(format!("{}/api/v1/oauth2/exchange", app.address))
@@ -318,6 +325,28 @@ async fn complete_oidc_login(app: &TestApp, provider_key: &str) -> String {
         .as_str()
         .expect("exchange response carries a token")
         .to_string()
+}
+
+async fn complete_oidc_login(app: &TestApp, provider_key: &str) -> String {
+    let code = oidc_login_exchange_code(app, provider_key).await;
+    exchange_code_for_token(app, &code).await
+}
+
+async fn post_role_action(
+    app: &TestApp,
+    token: &str,
+    target: Uuid,
+    action: &str,
+) -> reqwest::Response {
+    app.api_client
+        .post(format!(
+            "{}/api/v4/users/{}/{}",
+            app.address, target, action
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("role action request")
 }
 
 async fn get_me_response(app: &TestApp, token: &str) -> reqwest::Response {
@@ -665,6 +694,81 @@ async fn oidc_email_link_role_sync_revokes_existing_sessions() {
         1,
         oidc_role_sync_audit_count(&app, account_id, "member").await,
         "the email-link role sync is audited"
+    );
+}
+
+#[tokio::test]
+async fn oidc_exchange_uses_current_db_role_after_intervening_change() {
+    let app = spawn_app().await;
+    let admin_token = create_test_admin(&app).await;
+    let provider_key = "oidc-role-sync";
+    let identity = generated_identity(&["admins"]);
+    let email = identity.email.clone();
+    let provider = spawn_mock_oidc_provider(identity).await;
+    create_oidc_sso_config(&app, &admin_token, provider_key, &provider.issuer).await;
+
+    let exchange_code = oidc_login_exchange_code(&app, provider_key).await;
+    let account_id = account_id_by_email(&app, &email).await;
+    assert_eq!(
+        "system_admin",
+        stored_role(&app, account_id).await,
+        "the callback payload role is the mapped admin role"
+    );
+
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+    let raw: Option<String> = deadpool_redis::redis::cmd("GET")
+        .arg(format!("rustchat:oauth:code:{exchange_code}"))
+        .query_async(&mut conn)
+        .await
+        .expect("read exchange code payload");
+    let payload: serde_json::Value = serde_json::from_str(&raw.expect("exchange code is stored"))
+        .expect("exchange payload JSON");
+    assert_eq!(
+        "system_admin", payload["role"],
+        "the exchange payload still carries the pre-demotion role"
+    );
+
+    let version_before = token_version(&app, account_id).await;
+    let demote = post_role_action(&app, &admin_token, account_id, "demote").await;
+    assert_eq!(StatusCode::OK, demote.status(), "admin demotion succeeds");
+    assert_eq!(
+        "member",
+        stored_role(&app, account_id).await,
+        "the intervening demotion updates the stored role"
+    );
+    assert_eq!(
+        version_before + 1,
+        token_version(&app, account_id).await,
+        "the intervening demotion bumps token_version"
+    );
+
+    let token = exchange_code_for_token(&app, &exchange_code).await;
+    let claims = validate_token_with_policy(
+        &token,
+        &app.state.jwt_secret,
+        app.state.jwt_issuer.as_deref(),
+        app.state.jwt_audience.as_deref(),
+    )
+    .expect("exchanged token decodes")
+    .claims;
+    assert_eq!(
+        "member", claims.role,
+        "the exchanged token signs the current database role"
+    );
+    assert_eq!(
+        Some(token_version(&app, account_id).await),
+        claims.ver,
+        "the exchanged token carries the current token_version"
+    );
+    let me = get_me_json(&app, &token).await;
+    assert_eq!(
+        "system_user", me["roles"],
+        "the exchanged token is valid with the lower role"
+    );
+    assert_eq!(
+        "member",
+        stored_role(&app, account_id).await,
+        "the stored role stays at the demoted value"
     );
 }
 
