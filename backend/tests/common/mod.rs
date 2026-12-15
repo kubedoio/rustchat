@@ -457,7 +457,7 @@ pub async fn create_test_state(pool: PgPool) -> anyhow::Result<rustchat::api::Ap
     );
 
     let jwt_secret = Uuid::new_v4().to_string();
-    let jwt_expiry_hours = 1;
+    let jwt_expiry_hours = config.jwt_expiry_hours;
     let shutdown = tokio_util::sync::CancellationToken::new();
 
     // Construct shared dependencies (connection store, calls runtime,
