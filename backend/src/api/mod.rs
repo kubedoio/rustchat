@@ -26,6 +26,7 @@ mod file_validation;
 mod files;
 mod health;
 mod integrations;
+mod integrations_views;
 mod oauth;
 mod playbooks;
 mod posts;
