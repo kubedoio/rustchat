@@ -364,7 +364,7 @@ async fn get_me_json(app: &TestApp, token: &str) -> serde_json::Value {
     response.json().await.expect("users/me JSON")
 }
 
-async fn account_id_by_email(app: &TestApp, email: &str) -> Uuid {
+async fn row_id_by_email(app: &TestApp, email: &str) -> Uuid {
     sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
         .bind(email)
         .fetch_one(&app.db_pool)
@@ -372,41 +372,41 @@ async fn account_id_by_email(app: &TestApp, email: &str) -> Uuid {
         .expect("read account id by email")
 }
 
-async fn stored_role(app: &TestApp, account_id: Uuid) -> String {
+async fn stored_role(app: &TestApp, row_id: Uuid) -> String {
     sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-        .bind(account_id)
+        .bind(row_id)
         .fetch_one(&app.db_pool)
         .await
         .expect("read stored role")
 }
 
-async fn token_version(app: &TestApp, account_id: Uuid) -> i64 {
+async fn token_version(app: &TestApp, row_id: Uuid) -> i64 {
     sqlx::query_scalar("SELECT token_version FROM users WHERE id = $1")
-        .bind(account_id)
+        .bind(row_id)
         .fetch_one(&app.db_pool)
         .await
         .expect("read token_version")
 }
 
-async fn active_session_count(app: &TestApp, account_id: Uuid) -> i64 {
+async fn active_session_count(app: &TestApp, row_id: Uuid) -> i64 {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM user_sessions WHERE user_id = $1 AND revoked_at IS NULL",
     )
-    .bind(account_id)
+    .bind(row_id)
     .fetch_one(&app.db_pool)
     .await
     .expect("count active sessions")
 }
 
-async fn session_row_count(app: &TestApp, account_id: Uuid) -> i64 {
+async fn session_row_count(app: &TestApp, row_id: Uuid) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions WHERE user_id = $1")
-        .bind(account_id)
+        .bind(row_id)
         .fetch_one(&app.db_pool)
         .await
         .expect("count session rows")
 }
 
-async fn revoked_with_reason(app: &TestApp, account_id: Uuid, reason: &str) -> i64 {
+async fn revoked_with_reason(app: &TestApp, row_id: Uuid, reason: &str) -> i64 {
     sqlx::query_scalar(
         r#"
         SELECT COUNT(*)
@@ -416,14 +416,14 @@ async fn revoked_with_reason(app: &TestApp, account_id: Uuid, reason: &str) -> i
           AND revoked_reason = $2
         "#,
     )
-    .bind(account_id)
+    .bind(row_id)
     .bind(reason)
     .fetch_one(&app.db_pool)
     .await
     .expect("count revoked sessions for reason")
 }
 
-async fn oidc_role_sync_audit_count(app: &TestApp, account_id: Uuid, role: &str) -> i64 {
+async fn oidc_role_sync_audit_count(app: &TestApp, row_id: Uuid, role: &str) -> i64 {
     sqlx::query_scalar(
         r#"
         SELECT COUNT(*)
@@ -437,7 +437,7 @@ async fn oidc_role_sync_audit_count(app: &TestApp, account_id: Uuid, role: &str)
           AND metadata->>'role' = $2
         "#,
     )
-    .bind(account_id)
+    .bind(row_id)
     .bind(role)
     .fetch_one(&app.db_pool)
     .await
@@ -472,18 +472,18 @@ async fn oidc_demotion_revokes_old_sessions_and_issues_lower_role_token() {
         "system_admin system_user", me_a["roles"],
         "first login carries the mapped admin role"
     );
-    let account_id = account_id_by_email(&app, &email).await;
+    let row_id = row_id_by_email(&app, &email).await;
     assert_eq!(
         "system_admin",
-        stored_role(&app, account_id).await,
+        stored_role(&app, row_id).await,
         "new user is stored with the mapped admin role"
     );
     assert_eq!(
         0,
-        token_version(&app, account_id).await,
+        token_version(&app, row_id).await,
         "new user starts at token_version 0"
     );
-    let revoked_before = revoked_with_reason(&app, account_id, "role_change").await;
+    let revoked_before = revoked_with_reason(&app, row_id, "role_change").await;
 
     provider.set_groups(&["users"]).await;
 
@@ -515,27 +515,27 @@ async fn oidc_demotion_revokes_old_sessions_and_issues_lower_role_token() {
 
     assert_eq!(
         "member",
-        stored_role(&app, account_id).await,
+        stored_role(&app, row_id).await,
         "the synced role is stored"
     );
     assert_eq!(
         1,
-        token_version(&app, account_id).await,
+        token_version(&app, row_id).await,
         "the role sync bumps token_version"
     );
     assert_eq!(
         revoked_before + 1,
-        revoked_with_reason(&app, account_id, "role_change").await,
+        revoked_with_reason(&app, row_id, "role_change").await,
         "the old session is revoked with the role_change reason"
     );
     assert_eq!(
         1,
-        active_session_count(&app, account_id).await,
+        active_session_count(&app, row_id).await,
         "only the new login session remains active"
     );
     assert_eq!(
         1,
-        oidc_role_sync_audit_count(&app, account_id, "member").await,
+        oidc_role_sync_audit_count(&app, row_id, "member").await,
         "the OIDC role sync is audited without an acting user"
     );
 }
@@ -556,10 +556,10 @@ async fn oidc_unchanged_role_does_not_revoke_existing_tokens() {
         "system_user", me_a["roles"],
         "first login carries the mapped member role"
     );
-    let account_id = account_id_by_email(&app, &email).await;
-    let version_before = token_version(&app, account_id).await;
-    let rows_before = session_row_count(&app, account_id).await;
-    let revoked_before = revoked_with_reason(&app, account_id, "role_change").await;
+    let row_id = row_id_by_email(&app, &email).await;
+    let version_before = token_version(&app, row_id).await;
+    let rows_before = session_row_count(&app, row_id).await;
+    let revoked_before = revoked_with_reason(&app, row_id, "role_change").await;
 
     let token_b = complete_oidc_login(&app, provider_key).await;
 
@@ -578,22 +578,22 @@ async fn oidc_unchanged_role_does_not_revoke_existing_tokens() {
 
     assert_eq!(
         version_before,
-        token_version(&app, account_id).await,
+        token_version(&app, row_id).await,
         "an unchanged role must not bump token_version"
     );
     assert_eq!(
         revoked_before,
-        revoked_with_reason(&app, account_id, "role_change").await,
+        revoked_with_reason(&app, row_id, "role_change").await,
         "an unchanged role must not revoke any session"
     );
     assert_eq!(
         rows_before + 1,
-        session_row_count(&app, account_id).await,
+        session_row_count(&app, row_id).await,
         "only the new login adds a session row"
     );
     assert_eq!(
         0,
-        oidc_role_sync_audit_count(&app, account_id, "member").await,
+        oidc_role_sync_audit_count(&app, row_id, "member").await,
         "an unchanged role is not audited as a role change"
     );
 }
@@ -621,9 +621,9 @@ async fn oidc_email_link_role_sync_revokes_existing_sessions() {
         "system_admin system_user", me_a["roles"],
         "local password token carries the admin role"
     );
-    let account_id = account_id_by_email(&app, &email).await;
-    let version_before = token_version(&app, account_id).await;
-    let active_before = active_session_count(&app, account_id).await;
+    let row_id = row_id_by_email(&app, &email).await;
+    let version_before = token_version(&app, row_id).await;
+    let active_before = active_session_count(&app, row_id).await;
     assert!(
         active_before >= 1,
         "the local password login has an active session"
@@ -657,7 +657,7 @@ async fn oidc_email_link_role_sync_revokes_existing_sessions() {
 
     let (auth_provider, auth_provider_id): (Option<String>, Option<String>) =
         sqlx::query_as("SELECT auth_provider, auth_provider_id FROM users WHERE id = $1")
-            .bind(account_id)
+            .bind(row_id)
             .fetch_one(&app.db_pool)
             .await
             .expect("read linked provider fields");
@@ -672,27 +672,27 @@ async fn oidc_email_link_role_sync_revokes_existing_sessions() {
     );
     assert_eq!(
         "member",
-        stored_role(&app, account_id).await,
+        stored_role(&app, row_id).await,
         "the synced role is stored"
     );
     assert_eq!(
         version_before + 1,
-        token_version(&app, account_id).await,
+        token_version(&app, row_id).await,
         "the email-link role sync bumps token_version"
     );
     assert_eq!(
         active_before,
-        revoked_with_reason(&app, account_id, "role_change").await,
+        revoked_with_reason(&app, row_id, "role_change").await,
         "every existing session is revoked with the role_change reason"
     );
     assert_eq!(
         1,
-        active_session_count(&app, account_id).await,
+        active_session_count(&app, row_id).await,
         "only the new login session remains active"
     );
     assert_eq!(
         1,
-        oidc_role_sync_audit_count(&app, account_id, "member").await,
+        oidc_role_sync_audit_count(&app, row_id, "member").await,
         "the email-link role sync is audited"
     );
 }
@@ -708,10 +708,10 @@ async fn oidc_exchange_uses_current_db_role_after_intervening_change() {
     create_oidc_sso_config(&app, &admin_token, provider_key, &provider.issuer).await;
 
     let exchange_code = oidc_login_exchange_code(&app, provider_key).await;
-    let account_id = account_id_by_email(&app, &email).await;
+    let row_id = row_id_by_email(&app, &email).await;
     assert_eq!(
         "system_admin",
-        stored_role(&app, account_id).await,
+        stored_role(&app, row_id).await,
         "the callback payload role is the mapped admin role"
     );
 
@@ -728,17 +728,17 @@ async fn oidc_exchange_uses_current_db_role_after_intervening_change() {
         "the exchange payload still carries the pre-demotion role"
     );
 
-    let version_before = token_version(&app, account_id).await;
-    let demote = post_role_action(&app, &admin_token, account_id, "demote").await;
+    let version_before = token_version(&app, row_id).await;
+    let demote = post_role_action(&app, &admin_token, row_id, "demote").await;
     assert_eq!(StatusCode::OK, demote.status(), "admin demotion succeeds");
     assert_eq!(
         "member",
-        stored_role(&app, account_id).await,
+        stored_role(&app, row_id).await,
         "the intervening demotion updates the stored role"
     );
     assert_eq!(
         version_before + 1,
-        token_version(&app, account_id).await,
+        token_version(&app, row_id).await,
         "the intervening demotion bumps token_version"
     );
 
@@ -756,7 +756,7 @@ async fn oidc_exchange_uses_current_db_role_after_intervening_change() {
         "the exchanged token signs the current database role"
     );
     assert_eq!(
-        Some(token_version(&app, account_id).await),
+        Some(token_version(&app, row_id).await),
         claims.ver,
         "the exchanged token carries the current token_version"
     );
@@ -767,7 +767,7 @@ async fn oidc_exchange_uses_current_db_role_after_intervening_change() {
     );
     assert_eq!(
         "member",
-        stored_role(&app, account_id).await,
+        stored_role(&app, row_id).await,
         "the stored role stays at the demoted value"
     );
 }
@@ -789,8 +789,8 @@ async fn oidc_email_link_unchanged_role_does_not_revoke_existing_tokens() {
         "system_user", me_a["roles"],
         "local password token carries the member role"
     );
-    let account_id = account_id_by_email(&app, &email).await;
-    let version_before = token_version(&app, account_id).await;
+    let row_id = row_id_by_email(&app, &email).await;
+    let version_before = token_version(&app, row_id).await;
 
     let token_b = complete_oidc_login(&app, provider_key).await;
 
@@ -808,17 +808,17 @@ async fn oidc_email_link_unchanged_role_does_not_revoke_existing_tokens() {
     );
     assert_eq!(
         version_before,
-        token_version(&app, account_id).await,
+        token_version(&app, row_id).await,
         "an unchanged role must not bump token_version"
     );
     assert_eq!(
         0,
-        revoked_with_reason(&app, account_id, "role_change").await,
+        revoked_with_reason(&app, row_id, "role_change").await,
         "an unchanged role must not revoke any session"
     );
     assert_eq!(
         0,
-        oidc_role_sync_audit_count(&app, account_id, "member").await,
+        oidc_role_sync_audit_count(&app, row_id, "member").await,
         "an unchanged role is not audited as a role change"
     );
 }
