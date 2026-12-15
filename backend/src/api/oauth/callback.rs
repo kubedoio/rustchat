@@ -301,8 +301,8 @@ async fn find_or_create_user(
             let mut updated_user = repo.update_user_login(user.id).await?;
             if should_sync_role {
                 sync_oidc_role_and_publish(state, updated_user.id, &desired_role).await?;
-                // Keep the in-memory user in sync so the exchange code carries
-                // the new role for the token minted after the callback.
+                // Keep the in-memory user in sync for the exchange payload;
+                // exchange token issuance signs the current database role.
                 updated_user.role = desired_role;
             }
             return Ok(updated_user);
@@ -340,8 +340,8 @@ async fn find_or_create_user(
                 .await?;
             if should_sync_role {
                 sync_oidc_role_and_publish(state, updated_user.id, &desired_role).await?;
-                // Keep the in-memory user in sync so the exchange code carries
-                // the new role for the token minted after the callback.
+                // Keep the in-memory user in sync for the exchange payload;
+                // exchange token issuance signs the current database role.
                 updated_user.role = desired_role;
             }
 
