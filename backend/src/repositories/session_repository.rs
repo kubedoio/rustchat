@@ -256,4 +256,63 @@ impl<'a> SessionRepository<'a> {
 
         Ok(token_version)
     }
+
+    /// Change `users.role` and revoke every active session inside a
+    /// caller-owned transaction.
+    ///
+    /// The signed token carries the role claim, so a role change is an
+    /// authorization event: the new role, the `token_version` bump, and the row
+    /// revocation commit together or roll back together. A missing user returns
+    /// `None`. An unchanged role is also `None` and writes nothing at all:
+    /// revoking on a no-op would log a user out when an idempotent Mattermost
+    /// client repeats the same role request.
+    pub async fn update_role_and_revoke_all_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        user_id: Uuid,
+        role: &str,
+        reason: &str,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        // Lock order is `users` then `user_sessions`, matching
+        // `bump_version_and_revoke_all_tx` and `revoke_all_and_bump`.
+        let current_role: Option<String> =
+            sqlx::query_scalar("SELECT role FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+
+        let Some(current_role) = current_role else {
+            return Ok(None);
+        };
+
+        if current_role == role {
+            return Ok(None);
+        }
+
+        let token_version: i64 = sqlx::query_scalar(
+            r#"
+            UPDATE users
+            SET role = $2, token_version = token_version + 1, updated_at = NOW()
+            WHERE id = $1
+            RETURNING token_version
+            "#,
+        )
+        .bind(user_id)
+        .bind(role)
+        .fetch_one(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            UPDATE user_sessions
+            SET revoked_at = NOW(), revoked_reason = $2
+            WHERE user_id = $1 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(user_id)
+        .bind(reason)
+        .execute(&mut **tx)
+        .await?;
+
+        Ok(Some(token_version))
+    }
 }
