@@ -12,7 +12,7 @@ use crate::repositories::{AdminRepository, SessionRepository, SystemRepository, 
 use crate::services::audit::{audit, AuditAction};
 use crate::services::session_revocation::{
     deactivate_admin_user, password_change_db_error, publish_password_change_revocation,
-    record_password_change_audit,
+    record_password_change_audit, update_user_role_and_publish,
 };
 
 #[derive(Deserialize)]
@@ -37,9 +37,10 @@ pub async fn update_user_roles(
         "member"
     };
 
-    UserRepository::new(&state.db)
-        .update_role(user_id, role)
-        .await?;
+    // A role change moves the role claim out of every existing token: the
+    // service commits the new role with a token-version bump and revokes the
+    // target's sessions, then publishes the version fence.
+    update_user_role_and_publish(&state, auth.user_id, user_id, role).await?;
 
     Ok(super::status_ok())
 }
@@ -123,9 +124,7 @@ pub async fn demote_user(
         return Err(AppError::InsufficientPermissions);
     }
     let user_id = parse_mm_or_uuid(&user_id).ok_or_else(|| AppError::InvalidUserId)?;
-    UserRepository::new(&state.db)
-        .update_role(user_id, "member")
-        .await?;
+    update_user_role_and_publish(&state, auth.user_id, user_id, "member").await?;
     Ok(super::status_ok())
 }
 
@@ -139,9 +138,7 @@ pub async fn promote_user(
         return Err(AppError::InsufficientPermissions);
     }
     let user_id = parse_mm_or_uuid(&user_id).ok_or_else(|| AppError::InvalidUserId)?;
-    UserRepository::new(&state.db)
-        .update_role(user_id, "system_admin")
-        .await?;
+    update_user_role_and_publish(&state, auth.user_id, user_id, "system_admin").await?;
     Ok(super::status_ok())
 }
 

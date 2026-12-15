@@ -295,6 +295,86 @@ pub async fn soft_delete_admin_user(
     Ok((deleted_user, new_version))
 }
 
+/// Change a user's system role, revoke every session, audit the change, and
+/// publish the version fence.
+///
+/// The signed token carries the role claim that v4 authorization reads, so a
+/// role change is an authorization event: without the version bump and row
+/// revocation a demoted user would keep the old privileges until the token
+/// expired. The role write, the bump, and the revocation commit together, so a
+/// database failure leaves nothing behind and is reported as 503 because the
+/// request is safe to retry.
+///
+/// Nothing is written when the stored role already matches: an idempotent
+/// Mattermost client call must not revoke the target's sessions. That case
+/// returns `Ok(())` with no audit row and no publish.
+///
+/// Mirrors [`deactivate_admin_user`]: the audit is attempted *before* publishing
+/// so a publish failure (reported as 503) can never leave a committed role
+/// change unaudited, and audit failure stays warn-only.
+pub async fn update_user_role_and_publish(
+    state: &AppState,
+    actor_user_id: Uuid,
+    target_user_id: Uuid,
+    role: &str,
+) -> Result<(), AppError> {
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(%error, "role change transaction failed");
+        AppError::ServiceUnavailable("role change unavailable".to_string())
+    })?;
+
+    let new_version = SessionRepository::update_role_and_revoke_all_tx(
+        &mut tx,
+        target_user_id,
+        role,
+        "role_change",
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "role change transaction failed");
+        AppError::ServiceUnavailable("role change unavailable".to_string())
+    })?;
+
+    tx.commit().await.map_err(|error| {
+        tracing::error!(%error, "role change transaction failed");
+        AppError::ServiceUnavailable("role change unavailable".to_string())
+    })?;
+
+    let Some(new_version) = new_version else {
+        // Missing user or unchanged role: nothing was written, so there is
+        // nothing to audit or propagate.
+        return Ok(());
+    };
+
+    if let Err(error) = audit(
+        &state.db,
+        Some(actor_user_id),
+        AuditAction::UserUpdate,
+        "user",
+        Some(target_user_id),
+        json!({ "action": "role_change", "role": role }),
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to record role change audit entry");
+    }
+
+    publish_revoke(
+        &state.redis,
+        Uuid::new_v4(),
+        target_user_id,
+        "role_change",
+        Some(new_version),
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "failed to publish role change revocation");
+        AppError::ServiceUnavailable("session revocation unavailable".to_string())
+    })?;
+
+    Ok(())
+}
+
 /// Publish the `auth:revoke` fence after a password transaction committed.
 ///
 /// The version bump and row revocation committed with the password write; this
