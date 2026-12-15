@@ -301,6 +301,147 @@ async fn delete_outgoing_hook_contract() {
     assert_hook_delete_contract(&f, HookKind::Outgoing).await;
 }
 
+/// The regeneration response is the one place a rotated outgoing token is
+/// returned; read APIs must not expose the new credential.
+#[tokio::test]
+async fn outgoing_hook_regen_token_returns_new_token_once() {
+    let f = spawn_fixture().await;
+    let hook = insert_outgoing_hook(&f.app, f.team, f.channel, f.member.subject).await;
+    let encoded_id = encode_mm_id(hook);
+
+    let old_token: String = sqlx::query_scalar("SELECT token FROM outgoing_webhooks WHERE id = $1")
+        .bind(hook)
+        .fetch_one(&f.app.db_pool)
+        .await
+        .expect("failed to read outgoing hook token");
+
+    let regenerated = f
+        .app
+        .api_client
+        .post(format!(
+            "{}/api/v4/hooks/outgoing/{}/regen_token",
+            f.app.address, encoded_id
+        ))
+        .header("Authorization", bearer(&f.member))
+        .send()
+        .await
+        .expect("regenerate outgoing hook token failed");
+    assert_eq!(200, regenerated.status().as_u16());
+    let body: Value = regenerated.json().await.expect("invalid regen body");
+    let token = body["token"]
+        .as_str()
+        .expect("regen response should return the new token");
+    assert!(
+        !token.is_empty(),
+        "the regenerated token should be non-empty"
+    );
+    assert_ne!(old_token, token, "regeneration must rotate the token");
+
+    let stored_token: String =
+        sqlx::query_scalar("SELECT token FROM outgoing_webhooks WHERE id = $1")
+            .bind(hook)
+            .fetch_one(&f.app.db_pool)
+            .await
+            .expect("failed to read regenerated token");
+    assert_eq!(
+        token, stored_token,
+        "the returned token must be the persisted token"
+    );
+
+    let fetched = f
+        .app
+        .api_client
+        .get(format!(
+            "{}/api/v4/hooks/outgoing/{}",
+            f.app.address, encoded_id
+        ))
+        .header("Authorization", bearer(&f.member))
+        .send()
+        .await
+        .expect("get outgoing hook failed");
+    assert_eq!(200, fetched.status().as_u16());
+    let fetched_body: Value = fetched.json().await.expect("invalid outgoing hook body");
+    assert!(
+        fetched_body.get("token").is_none(),
+        "GET must not return the outgoing token"
+    );
+    assert!(!fetched_body.to_string().contains(token));
+}
+
+/// RustChat's execution URL is token-based, so only create and token
+/// regeneration may return a credential. List and update responses must map it
+/// to `None`.
+#[tokio::test]
+async fn webhook_list_and_update_responses_omit_token() {
+    let f = spawn_fixture().await;
+
+    let outgoing = insert_outgoing_hook(&f.app, f.team, f.channel, f.member.subject).await;
+    let outgoing_token: String =
+        sqlx::query_scalar("SELECT token FROM outgoing_webhooks WHERE id = $1")
+            .bind(outgoing)
+            .fetch_one(&f.app.db_pool)
+            .await
+            .expect("failed to read outgoing hook token");
+
+    let list_response = f
+        .app
+        .api_client
+        .get(format!(
+            "{}/api/v4/hooks/outgoing?team_id={}",
+            f.app.address, f.team
+        ))
+        .header("Authorization", bearer(&f.member))
+        .send()
+        .await
+        .expect("list outgoing hooks failed");
+    assert_eq!(200, list_response.status().as_u16());
+    let list_body: Value = list_response
+        .json()
+        .await
+        .expect("invalid outgoing hook list");
+    let listed = list_body
+        .as_array()
+        .expect("outgoing hook list should be an array");
+    assert_eq!(1, listed.len(), "the fixture hook should be listed");
+    assert!(
+        listed[0].get("token").is_none(),
+        "outgoing list must not return the token key"
+    );
+    assert!(!list_body.to_string().contains(&outgoing_token));
+
+    let incoming = insert_incoming_hook(&f.app, f.team, f.channel, f.member.subject).await;
+    let incoming_token: String =
+        sqlx::query_scalar("SELECT token FROM incoming_webhooks WHERE id = $1")
+            .bind(incoming)
+            .fetch_one(&f.app.db_pool)
+            .await
+            .expect("failed to read incoming hook token");
+
+    let update_response = f
+        .app
+        .api_client
+        .put(format!(
+            "{}/api/v4/hooks/incoming/{}",
+            f.app.address,
+            encode_mm_id(incoming)
+        ))
+        .header("Authorization", bearer(&f.member))
+        .json(&json!({ "display_name": "renamed" }))
+        .send()
+        .await
+        .expect("update incoming hook failed");
+    assert_eq!(200, update_response.status().as_u16());
+    let update_body: Value = update_response
+        .json()
+        .await
+        .expect("invalid updated hook body");
+    assert!(
+        update_body.get("token").is_none(),
+        "incoming update must not return the token key"
+    );
+    assert!(!update_body.to_string().contains(&incoming_token));
+}
+
 async fn assert_hook_delete_contract(f: &Fixture, kind: HookKind) {
     let (own, foreign) = match kind {
         HookKind::Incoming => (

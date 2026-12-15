@@ -25,7 +25,12 @@ These rules are enforced today and apply to any new integration:
   with redirects disabled, to prevent DNS-rebinding SSRF.
 - **Credential isolation:** external credentials (webhook secrets, provider
   API keys) are encrypted at rest and never returned by read APIs or included
-  in logs.
+  in logs. Two deliberate exceptions return a credential once, because
+  RustChat's execution route is token-based (`/api/v4/hooks/{token}`): the
+  **v4** incoming-webhook create response and the **v4** outgoing-webhook
+  token-regeneration response. GET and list responses omit the token. The v1
+  webhook list endpoints still return tokens to any team member; that exposure
+  is tracked as a security follow-up in issue #529.
 - **Membership enforcement:** incoming webhooks can only post into channels;
   file and message access always checks channel membership.
 - **Optional by default:** integrations that depend on external credentials
@@ -52,7 +57,8 @@ External system
   functionality.
 - Deliveries to external systems go through a durable outbox with retries;
   RustChat transactions never block on external network success.
-- Connector credentials are encrypted at rest, rotatable, and never exposed.
+- Connector credentials are encrypted at rest, rotatable, and never exposed by
+  read APIs after the one-time v4 create/regeneration response.
 - Events created by a bridge carry a stable origin marker to prevent
   forwarding loops.
 

@@ -5,8 +5,9 @@
 //! The route creates a post on behalf of the hook creator (or the system bot
 //! when one exists), needs no `Authorization` header, and must reject unknown
 //! tokens and malformed payloads without persisting anything. The webhook token
-//! is a credential: it is read from the database after creation and must not be
-//! echoed by the v4 read APIs (see `docs/architecture/integrations.md`).
+//! is a credential: the create response returns it once so the caller can build
+//! the execution URL, but the v4 read APIs must not echo it (see
+//! `docs/architecture/integrations.md`).
 
 use crate::common::spawn_app;
 use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
@@ -156,9 +157,10 @@ fn bearer(session: &AuthSession) -> String {
 /// Creates an incoming webhook through the v4 API and returns its database id,
 /// its credential token, and the raw create response.
 ///
-/// The v4 response intentionally omits the token (`docs/architecture/integrations.md`
-/// requires credentials never be returned by read APIs), so the token is read
-/// from the database instead.
+/// The token comes from the create response: RustChat executes incoming hooks
+/// by token, so that response is how a caller learns the
+/// `/api/v4/hooks/{token}` URL. Asserting it matches the stored token protects
+/// that contract without widening read APIs.
 async fn create_hook(f: &Fixture) -> (Uuid, String, serde_json::Value) {
     let response = f
         .app
@@ -195,12 +197,22 @@ async fn create_hook(f: &Fixture) -> (Uuid, String, serde_json::Value) {
         "the hook should target the requested channel"
     );
 
-    let token: String = sqlx::query_scalar("SELECT token FROM incoming_webhooks WHERE id = $1")
-        .bind(hook_id)
-        .fetch_one(&f.app.db_pool)
-        .await
-        .expect("failed to read hook token");
+    let token = body["token"]
+        .as_str()
+        .expect("create response should return the execution token")
+        .to_string();
     assert!(!token.is_empty(), "a webhook token should be generated");
+
+    let stored_token: String =
+        sqlx::query_scalar("SELECT token FROM incoming_webhooks WHERE id = $1")
+            .bind(hook_id)
+            .fetch_one(&f.app.db_pool)
+            .await
+            .expect("failed to read hook token");
+    assert_eq!(
+        token, stored_token,
+        "the create response token must match the stored token"
+    );
 
     (hook_id, token, body)
 }
@@ -470,9 +482,9 @@ async fn incoming_webhook_token_is_not_returned_by_read_apis() {
     let f = spawn_fixture().await;
     let (hook_id, token, _) = create_hook(&f).await;
 
-    // The create response is not a read API and Mattermost returns the
-    // execution token there so the caller can actually use the hook. This
-    // suite therefore only asserts secrecy on GET and list.
+    // The create response is not a read API: RustChat's execution URL is
+    // token-based, so create returns the token once. This suite therefore only
+    // asserts secrecy on GET and list.
     let encoded_id = encode_mm_id(hook_id);
     let get_response = f
         .app
