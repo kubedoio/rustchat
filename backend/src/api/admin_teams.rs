@@ -133,7 +133,9 @@ pub async fn delete_admin_team(
     require_admin(&auth)?;
 
     let repo = AdminRepository::new(&state.db);
-    repo.delete_team(id).await?;
+    let revoked = repo.delete_team(id).await?;
+    // Repo returns revocations only after its transaction committed.
+    revoked.apply(&state.ws_hub).await;
 
     let db = state.db.clone();
     let actor = auth.user_id;
@@ -371,7 +373,9 @@ pub async fn delete_admin_channel(
     require_admin(&auth)?;
 
     let repo = AdminRepository::new(&state.db);
-    repo.delete_channel(id).await?;
+    let revoked = repo.delete_channel(id).await?;
+    // Repo returns revocations only after its transaction committed.
+    revoked.apply(&state.ws_hub).await;
 
     let db = state.db.clone();
     let actor = auth.user_id;

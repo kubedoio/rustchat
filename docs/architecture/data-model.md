@@ -132,10 +132,10 @@ user-scoped even when the channel row records the creator's team id. Post
 history and other channel content are retained: membership is access, not
 history.
 
-Database revocation is immediate. API team-removal paths also unsubscribe live
-WebSocket channel/team subscriptions; group-sync revocation does not yet
-automatically unsubscribe subscriptions established before revocation (tracked
-in #555).
+Database revocation is immediate. Both API team-removal paths and group-sync
+revocation also unsubscribe the revoked channel/team scopes from the live
+WebSocket hub after the membership transaction commits, so revoked users stop
+receiving in-memory channel and team broadcasts without reconnecting.
 
 Group-sync `auto_add` syncables re-add group members to their linked team or
 channel on the next reconcile, including members removed manually. To keep a

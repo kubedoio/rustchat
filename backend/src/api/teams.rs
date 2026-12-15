@@ -190,7 +190,9 @@ async fn delete_team(
     ensure_team_management_access(&state, &auth, id).await?;
 
     let repo = TeamRepository::new(&state.db);
-    repo.delete_team(id).await?;
+    let revoked = repo.delete_team(id).await?;
+    // Repo returns revocations only after its transaction committed.
+    revoked.apply(&state.ws_hub).await;
 
     Ok(())
 }

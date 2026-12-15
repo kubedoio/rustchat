@@ -63,7 +63,7 @@ struct KeycloakUser {
 
 use crate::services::group_membership_sync::{
     cleanup_unlinked_syncable, reconcile_group_syncable, reconcile_group_syncables,
-    unlink_group_syncable, GroupSyncableRow, SyncableKind,
+    unlink_group_syncable, GroupSyncableRow, RevokedSubscriptions, SyncableKind,
 };
 
 pub fn spawn_periodic_keycloak_sync(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
@@ -860,17 +860,28 @@ async fn deactivate_removed_keycloak_groups(
         // on the pool again, and holding a pooled connection across
         // same-pool acquires would starve a single-connection pool
         // (the acquire would wait on a connection this task holds).
+        let mut revoked = RevokedSubscriptions::default();
+        let mut removed_syncables = Vec::new();
         {
-            let mut conn = state.db.acquire().await?;
+            let mut tx = state.db.begin().await?;
             for (syncable_type, syncable_id) in syncables {
                 let kind = if syncable_type == "team" {
                     SyncableKind::Team
                 } else {
                     SyncableKind::Channel
                 };
-                cleanup_unlinked_syncable(&mut conn, group_id, kind, syncable_id).await?;
-                emit_group_syncable_event(state, group_id, kind, syncable_id, false).await;
+                let cleanup_revocations =
+                    cleanup_unlinked_syncable(&mut tx, group_id, kind, syncable_id).await?;
+                revoked.merge(cleanup_revocations);
+                removed_syncables.push((kind, syncable_id));
             }
+            tx.commit().await?;
+        }
+        // Apply hub unsubscribes only after the cleanup transaction commits;
+        // on failure the transaction rolls back and the next cycle retries.
+        revoked.apply(&state.ws_hub).await;
+        for (kind, syncable_id) in removed_syncables {
+            emit_group_syncable_event(state, group_id, kind, syncable_id, false).await;
         }
 
         let member_rows: Vec<(Uuid, chrono::DateTime<chrono::Utc>)> =

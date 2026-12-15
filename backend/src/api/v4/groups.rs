@@ -675,10 +675,12 @@ async fn delete_group(
 
     let group_id = parse_mm_or_uuid(&group_id).ok_or_else(|| AppError::InvalidGroupId)?;
 
-    let deleted_group = GroupRepository::new(&state.db)
+    let (deleted_group, revoked) = GroupRepository::new(&state.db)
         .soft_delete_group(group_id)
         .await?
         .ok_or_else(|| AppError::GroupNotFound)?;
+    // Repo returns revocations only after its transaction committed.
+    revoked.apply(&state.ws_hub).await;
 
     emit_received_group_event(&state, &deleted_group).await;
 
