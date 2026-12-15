@@ -293,9 +293,14 @@ async fn remove_member(
         }
     }
 
-    repo.remove_team_member(id, user_id).await?;
+    let channel_ids = repo
+        .remove_team_member_and_channel_memberships(id, user_id)
+        .await?;
 
-    // Revoke team WebSocket subscription
+    // Revoke WebSocket subscriptions for all team channels and the team itself
+    for channel_id in channel_ids {
+        state.ws_hub.unsubscribe_channel(user_id, channel_id).await;
+    }
     state.ws_hub.unsubscribe_team(user_id, id).await;
 
     Ok(())
@@ -376,9 +381,9 @@ async fn leave_team(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let repo = TeamRepository::new(&state.db);
 
-    // Remove from all channels in team first
+    // Remove from the team and all of its channels in one transaction
     let removed_channel_ids = repo
-        .remove_user_from_team_channels(auth.user_id, id)
+        .remove_team_member_and_channel_memberships(id, auth.user_id)
         .await?;
 
     for channel_id in removed_channel_ids {
@@ -387,9 +392,6 @@ async fn leave_team(
             .unsubscribe_channel(auth.user_id, channel_id)
             .await;
     }
-
-    // Remove from team
-    repo.remove_team_member(id, auth.user_id).await?;
 
     // Revoke team WebSocket subscription
     state.ws_hub.unsubscribe_team(auth.user_id, id).await;

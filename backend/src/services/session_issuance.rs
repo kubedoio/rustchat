@@ -26,9 +26,10 @@ pub struct IssuedSession {
 /// Issue a JWT bound to a new active `user_sessions` row.
 ///
 /// Order matters:
-/// 1. read `users.token_version` for an active, non-deleted user (a
-///    deactivated user never gets a token);
-/// 2. mint the token with the session claims;
+/// 1. read the current `users.role` and `users.token_version` atomically from
+///    the database for an active, non-deleted user (a deactivated user never
+///    gets a token, and a stale caller-supplied role can never be signed);
+/// 2. mint the token with the database role and session claims;
 /// 3. derive `expires_at` from the signed `exp`;
 /// 4. insert the session row keyed by the same `sid`.
 ///
@@ -38,26 +39,25 @@ pub async fn issue_session_token(
     state: &AppState,
     user_id: Uuid,
     email: &str,
-    role: &str,
     org_id: Option<Uuid>,
     user_agent: Option<&str>,
     ip_address: Option<&str>,
 ) -> Result<IssuedSession, AppError> {
-    let ver: Option<i64> = sqlx::query_scalar(
-        "SELECT token_version FROM users WHERE id = $1 AND is_active = true AND deleted_at IS NULL",
+    let current: Option<(String, i64)> = sqlx::query_as(
+        "SELECT role, token_version FROM users WHERE id = $1 AND is_active = true AND deleted_at IS NULL",
     )
     .bind(user_id)
     .fetch_optional(&state.db)
     .await?;
 
-    let ver =
-        ver.ok_or_else(|| AppError::Unauthorized("User is not allowed to sign in".to_string()))?;
+    let (role, ver) = current
+        .ok_or_else(|| AppError::Unauthorized("User is not allowed to sign in".to_string()))?;
 
     let sid = Uuid::new_v4();
     let (token, claims) = create_session_token_with_policy(
         user_id,
         email,
-        role,
+        &role,
         org_id,
         &state.jwt_secret,
         state.jwt_issuer.as_deref(),

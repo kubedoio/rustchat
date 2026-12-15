@@ -349,6 +349,52 @@ pub async fn update_user_role_and_publish(
     target_user_id: Uuid,
     role: &str,
 ) -> Result<(), AppError> {
+    apply_role_change_and_publish(
+        state,
+        Some(actor_user_id),
+        target_user_id,
+        role,
+        json!({ "action": "role_change", "role": role }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Sync a user's role from the IdP during OIDC login, revoke every existing
+/// session, audit the change, and publish the version fence.
+///
+/// Uses the same transaction and fence as [`update_user_role_and_publish`] so a
+/// demotion at the IdP takes effect immediately on the user's other devices and
+/// existing tokens. There is no acting admin user, so the audit row has no
+/// actor. An unchanged stored role, or a target user that no longer exists, is
+/// a no-op and returns `Ok(false)` with no audit, revocation, or publish; a
+/// change returns `Ok(true)`.
+pub async fn sync_oidc_role_and_publish(
+    state: &AppState,
+    target_user_id: Uuid,
+    role: &str,
+) -> Result<bool, AppError> {
+    apply_role_change_and_publish(
+        state,
+        None,
+        target_user_id,
+        role,
+        json!({
+            "action": "role_change",
+            "via": "oidc_role_sync",
+            "role": role,
+        }),
+    )
+    .await
+}
+
+async fn apply_role_change_and_publish(
+    state: &AppState,
+    actor_user_id: Option<Uuid>,
+    target_user_id: Uuid,
+    role: &str,
+    audit_metadata: serde_json::Value,
+) -> Result<bool, AppError> {
     let mut tx = state.db.begin().await.map_err(|error| {
         tracing::error!(%error, "role change transaction failed");
         AppError::ServiceUnavailable("role change unavailable".to_string())
@@ -374,16 +420,16 @@ pub async fn update_user_role_and_publish(
     let Some(new_version) = new_version else {
         // Missing user or unchanged role: nothing was written, so there is
         // nothing to audit or propagate.
-        return Ok(());
+        return Ok(false);
     };
 
     if let Err(error) = audit(
         &state.db,
-        Some(actor_user_id),
+        actor_user_id,
         AuditAction::UserUpdate,
         "user",
         Some(target_user_id),
-        json!({ "action": "role_change", "role": role }),
+        audit_metadata,
     )
     .await
     {
@@ -404,7 +450,7 @@ pub async fn update_user_role_and_publish(
         AppError::ServiceUnavailable("session revocation unavailable".to_string())
     })?;
 
-    Ok(())
+    Ok(true)
 }
 
 /// Publish the `auth:revoke` fence after a password transaction committed.
