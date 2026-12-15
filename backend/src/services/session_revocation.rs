@@ -396,6 +396,7 @@ pub async fn update_user_role_and_publish(
         target_user_id,
         "role_change",
         Some(new_version),
+        tombstone_ttl(state),
     )
     .await
     .map_err(|error| {
