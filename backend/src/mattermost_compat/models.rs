@@ -362,6 +362,13 @@ pub struct IncomingWebhook {
     pub team_id: String,
     pub display_name: String,
     pub description: String,
+    /// Execution token for `/api/v4/hooks/{token}`.
+    ///
+    /// RustChat executes incoming hooks by token, so the create response
+    /// returns it once to let the caller build the execution URL. Read APIs
+    /// (GET/list) must omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +386,12 @@ pub struct OutgoingWebhook {
     pub display_name: String,
     pub description: String,
     pub content_type: String,
+    /// Regenerated callback token.
+    ///
+    /// Only the token-regeneration response returns the new value so the
+    /// caller can rotate its credential; read APIs (GET/list) must omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
