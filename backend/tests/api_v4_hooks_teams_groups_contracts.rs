@@ -13,7 +13,7 @@
 //! out in the test comments and in the capability manifest.
 
 use crate::common::spawn_app;
-use rustchat::mattermost_compat::id::encode_mm_id;
+use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -207,6 +207,67 @@ async fn insert_outgoing_hook(
     .expect("failed to insert outgoing webhook")
 }
 
+/// Creating a channel-scoped outgoing hook requires team membership plus
+/// channel membership; `spawn_fixture` registers users but does not join them.
+async fn join_channel(app: &common::TestApp, team: Uuid, channel: Uuid, subject: Uuid) {
+    sqlx::query(
+        "INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'member') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(team)
+    .bind(subject)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to add team member");
+
+    sqlx::query(
+        "INSERT INTO channel_members (channel_id, user_id, role, notify_props) \
+         VALUES ($1, $2, 'member', '{}'::jsonb) ON CONFLICT DO NOTHING",
+    )
+    .bind(channel)
+    .bind(subject)
+    .execute(&app.db_pool)
+    .await
+    .expect("failed to add channel member");
+}
+
+/// Create a channel-scoped outgoing hook through the API and return the create
+/// response body, which is expected to carry the fresh callback token.
+async fn create_outgoing_hook(
+    app: &common::TestApp,
+    caller: &AuthSession,
+    team: Uuid,
+    channel: Uuid,
+    display_name: &str,
+) -> Value {
+    let response = app
+        .api_client
+        .post(format!("{}/api/v4/hooks/outgoing", app.address))
+        .header("Authorization", bearer(caller))
+        .json(&json!({
+            "team_id": encode_mm_id(team),
+            "channel_id": encode_mm_id(channel),
+            "display_name": display_name,
+            "description": "outgoing create-token contract",
+            "trigger_words": ["hello"],
+            "trigger_when": 0,
+            "callback_urls": ["https://example.com/rustchat/outgoing"],
+            "content_type": "application/json"
+        }))
+        .send()
+        .await
+        .expect("outgoing hook create failed");
+    assert_eq!(
+        200,
+        response.status().as_u16(),
+        "channel member should be able to create an outgoing hook"
+    );
+    response
+        .json::<Value>()
+        .await
+        .expect("invalid outgoing hook create body")
+}
+
 #[derive(Clone, Copy)]
 enum HookKind {
     Incoming,
@@ -366,6 +427,121 @@ async fn outgoing_hook_regen_token_returns_new_token_once() {
         "GET must not return the outgoing token"
     );
     assert!(!fetched_body.to_string().contains(token));
+}
+
+/// Mattermost returns the callback token on outgoing-hook creation. RustChat
+/// fires hooks with that token, so create must hand it back once; GET and list
+/// must keep omitting it.
+#[tokio::test]
+async fn outgoing_hook_create_returns_token_once() {
+    let f = spawn_fixture().await;
+    join_channel(&f.app, f.team, f.channel, f.member.subject).await;
+    let created = create_outgoing_hook(
+        &f.app,
+        &f.member,
+        f.team,
+        f.channel,
+        "Outgoing Create Token Hook",
+    )
+    .await;
+
+    let token = created["token"]
+        .as_str()
+        .expect("create response should return the token as a string");
+    assert!(
+        !token.is_empty(),
+        "the created hook token should be non-empty"
+    );
+
+    let hook_id = created["id"]
+        .as_str()
+        .and_then(parse_mm_or_uuid)
+        .expect("create response should return a decodable hook id");
+    let stored_token: String =
+        sqlx::query_scalar("SELECT token FROM outgoing_webhooks WHERE id = $1")
+            .bind(hook_id)
+            .fetch_one(&f.app.db_pool)
+            .await
+            .expect("failed to read created outgoing hook token");
+    assert_eq!(
+        token, stored_token,
+        "the returned token must be the persisted token"
+    );
+
+    let fetched = f
+        .app
+        .api_client
+        .get(format!(
+            "{}/api/v4/hooks/outgoing/{}",
+            f.app.address,
+            encode_mm_id(hook_id)
+        ))
+        .header("Authorization", bearer(&f.member))
+        .send()
+        .await
+        .expect("get outgoing hook failed");
+    assert_eq!(200, fetched.status().as_u16());
+    let fetched_body: Value = fetched.json().await.expect("invalid outgoing hook body");
+    assert!(
+        fetched_body.get("token").is_none(),
+        "GET must not return the outgoing token"
+    );
+    assert!(
+        !fetched_body.to_string().contains(token),
+        "GET must not leak the outgoing token"
+    );
+
+    let listed = f
+        .app
+        .api_client
+        .get(format!(
+            "{}/api/v4/hooks/outgoing?team_id={}",
+            f.app.address, f.team
+        ))
+        .header("Authorization", bearer(&f.member))
+        .send()
+        .await
+        .expect("list outgoing hooks failed");
+    assert_eq!(200, listed.status().as_u16());
+    let list_body: Value = listed.json().await.expect("invalid outgoing hook list");
+    let entries = list_body
+        .as_array()
+        .expect("outgoing hook list should be an array");
+    let entry = entries
+        .iter()
+        .find(|hook| hook["id"] == created["id"])
+        .expect("the created hook should be listed");
+    assert!(
+        entry.get("token").is_none(),
+        "outgoing list must not return the token key"
+    );
+    assert!(
+        !list_body.to_string().contains(token),
+        "list must not leak the outgoing token"
+    );
+}
+
+/// Two hooks must not share a credential; a constant or copied incoming token
+/// would make every outgoing callback indistinguishable.
+#[tokio::test]
+async fn outgoing_hook_create_token_is_not_shared_between_hooks() {
+    let f = spawn_fixture().await;
+    join_channel(&f.app, f.team, f.channel, f.member.subject).await;
+    let first = create_outgoing_hook(&f.app, &f.member, f.team, f.channel, "Outgoing One").await;
+    let second = create_outgoing_hook(&f.app, &f.member, f.team, f.channel, "Outgoing Two").await;
+
+    let first_token = first["token"]
+        .as_str()
+        .expect("first create response should return the token");
+    let second_token = second["token"]
+        .as_str()
+        .expect("second create response should return the token");
+    assert!(!first_token.is_empty());
+    assert!(!second_token.is_empty());
+    assert_ne!(
+        first_token, second_token,
+        "each outgoing hook must get its own token"
+    );
 }
 
 /// RustChat's execution URL is token-based, so only create and token
