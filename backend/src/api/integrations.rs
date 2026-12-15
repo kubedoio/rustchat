@@ -8,6 +8,10 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::command_authz::{ensure_command_execution_allowed, is_current_team_member};
+use super::integrations_authz::{
+    ensure_channel_member, ensure_team_integration_manager, ensure_team_member,
+};
 use super::AppState;
 use crate::api::integrations_views::{IncomingWebhookListItem, OutgoingWebhookListItem};
 use crate::auth::policy::permissions;
@@ -87,17 +91,6 @@ pub struct TeamQuery {
     pub team_id: Uuid,
 }
 
-/// Verify the user is a member of the specified team.
-async fn ensure_team_member(state: &AppState, team_id: Uuid, user_id: Uuid) -> ApiResult<()> {
-    if !ChannelRepository::new(&state.db)
-        .is_team_member(team_id, user_id)
-        .await?
-    {
-        return Err(AppError::NotOnTeam);
-    }
-    Ok(())
-}
-
 // ============ Incoming Webhooks ============
 
 async fn list_incoming_webhooks(
@@ -122,6 +115,9 @@ async fn create_incoming_webhook(
     Query(query): Query<TeamQuery>,
     Json(input): Json<CreateIncomingWebhook>,
 ) -> ApiResult<Json<IncomingWebhook>> {
+    ensure_team_member(&state, query.team_id, auth.user_id).await?;
+    ensure_channel_member(&state, query.team_id, input.channel_id, auth.user_id).await?;
+
     let token = generate_token();
 
     let webhook = IntegrationRepository::new(&state.db)
@@ -229,6 +225,13 @@ async fn create_outgoing_webhook(
     Query(query): Query<TeamQuery>,
     Json(input): Json<CreateOutgoingWebhook>,
 ) -> ApiResult<Json<OutgoingWebhook>> {
+    ensure_team_member(&state, query.team_id, auth.user_id).await?;
+    if let Some(channel_id) = input.channel_id {
+        ensure_channel_member(&state, query.team_id, channel_id, auth.user_id).await?;
+    } else {
+        ensure_team_integration_manager(&state, &auth, query.team_id).await?;
+    }
+
     if input.callback_urls.is_empty() {
         return Err(AppError::Validation(
             "At least one callback URL required".to_string(),
@@ -817,11 +820,37 @@ async fn execute_join_command(
         .await?
         .ok_or_else(|| AppError::ChannelNotFound)?;
 
+    // The source channel may be a DM whose creator team the caller does not
+    // belong to, or a channel left over after a team removal. /join adds a
+    // membership to a channel of `current_team_id`, so require current team
+    // membership and answer like an unknown channel when it is missing.
+    if !is_current_team_member(state, current_team_id, auth.user_id).await? {
+        return Ok(build_command_response(
+            "ephemeral",
+            format!("Channel ~{} not found", channel_name),
+            None,
+            None,
+        ));
+    }
+
     let target_channel = ChannelRepository::new(&state.db)
         .find_by_team_and_name(current_team_id, channel_name)
         .await?;
 
     if let Some(ch) = target_channel {
+        // Only public channels may be self-joined. Private, group and direct
+        // channels require an invite, so return the same "not found" response
+        // as the `None` branch above to keep /join from confirming that a
+        // private channel with a given name exists.
+        if ch.channel_type != crate::models::ChannelType::Public {
+            return Ok(build_command_response(
+                "ephemeral",
+                format!("Channel ~{} not found", channel_name),
+                None,
+                None,
+            ));
+        }
+
         ChannelRepository::new(&state.db)
             .add_member(ch.id, auth.user_id, "member")
             .await?;
@@ -987,6 +1016,20 @@ async fn execute_custom_slash_command(
     args: &str,
 ) -> ApiResult<CommandResponse> {
     let team_id = resolve_team_id(state, payload).await?;
+
+    // A DM or group source resolves to a team the caller need not belong to
+    // (DMs are filed under the creator's first team). Answer exactly like a
+    // missing command so a foreign team's commands are neither revealed nor
+    // invoked.
+    if !is_current_team_member(state, team_id, auth.user_id).await? {
+        return Ok(build_command_response(
+            "ephemeral",
+            format!("Command /{} not found", trigger),
+            None,
+            None,
+        ));
+    }
+
     let command = IntegrationRepository::new(&state.db)
         .get_slash_command_by_team_and_trigger(team_id, trigger)
         .await?;
@@ -1101,6 +1144,7 @@ pub async fn execute_command_internal(
     auth: CommandAuth,
     payload: ExecuteCommand,
 ) -> ApiResult<CommandResponse> {
+    ensure_command_execution_allowed(state, &auth, &payload).await?;
     execute_slash_command(state, auth, payload).await
 }
 
