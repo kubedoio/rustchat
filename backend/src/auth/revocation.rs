@@ -30,9 +30,30 @@ pub const AUTH_CACHE_TTL_SECS: u64 = 60;
 /// Revoked-session marker stored under `sess:{sid}`.
 pub const REVOKED_MARKER: &str = "revoked";
 
-/// Tombstones outlive any in-flight request and every cache entry written
-/// before the revocation by a wide margin.
+/// Floor for revocation tombstone TTLs: one day.
+///
+/// This is not always the effective TTL. [`tombstone_ttl_secs`] raises it to
+/// the configured JWT lifetime so a tombstone can never expire while a token it
+/// revoked is still accepted; this constant is only the minimum.
 pub const REVOCATION_TOMBSTONE_TTL_SECS: u64 = 86_400;
+
+/// Effective tombstone TTL for a node with the given JWT lifetime.
+///
+/// At least [`REVOCATION_TOMBSTONE_TTL_SECS`], and never shorter than the
+/// longest token the node can issue. Otherwise a token revoked while the
+/// post-tombstone `user_sessions` write was failing would be accepted again
+/// once the tombstone expired. Saturating arithmetic keeps an absurd configured
+/// lifetime from panicking.
+///
+/// Operational constraint: the TTL is derived from the **current**
+/// configuration. A token issued while `jwt_expiry_hours` was longer and
+/// revoked *after* an operator lowers that setting receives the shorter TTL, so
+/// this is not a guarantee that every tombstone outlives every token ever
+/// issued. Operators who reduce the lifetime must drain or re-issue sessions
+/// created under the old value.
+pub fn tombstone_ttl_secs(jwt_expiry_hours: u64) -> u64 {
+    REVOCATION_TOMBSTONE_TTL_SECS.max(jwt_expiry_hours.saturating_mul(3600))
+}
 
 /// Process-wide count of `auth:revoke` events that could not be applied after
 /// retries. Metrics/health exposure is out of scope; the counter is logged.
@@ -49,6 +70,14 @@ pub struct SessionRevoked {
     /// every issued token. `None` for a logout that keeps the version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_version: Option<i64>,
+    /// Tombstone TTL the publisher used, so every node writes a tombstone that
+    /// outlives the tokens it invalidates.
+    ///
+    /// Older nodes omit the field. Subscribers then fall back to
+    /// [`REVOCATION_TOMBSTONE_TTL_SECS`], which keeps the pre-existing
+    /// behaviour during a rolling upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tombstone_ttl_secs: Option<u64>,
 }
 
 pub fn session_cache_key(sid: Uuid) -> String {
@@ -85,12 +114,15 @@ return 0
 /// overwritten with the `revoked` marker so an in-flight `SET ... NX` cannot
 /// resurrect a valid entry. `uver:{user_id}` is compare-and-set to the caller's
 /// version only when it moves the fence forwards; otherwise it is left
-/// untouched. Success does not imply the fence changed.
+/// untouched. Success does not imply the fence changed. `ttl_secs` is the
+/// effective tombstone TTL from [`tombstone_ttl_secs`] (or the event's carried
+/// value) and bounds both writes.
 pub async fn mark_revoked(
     redis: &deadpool_redis::Pool,
     sid: Uuid,
     user_id: Uuid,
     current_version: Option<i64>,
+    ttl_secs: u64,
 ) -> Result<(), AppError> {
     let mut conn = redis
         .get()
@@ -101,7 +133,7 @@ pub async fn mark_revoked(
         .arg(session_cache_key(sid))
         .arg(REVOKED_MARKER)
         .arg("EX")
-        .arg(REVOCATION_TOMBSTONE_TTL_SECS)
+        .arg(ttl_secs)
         .query_async(&mut conn)
         .await;
 
@@ -110,7 +142,7 @@ pub async fn mark_revoked(
             let result: Result<i64, redis::RedisError> = Script::new(MONOTONIC_VERSION_FENCE)
                 .key(user_version_cache_key(user_id))
                 .arg(version)
-                .arg(REVOCATION_TOMBSTONE_TTL_SECS)
+                .arg(ttl_secs)
                 .invoke_async(&mut conn)
                 .await;
             Some(result)
@@ -143,17 +175,19 @@ pub async fn publish_revoke(
     user_id: Uuid,
     reason: &str,
     current_version: Option<i64>,
+    ttl_secs: u64,
 ) -> Result<(), AppError> {
     let event = SessionRevoked {
         sid,
         user_id,
         reason: Some(reason.to_string()),
         current_version,
+        tombstone_ttl_secs: Some(ttl_secs),
     };
     let payload = serde_json::to_vec(&event)
         .map_err(|e| AppError::Internal(format!("Failed to serialize revocation event: {e}")))?;
 
-    let local_result = mark_revoked(redis, sid, user_id, current_version).await;
+    let local_result = mark_revoked(redis, sid, user_id, current_version, ttl_secs).await;
     let publish_result = publish_event(redis, &payload).await;
 
     local_result?;
@@ -295,9 +329,23 @@ async fn apply_event_with_retries(
     let (code, closed) = signal_close(ws_hub, &event).await;
     debug!(code, closed, "closed local sockets after auth:revoke");
 
+    // An event published by an older node carries no TTL; keep the historic
+    // one-day tombstone for it during a rolling upgrade.
+    let ttl_secs = event
+        .tombstone_ttl_secs
+        .unwrap_or(REVOCATION_TOMBSTONE_TTL_SECS);
+
     let mut last_error = None;
     for attempt in 0..=RETRY_DELAYS.len() {
-        match mark_revoked(redis, event.sid, event.user_id, event.current_version).await {
+        match mark_revoked(
+            redis,
+            event.sid,
+            event.user_id,
+            event.current_version,
+            ttl_secs,
+        )
+        .await
+        {
             Ok(()) => {
                 // A later success must not be reported as an exhausted retry.
                 last_error = None;
@@ -381,6 +429,7 @@ mod tests {
                 user_id,
                 reason: Some("logout".to_string()),
                 current_version: None,
+                tombstone_ttl_secs: None,
             },
             &hub,
         )
@@ -442,6 +491,7 @@ mod tests {
                         user_id,
                         reason: Some("logout".to_string()),
                         current_version: None,
+                        tombstone_ttl_secs: None,
                     },
                     &hub,
                 )
@@ -501,6 +551,7 @@ mod tests {
             user_id,
             reason: Some("logout".to_string()),
             current_version: None,
+            tombstone_ttl_secs: None,
         };
 
         let (first_tx, mut first_rx) = tokio::sync::watch::channel(None);
@@ -538,5 +589,54 @@ mod tests {
             .clone()
             .expect("the second sweep must close a socket admitted during retries");
         assert_eq!(4001, signal.code, "logout closes only the session");
+    }
+
+    #[test]
+    fn tombstone_ttl_floors_at_one_day() {
+        for hours in [0, 1, 24] {
+            assert_eq!(
+                REVOCATION_TOMBSTONE_TTL_SECS,
+                tombstone_ttl_secs(hours),
+                "a {hours}h JWT must not shorten the one-day floor"
+            );
+        }
+    }
+
+    #[test]
+    fn tombstone_ttl_follows_longer_jwt_lifetimes() {
+        assert_eq!(172_800, tombstone_ttl_secs(48));
+        assert_eq!(604_800, tombstone_ttl_secs(168));
+    }
+
+    #[test]
+    fn tombstone_ttl_saturates() {
+        assert_eq!(u64::MAX, tombstone_ttl_secs(u64::MAX));
+    }
+
+    /// A node that has not been upgraded publishes no `tombstone_ttl_secs`.
+    /// Subscribers must keep the historic floor for it rather than failing to
+    /// deserialize the event.
+    #[test]
+    fn legacy_event_without_ttl_deserializes() {
+        let legacy = serde_json::json!({
+            "sid": Uuid::nil(),
+            "user_id": Uuid::nil(),
+            "reason": "logout",
+            "current_version": 7,
+        });
+        let event: SessionRevoked =
+            serde_json::from_value(legacy).expect("legacy event must deserialize");
+        assert_eq!(None, event.tombstone_ttl_secs);
+
+        let with_ttl = serde_json::json!({
+            "sid": Uuid::nil(),
+            "user_id": Uuid::nil(),
+            "reason": "logout",
+            "current_version": 7,
+            "tombstone_ttl_secs": 172_800,
+        });
+        let event: SessionRevoked =
+            serde_json::from_value(with_ttl).expect("current event must deserialize");
+        assert_eq!(Some(172_800), event.tombstone_ttl_secs);
     }
 }
