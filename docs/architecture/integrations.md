@@ -31,8 +31,20 @@ These rules are enforced today and apply to any new integration:
   token-regeneration response. GET and list responses omit the token. The v1
   webhook list endpoints still return tokens to any team member; that exposure
   is tracked as a security follow-up in issue #529.
-- **Membership enforcement:** incoming webhooks can only post into channels;
-  file and message access always checks channel membership.
+- **Membership enforcement:** webhook creation is authorized before callback
+  URLs are validated, so a non-member cannot probe the SSRF validator. Team
+  membership is the floor for **channel-scoped** hooks; such a hook additionally
+  requires the channel to exist, to belong to the requested team, and the caller
+  to be a member of it. An empty `channel_id` (what the Mattermost webapp
+  submits) means a team-wide hook. Because a team-wide outgoing hook receives
+  messages from every channel in the team, including private channels its
+  creator may not read, creating one requires one of: system administration
+  (`SYSTEM_MANAGE`), a team `admin`/`owner`/`team_admin` row for that specific
+  team, or the `org_admin` role — including its `admin` alias — for a team in
+  the caller's own organization. `TEAM_MANAGE` alone is not sufficient, because
+  the JWT role is global and both `team_admin` and `org_admin` grant it. Incoming
+  webhooks can only post into channels; file and message access always checks
+  channel membership.
 - **Optional by default:** integrations that depend on external credentials
   are registered only when their configuration is present. The application
   starts normally without them.
