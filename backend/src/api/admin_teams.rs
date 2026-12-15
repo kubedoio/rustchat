@@ -14,7 +14,7 @@ use crate::models::{
     normalize_avatar_url, AddTeamMember, AdminChannelResponse, AdminTeamResponse, CreateChannel,
     TeamMember, TeamMemberResponse, UpdateChannel,
 };
-use crate::repositories::{AdminRepository, ChannelRepository};
+use crate::repositories::{AdminRepository, TeamRepository};
 use crate::services::team_membership::apply_default_channel_membership_for_team_join;
 
 pub fn router() -> Router<AppState> {
@@ -220,11 +220,9 @@ pub async fn remove_team_member(
 ) -> ApiResult<Json<serde_json::Value>> {
     require_admin(&auth)?;
 
-    let repo = AdminRepository::new(&state.db);
-    let channel_ids = ChannelRepository::new(&state.db)
-        .get_user_channel_ids_in_team(user_id, id)
+    let channel_ids = TeamRepository::new(&state.db)
+        .remove_team_member_and_channel_memberships(id, user_id)
         .await?;
-    repo.remove_team_member(id, user_id).await?;
 
     // Revoke WebSocket subscriptions for all team channels and the team itself
     for channel_id in channel_ids {

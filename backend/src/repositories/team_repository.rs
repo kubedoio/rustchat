@@ -189,18 +189,46 @@ impl<'a> TeamRepository<'a> {
         .await
     }
 
-    /// Remove a member from a team.
-    pub async fn remove_team_member(
+    /// Remove a user from a team and from every channel in that team, atomically.
+    ///
+    /// Membership is access, not history: posts and other channel content are
+    /// untouched. Direct and group channels are user-scoped rather than
+    /// team-scoped, so their memberships are left alone even when a legacy row
+    /// records the creator's team id.
+    ///
+    /// Returns the channel ids whose membership was deleted (for post-commit
+    /// WebSocket revocation).
+    pub async fn remove_team_member_and_channel_memberships(
         &self,
         team_id: Uuid,
         user_id: Uuid,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<Vec<Uuid>, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            r#"
+            DELETE FROM channel_members
+            WHERE user_id = $1 AND channel_id IN (
+                SELECT id FROM channels
+                WHERE team_id = $2 AND type NOT IN ('direct', 'group')
+            )
+            RETURNING channel_id
+            "#,
+        )
+        .bind(user_id)
+        .bind(team_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
         sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
             .bind(team_id)
             .bind(user_id)
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(())
+
+        tx.commit().await?;
+
+        Ok(rows.into_iter().map(|row| row.0).collect())
     }
 
     /// Update a team member's role.
@@ -329,29 +357,6 @@ impl<'a> TeamRepository<'a> {
         )
         .fetch_all(self.pool)
         .await
-    }
-
-    /// Remove a user from all channels in a team.
-    /// Returns the channel IDs the user was removed from.
-    pub async fn remove_user_from_team_channels(
-        &self,
-        user_id: Uuid,
-        team_id: Uuid,
-    ) -> Result<Vec<Uuid>, sqlx::Error> {
-        let rows: Vec<(Uuid,)> = sqlx::query_as(
-            r#"
-            DELETE FROM channel_members
-            WHERE user_id = $1 AND channel_id IN (
-                SELECT id FROM channels WHERE team_id = $2
-            )
-            RETURNING channel_id
-            "#,
-        )
-        .bind(user_id)
-        .bind(team_id)
-        .fetch_all(self.pool)
-        .await?;
-        Ok(rows.into_iter().map(|r| r.0).collect())
     }
 }
 
