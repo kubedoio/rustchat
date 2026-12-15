@@ -861,8 +861,9 @@ async fn deactivate_removed_keycloak_groups(
         // same-pool acquires would starve a single-connection pool
         // (the acquire would wait on a connection this task holds).
         let mut revoked = RevokedSubscriptions::default();
+        let mut removed_syncables = Vec::new();
         {
-            let mut conn = state.db.acquire().await?;
+            let mut tx = state.db.begin().await?;
             for (syncable_type, syncable_id) in syncables {
                 let kind = if syncable_type == "team" {
                     SyncableKind::Team
@@ -870,14 +871,18 @@ async fn deactivate_removed_keycloak_groups(
                     SyncableKind::Channel
                 };
                 let cleanup_revocations =
-                    cleanup_unlinked_syncable(&mut conn, group_id, kind, syncable_id).await?;
+                    cleanup_unlinked_syncable(&mut tx, group_id, kind, syncable_id).await?;
                 revoked.merge(cleanup_revocations);
-                emit_group_syncable_event(state, group_id, kind, syncable_id, false).await;
+                removed_syncables.push((kind, syncable_id));
             }
+            tx.commit().await?;
         }
-        // Each cleanup statement above autocommitted on the pooled
-        // connection, so applying now is strictly post-cleanup.
+        // Apply hub unsubscribes only after the cleanup transaction commits;
+        // on failure the transaction rolls back and the next cycle retries.
         revoked.apply(&state.ws_hub).await;
+        for (kind, syncable_id) in removed_syncables {
+            emit_group_syncable_event(state, group_id, kind, syncable_id, false).await;
+        }
 
         let member_rows: Vec<(Uuid, chrono::DateTime<chrono::Utc>)> =
             sqlx::query_as("SELECT user_id, created_at FROM group_members WHERE group_id = $1")
