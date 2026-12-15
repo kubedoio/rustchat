@@ -1,9 +1,10 @@
 //! Token-free API projections for the v1 integration list endpoints.
 //!
-//! Listing incoming or outgoing webhooks is available to any member of the
-//! team, so these responses must not carry the execution token: knowing it is
-//! enough to post as the webhook. The token stays in the create response and in
-//! the owner/full-admin-gated item `GET`.
+//! Listing incoming or outgoing webhooks and slash commands is available to any
+//! member of the team, so these responses must not carry the execution token:
+//! knowing it is enough to post as the webhook or to invoke the command. The
+//! token stays in the create response and in the owner/full-admin-gated item
+//! `GET`.
 //!
 //! The projections live here rather than beside the handlers so
 //! `api::integrations` does not grow past its RI-C05 module-growth budget. Each
@@ -14,7 +15,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::models::{IncomingWebhook, OutgoingWebhook};
+use crate::models::{IncomingWebhook, OutgoingWebhook, SlashCommand};
 
 /// Token-free projection of [`IncomingWebhook`] for list responses.
 ///
@@ -88,6 +89,50 @@ impl From<&OutgoingWebhook> for OutgoingWebhookListItem {
             is_active: webhook.is_active,
             created_at: webhook.created_at,
             updated_at: webhook.updated_at,
+        }
+    }
+}
+
+/// Token-free projection of [`SlashCommand`] for list responses.
+///
+/// Any team member may list the team's slash commands, so the execution token
+/// must not be disclosed here: knowing it is enough to invoke the command. The
+/// creator keeps the token from `create` and the owner/admin-gated `GET`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SlashCommandListItem {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub creator_id: Uuid,
+    pub trigger: String,
+    pub url: String,
+    pub method: String,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub hint: Option<String>,
+    pub icon_url: Option<String>,
+    pub is_active: bool,
+    pub auto_complete: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<&SlashCommand> for SlashCommandListItem {
+    fn from(command: &SlashCommand) -> Self {
+        Self {
+            id: command.id,
+            team_id: command.team_id,
+            creator_id: command.creator_id,
+            trigger: command.trigger.clone(),
+            url: command.url.clone(),
+            method: command.method.clone(),
+            display_name: command.display_name.clone(),
+            description: command.description.clone(),
+            hint: command.hint.clone(),
+            icon_url: command.icon_url.clone(),
+            is_active: command.is_active,
+            auto_complete: command.auto_complete,
+            created_at: command.created_at,
+            updated_at: command.updated_at,
         }
     }
 }

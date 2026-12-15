@@ -13,7 +13,9 @@ use super::integrations_authz::{
     ensure_channel_member, ensure_team_integration_manager, ensure_team_member,
 };
 use super::AppState;
-use crate::api::integrations_views::{IncomingWebhookListItem, OutgoingWebhookListItem};
+use crate::api::integrations_views::{
+    IncomingWebhookListItem, OutgoingWebhookListItem, SlashCommandListItem,
+};
 use crate::auth::policy::permissions;
 use crate::auth::AuthUser;
 use crate::calls::state::{CallState, Participant};
@@ -316,14 +318,16 @@ async fn list_slash_commands(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(query): Query<TeamQuery>,
-) -> ApiResult<Json<Vec<SlashCommand>>> {
+) -> ApiResult<Json<Vec<SlashCommandListItem>>> {
     ensure_team_member(&state, query.team_id, auth.user_id).await?;
 
     let commands = IntegrationRepository::new(&state.db)
         .list_slash_commands_by_team(query.team_id)
         .await?;
 
-    Ok(Json(commands))
+    Ok(Json(
+        commands.iter().map(SlashCommandListItem::from).collect(),
+    ))
 }
 
 async fn create_slash_command(
