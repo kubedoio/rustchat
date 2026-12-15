@@ -21,10 +21,19 @@ manifest OK: 600 routes, 293 overrides (233 enforced, 60 pending E1-T2)
 
 The 60 "pending E1-T2" overrides are `partial` routes with route-level
 `contract_test` entries that `--strict` accepts (0 untested partials and 0
-unsupported success-shaped stubs). Task PRs: T1a/T3 #422, T1b1 #428, T1b2 #431
-(plus #447), T2a #424, T2b #432–#441, #445, #449, #451, #452, #455, #456,
-#461, #463–#472, T4 #420, T5a #425, T5b #469 (migration) + #465 (runtime),
-T6 #421, T7 #423, T8 #433, T9 #427, and CI strict-gate enforcement #475.
+unsupported success-shaped stubs).
+
+Task PRs: T1a/T3 #422, T1b1 #428, T1b2 #431 and #447, T2a #424, T2b #432,
+#434, #435, #436, #437, #438, #440, #441, #443, #444 (the final
+`POST /notifications/ack` 501 conversion and device contract tests landed in
+#461), T4 #420, T5a #425, T5b #469 (migration/templates) and #465 (runtime),
+T6 #421, T7 #423, T8 #433, T9 #427.
+
+Contract-test, validator and follow-up PRs: #442 (bare-literal detector),
+#449, #451, #452, #454, #455, #456, #463, #464, #467, #468, #470, #472, and CI
+strict-gate enforcement #475; #445 (partial-route authorization guards, on an
+E2 branch but listed under E1-T2b in issue #414); #430 fixed the backend image
+build to include the embedded capability manifest.
 
 Post-close authorization and token-exposure hardening merged on
 `prod-safe/E1/*` branches: #530, #535, #538, #542, #544, #545, #546, #547,
@@ -171,11 +180,11 @@ Post-close authorization and token-exposure hardening merged on
 - [x] T1b1 stub route inventory + CI validator (#428)
 - [x] T1b2 contract-test and docs sync (#431, #447)
 - [x] T2a mobile-critical no-ops converted to 501 (#424)
-- [x] T2b all remaining success-shaped stubs converted; `--strict` passes (#432–#441, #445, #449, #451, #452, #455, #456, #461, #463–#472)
+- [x] T2b all remaining success-shaped stubs converted; `--strict` passes (#432, #434, #435, #436, #437, #438, #440, #441, #443, #444; final `POST /notifications/ack` 501 in #461)
 - [x] T3 config/version derived (#422)
 - [x] T4 push id fixed (#420)
 - [x] T5a push preference matrix honoured (#425)
-- [x] T5b notification email enqueued (#469 migration, #465 runtime)
+- [x] T5b notification email enqueued (#469 migration/templates, #465 runtime)
 - [x] T6 member pinning (#421)
 - [x] T7 WS events mapped (#423)
 - [x] T8 posted/thread fidelity (#433)

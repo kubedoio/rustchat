@@ -11,6 +11,24 @@ recover RustChat without guessing.
 `T5a/T5b`, `T7a/T7b`) so each branch stays inside the contract. The approved
 design lives in `plans/E5-implementation-plan.md`.
 
+## Status
+
+**Complete — issue [#418](https://github.com/kubedoio/rustchat/issues/418)
+closed 2026-12-14; P6 evidence delivered and shipped in `v0.6.0`.**
+
+All E5 tasks are merged. The published `v0.6.0` release (tag `c6346d00`,
+release run `49339881517`) carries the P6 evidence: multi-arch images scanned
+per platform, keyless-signed with SPDX/SLSA attestations, digest-bound tags,
+`Restore Evidence (P006)` passed on the exact tag, and a release dry run
+rehearsed the same pipeline without publishing. See
+[`docs/development/ci-gates.md`](../../../development/ci-gates.md) and
+[`docs/operations/runbook-verification.md`](../../../operations/runbook-verification.md).
+
+Merge map from issue #418: T1a #500, T1b #502, T2a #503, T2b #512, T3a1a #501,
+T3a1b #504, T6 #499; T3a2 (#505), T3b (#510), T4 (#506), T5a (#507), T5b
+(#508), T7a (#509) and T7b (#511) landed together in integration PR #517.
+The manual full-stack gates in #259 remain unevidenced and are tracked there.
+
 ## Tasks
 
 ### E5-T1a — Production Compose images and hardening checker
@@ -241,18 +259,18 @@ design lives in `plans/E5-implementation-plan.md`.
 
 ## Exit checklist
 
-- [ ] T1a prod compose images + checker
-- [ ] T1b compose validation/smoke + docs
-- [ ] T2a image scan + secret scan gated
-- [ ] T2b signed/attested images and dry-run
-- [ ] T3a1a request correlation (HTTP/WS)
-- [ ] T3a1b OTLP + outbox job correlation
-- [ ] T3a2 RED metrics authenticated
-- [ ] T3b alerts/dashboards/SLOs
-- [ ] T4 maintenance-window upgrade + rollback rehearsed
-- [ ] T5a DB+object restore drill
-- [ ] T5b RPO/RTO documented
-- [x] T6 Helm decision executed (not planned; Compose-only, 2026-12-13)
-- [ ] T7a runbook/admin docs corrected
-- [ ] T7b runbook verified + evidence
-- [ ] P6 gate demonstrated
+- [x] T1a prod compose images + checker (#500)
+- [x] T1b compose validation/smoke + docs (#502)
+- [x] T2a image scan + secret scan gated (#503)
+- [x] T2b signed/attested images and dry-run (#512)
+- [x] T3a1a request correlation (HTTP/WS) (#501)
+- [x] T3a1b OTLP + outbox job correlation (#504)
+- [x] T3a2 RED metrics authenticated (#505, landed in #517)
+- [x] T3b alerts/dashboards/SLOs (#510, landed in #517)
+- [x] T4 maintenance-window upgrade + rollback rehearsed (#506, landed in #517)
+- [x] T5a DB+object restore drill (#507, landed in #517)
+- [x] T5b RPO/RTO documented (#508, landed in #517)
+- [x] T6 Helm decision executed (not planned; Compose-only, 2026-12-13; #499)
+- [x] T7a runbook/admin docs corrected (#509, landed in #517)
+- [x] T7b runbook verified + evidence (#511, landed in #517; `docs/operations/runbook-verification.md`)
+- [x] P6 gate demonstrated (shipped in v0.6.0; issue #418 closed 2026-12-14)
