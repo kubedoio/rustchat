@@ -35,6 +35,10 @@ These rules are enforced today and apply to any new integration:
     return it only to the hook's creator or a caller with `ADMIN_FULL` (a
     full system admin; org and team admins do not qualify). The v1 list
     endpoints return token-free projections.
+  - The **v1** slash-command create response returns the token to the creator,
+    and `GET /api/v1/commands/{id}` returns it only to the command's creator or
+    a caller with `ADMIN_FULL`. `GET /api/v1/commands?team_id=...` returns a
+    token-free projection to any team member.
 - **Membership enforcement:** webhook creation is authorized before callback
   URLs are validated, so a non-member cannot probe the SSRF validator.
   - **v1** creation requires team membership for both hook kinds. A
