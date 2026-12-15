@@ -246,9 +246,10 @@ fn strong_password() -> String {
     format!("New-{}!", Uuid::new_v4().simple())
 }
 
-/// Fails the default policy (uppercase and number requirements).
-fn weak_password() -> &'static str {
-    "weakpass"
+/// Fails the default policy (missing the required uppercase character) while
+/// staying unique per call, so it is not a reusable credential literal.
+fn weak_password() -> String {
+    format!("weak-{}", Uuid::new_v4().simple())
 }
 
 #[tokio::test]
@@ -479,7 +480,8 @@ async fn v4_self_change_rejects_weak_password_without_mutation() {
     let active_before = active_session_count(&app, member.id).await;
 
     let weak = weak_password();
-    let response = v4_change_password(&app, &acting, member.id, Some(&member.password), weak).await;
+    let response =
+        v4_change_password(&app, &acting, member.id, Some(&member.password), &weak).await;
 
     // `AppError::Validation` maps to 422 in v4; a policy rejection is a client
     // error, never a server failure.
@@ -510,7 +512,7 @@ async fn v4_self_change_rejects_weak_password_without_mutation() {
     );
     assert_eq!(
         401,
-        v4_login_response(&app, &member.email, weak)
+        v4_login_response(&app, &member.email, &weak)
             .await
             .status()
             .as_u16(),
@@ -538,7 +540,7 @@ async fn v4_self_change_checks_current_password_before_policy() {
         &acting,
         member.id,
         Some("definitely-wrong"),
-        weak_password(),
+        &weak_password(),
     )
     .await;
 
@@ -578,7 +580,7 @@ async fn v4_admin_reset_rejects_weak_password_without_mutation() {
     let active_before = active_session_count(&app, target.id).await;
 
     let weak = weak_password();
-    let response = v4_change_password(&app, &admin_token, target.id, None, weak).await;
+    let response = v4_change_password(&app, &admin_token, target.id, None, &weak).await;
     assert_eq!(422, response.status().as_u16());
 
     assert_eq!(
@@ -611,7 +613,7 @@ async fn v4_admin_reset_rejects_weak_password_without_mutation() {
     );
     assert_eq!(
         401,
-        v4_login_response(&app, &target.email, weak)
+        v4_login_response(&app, &target.email, &weak)
             .await
             .status()
             .as_u16(),
