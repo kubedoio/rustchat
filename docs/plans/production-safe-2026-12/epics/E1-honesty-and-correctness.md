@@ -7,6 +7,29 @@ bugs, and make the capability surface machine-checkable.
 derived; fixed bugs have regression tests.
 **Target:** 3 weeks.
 
+## Status
+
+**Complete — issue [#414](https://github.com/kubedoio/rustchat/issues/414) closed 2026-12-13.**
+
+All E1 tasks and the P1 gate are merged and enforced in CI. The strict capability
+check passes at this revision:
+
+```text
+$ python3 tools/mm-compat/validate_capabilities.py --strict
+manifest OK: 600 routes, 293 overrides (233 enforced, 60 pending E1-T2)
+```
+
+The 60 "pending E1-T2" overrides are `partial` routes with route-level
+`contract_test` entries that `--strict` accepts (0 untested partials and 0
+unsupported success-shaped stubs). Task PRs: T1a/T3 #422, T1b1 #428, T1b2 #431
+(plus #447), T2a #424, T2b #432–#441, #445, #449, #451, #452, #455, #456,
+#461, #463–#472, T4 #420, T5a #425, T5b #469 (migration) + #465 (runtime),
+T6 #421, T7 #423, T8 #433, T9 #427, and CI strict-gate enforcement #475.
+
+Post-close authorization and token-exposure hardening merged on
+`prod-safe/E1/*` branches: #530, #535, #538, #542, #544, #545, #546, #547,
+#552.
+
 ## Tasks
 
 ### E1-T1a — Capability manifest core
@@ -144,17 +167,17 @@ derived; fixed bugs have regression tests.
 
 ## Exit checklist
 
-- [ ] T1a manifest core + derived `/config/client` and version
-- [ ] T1b1 stub route inventory + CI validator
-- [ ] T1b2 contract-test and docs sync
-- [ ] T2a mobile-critical no-ops converted to 501
-- [ ] T2b all remaining success-shaped stubs converted; `--strict` passes
-- [ ] T3 config/version derived
-- [ ] T4 push id fixed
-- [ ] T5a push preference matrix honoured
-- [ ] T5b notification email enqueued
-- [ ] T6 member pinning
-- [ ] T7 WS events mapped
-- [ ] T8 posted/thread fidelity
-- [ ] T9 docs truthful
-- [ ] P1 gate demonstrated in CI
+- [x] T1a manifest core + derived `/config/client` and version (#422)
+- [x] T1b1 stub route inventory + CI validator (#428)
+- [x] T1b2 contract-test and docs sync (#431, #447)
+- [x] T2a mobile-critical no-ops converted to 501 (#424)
+- [x] T2b all remaining success-shaped stubs converted; `--strict` passes (#432–#441, #445, #449, #451, #452, #455, #456, #461, #463–#472)
+- [x] T3 config/version derived (#422)
+- [x] T4 push id fixed (#420)
+- [x] T5a push preference matrix honoured (#425)
+- [x] T5b notification email enqueued (#469 migration, #465 runtime)
+- [x] T6 member pinning (#421)
+- [x] T7 WS events mapped (#423)
+- [x] T8 posted/thread fidelity (#433)
+- [x] T9 docs truthful (#427)
+- [x] P1 gate demonstrated in CI (#475)

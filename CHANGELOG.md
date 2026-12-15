@@ -8,7 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
-- Soft-deleting a user now revokes every session, bumps `token_version` and publishes the `auth:revoke` version fence in the same transaction as the deletion, mirroring admin deactivation. Previously a deleted user's cached token or open WebSocket could keep working for up to the 60-second auth-cache TTL. The delete response also returns the new `token_version`.
+- Soft-deleting a user now revokes every session, bumps `token_version` and publishes the `auth:revoke` version fence in the same transaction as the deletion, under the shared admin guard/advisory lock with last-active-admin protection, mirroring admin deactivation. Previously a deleted user's cached token or open WebSocket could keep working for up to the 60-second auth-cache TTL. The delete response also returns the committed `token_version`. (#525)
+- Revocation hardening: the Redis tombstone TTL is now derived from `jwt_expiry_hours`, so a tombstone cannot expire before a longer-lived JWT; revoked WebSockets are closed before Redis eviction retries (with a post-retry sweep) so a slow Redis no longer delays the authoritative close. (#548, #532)
+- The v4 user password endpoint now enforces the configured password policy before hashing or mutating password, token version, sessions or audit state, matching the v1/registration/reset paths. (#531)
+- Role, team, group and OIDC role-sync changes now revoke affected access: v4 system role changes bump `token_version` and revoke all sessions transactionally; OIDC role-sync role changes revoke sessions and session issuance signs the current database role; removing a team member removes their team channel memberships (direct/group channel membership is unaffected); group-sync revocation removes non-DM channel memberships and unsubscribes live WebSocket scopes after transactional cleanup. (#551, #554, #549, #556, #557)
+- Webhook and slash-command authorization and token-exposure fixes: v1/v4 webhook creation requires the appropriate team/channel membership or scoped team administration; command execution authorizes the target channel and team (including `/join` and custom commands); outgoing webhook delivery checks the creator's current access; v4 webhook create responses return the execution token once while GET/list/update omit it; v1 webhook lists and slash-command lists omit tokens; v1 slash-command and bot creation are authorized. (#530, #535, #538, #542, #544, #545, #546, #547, #552)
+
+### Fixed
+- v4 incoming and outgoing webhook create responses (and outgoing token regeneration) now include the execution token once, matching Mattermost, while GET/list/update never expose credentials; creating an incoming webhook for an unknown or soft-deleted channel returns 404 instead of 500. (#530, #547, #542)
+- The composer reload E2E test now waits for the server acknowledgement before reloading, avoiding an aborted in-flight POST that intermittently failed the live-stack suite. (#527)
+
+### Changed
+- Architecture, integration and security-model documentation now describes the shared membership lifecycle cleanup, session/role/group revocation behaviour, derived tombstone TTL, and one-time webhook token semantics.
+- Added an explicit RI-C05 module-growth exception for the cohesive admin soft-delete/session-revocation transaction, covered by the admin revocation integration suite.
 
 ## [0.6.1] - 2026-12-14
 

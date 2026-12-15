@@ -8,6 +8,15 @@
 **Adopted design:** `docs/plans/2026-09-29-tier3-durable-realtime-replay-design.md` §3.
 **Target:** 7 weeks.
 
+## Status (2026-12-15)
+
+**In progress — issue [#416](https://github.com/kubedoio/rustchat/issues/416) remains open.**
+
+T1–T7 are merged. P3 remains open pending the 24-hour staging burn-in with
+`REALTIME_REPLAY_ENABLED=true` on the `v0.6.1` baseline, covering reconnect,
+restart, Redis-outage, node-kill and forced-gap scenarios plus the replay
+metrics/alerts. The flag stays off by default until that evidence exists.
+
 ## Tasks
 
 ### E3-T1 — Replay schema

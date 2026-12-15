@@ -7,6 +7,38 @@
 **Contract:** [identity-session](../contracts/identity-session.md).
 **Target:** 5 weeks.
 
+## Status (2026-12-15)
+
+**In progress — issue [#415](https://github.com/kubedoio/rustchat/issues/415) remains open.**
+
+E2-T1 through E2-T7 are merged. E2-T8's flag is documented (default `off`,
+startup summary, configuration docs) but **staging enablement and the P2
+evidence are pending**, so E2-T8 and P2 stay open.
+
+Merged task references:
+
+- T1 schema: #426
+- T2 JWT claims, validation middleware and cache: #446
+- T3 login/logout/password-change wiring: #448, #450, #453 (v4 password
+  policy follow-up #531)
+- T4 session management endpoints: #458
+- T5 personal access tokens: #460, #474, #471
+- T6 WebSocket revalidation and force-close: #473, #477, #478; close before
+  eviction retries #532
+- T7 admin triggers and audit: #459; soft-delete revocation and serialized
+  last-admin guard #525
+
+Additional revocation hardening merged on 2026-12-15: derived revocation
+tombstone TTL from `jwt_expiry_hours` (#548), team-removal channel membership
+revocation (#549), v4 system role-change revocation (#551), OIDC role-sync
+revocation (#554), group-sync team channel revocation (#556), and live
+WebSocket unsubscribe on group-sync revocation (#557).
+
+Documented residuals: **no `user_sessions` cleanup worker** and **no IP capture
+at issuance** (needs a migration and its own review, deferred but not dropped).
+Previously documented gaps now resolved: v4 password policy enforcement (#531),
+fixed 24h tombstone TTL (#548), and close-before-eviction retries (#532).
+
 ## Tasks
 
 ### E2-T1 — Schema: sessions, token version, personal tokens
@@ -79,12 +111,12 @@
 
 ## Exit checklist
 
-- [ ] T1 schema merged
-- [ ] T2 validation live behind flag
-- [ ] T3 login/logout/password wiring
-- [ ] T4 sessions API real
-- [ ] T5 personal tokens real
-- [x] T6 WS revocation enforced (#473, #477, #478)
-- [ ] T7 admin triggers + audit
-- [ ] T8 flag documented and enabled in staging
-- [ ] P2 gate demonstrated (HTTP ≤1s, WS ≤5s)
+- [x] T1 schema merged (#426)
+- [x] T2 validation live behind flag (#446)
+- [x] T3 login/logout/password wiring (#448, #450, #453; v4 policy #531)
+- [x] T4 sessions API real (#458)
+- [x] T5 personal tokens real (#460, #474, #471)
+- [x] T6 WS revocation enforced (#473, #477, #478; close-before-eviction #532)
+- [x] T7 admin triggers + audit (#459; soft delete #525)
+- [ ] T8 flag documented and enabled in staging — flag documented (default `off`); staging enablement and P2 evidence pending
+- [ ] P2 gate demonstrated (HTTP ≤1s, WS ≤5s) — pending staging evidence

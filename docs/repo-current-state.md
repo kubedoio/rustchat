@@ -1,8 +1,8 @@
 # Repo Current State
 
-**Last updated:** 2026-12-06<br>
-**Snapshot revision:** `0c353cc4` (2026-12-06, tag `v0.5.1`)<br>
-**Version:** v0.5.1 (published 2026-12-06)
+**Last updated:** 2026-12-15<br>
+**Snapshot revision:** `026fb70d` (2026-12-15, after tag `v0.6.1`)<br>
+**Version:** v0.6.1 (latest published release `v0.6.1`, 2026-12-14)
 
 > This is a point-in-time snapshot, not a live status page. Statements below
 > describe the repository at the snapshot revision unless they explicitly
@@ -12,16 +12,17 @@
 
 ## 1. Version
 
-**Current source version:** v0.5.1
+**Current source version:** v0.6.1
 
-> **Note:** The latest *published* GitHub release is `v0.5.1` (2026-12-06),
-> tagged from `0c353cc4`. A `v0.5.0` tag exists (with `v0.5.0-rc.*`
-> prerelease tags) but no `v0.5.0` GitHub Release was published; its release
-> run was cancelled during the backend image build, so no backend `0.5.0`
-> image exists. The `v0.5.1` release publishes all three service images and
-> owns the `0.5` and `latest` aliases. Manual full-stack gates tracked in
-> issue #259 (clean Compose install, smoke test, OIDC, WebSocket
-> reconnect/resync) remain unevidenced for this release.
+> **Note:** The latest *published* GitHub release is `v0.6.1` (2026-12-14),
+> signed tag `v0.6.1` -> `6f9ab9f3`. The release attaches
+> `image-digests-0.6.1.txt`, three SPDX SBOMs, and the tag signing public key.
+> `v0.6.0` (2026-12-14) and `v0.5.1` (2026-12-06) were previously published;
+> the `v0.5.0` tag exists but no `v0.5.0` GitHub Release was published.
+> Manual full-stack release gates tracked in issue #259 (clean Compose install,
+> smoke test, OIDC/Keycloak login, WebSocket reconnect/resync, backup/restore
+> smoke) remain unevidenced for `v0.6.1`. Moving-alias promotion status
+> (`main`/`nightly`) is tracked separately and is not asserted by this snapshot.
 
 Version is synchronized across these release surfaces:
 - `VERSION`
@@ -79,8 +80,19 @@ See:
 
 ## 4. Compatibility Status
 
-- **Mobile-critical endpoints:** 41/41 previously tracked endpoints implemented
-- **Last compatibility audit recorded:** 2026-05-22
+- **Capability manifest command:**
+  `python3 tools/mm-compat/validate_capabilities.py --strict` passes:
+  `manifest OK: 600 routes, 293 overrides (233 enforced, 60 pending E1-T2)`.
+  The 60 pending overrides are `partial` routes with route-level `contract_test`
+  entries; `--strict` accepts them (0 untested partials and 0 unsupported
+  success-shaped stubs).
+- **Manifest-driven honesty:** `GET /api/v4/config/client` derives feature
+  booleans from the capability manifest and `MM_VERSION` follows
+  `mm_compat_version`; unsupported feature families are advertised disabled
+  (ADR-010).
+- **Last hand-recorded compatibility audit:** 2026-05-22. Live coverage is
+  defined by `backend/compat/capabilities.json` and the generated compatibility
+  matrix rather than hand-typed totals.
 - **Notes:** `POST /api/v4/emoji` and `POST /api/v4/posts/search` are implemented. Post search is currently a pragmatic `ILIKE` implementation, not full Mattermost advanced search parity.
 
 For details see `docs/compatibility-scope.md`.
@@ -91,14 +103,17 @@ For details see `docs/compatibility-scope.md`.
 
 | Gap | Area | Priority |
 |---|---|---|
-| Manual full-stack release gates for v0.5.1 (clean Compose install, smoke test, OIDC, WebSocket reconnect/resync) are not yet evidenced — tracked in [#259](https://github.com/kubedoio/rustchat/issues/259) | release validation | Hardening |
-| ~~Required/authoritative CI and live repository protections need convergence and evidence~~ — resolved (RI-C01/C02). Note: the merge gate was found missing on 2026-09-28 re-verification and re-applied the same day; the verifier passed at that time. The RI-C06 set (`Backend Integration Tests`, `Compatibility Complete` added) was applied on 2026-12-13 and `scripts/verify-protection.sh` passes against the live repository | governance/release | P0 |
+| Manual full-stack release gates for v0.6.1 (clean Compose install, smoke test, OIDC/Keycloak, WebSocket reconnect/resync, backup/restore smoke) are not yet evidenced — tracked in [#259](https://github.com/kubedoio/rustchat/issues/259) | release validation | Hardening |
+| Moving-alias promotion (`main`/`nightly`) is tracked separately from release publication and is not verified in this snapshot | release promotion | Hardening |
+| ~~Required/authoritative CI and live repository protections need convergence and evidence~~ — resolved (RI-C01/C02). Note: the merge gate was found missing on 2026-09-28 re-verification and re-applied the same day; the verifier passed at that time. The required-check set (`Backend Integration Tests`, `Compatibility Complete` added) was applied on 2026-12-13 and `scripts/verify-protection.sh` passes against the live repository | governance/release | P0 |
 | ~~Promoted artifact publication must be tied to complete release/security gates~~ — resolved (RI-C03 promotion gate) | release | P0 |
+| Repository integrity: P001–P005 are merged; P006 migration/restore evidence is wired into CI and the release gate (`Migration Matrix`, `Restore Evidence (P006)` with DB+object round trip); P007 Buzz deterministic compatibility is planned and not yet enforced; P008 final convergence report is not recorded. | governance/release | Incremental hardening |
+| Production-safe E2: T8 `AUTH_SESSION_ENFORCEMENT` staging enablement and P2 evidence pending; strict enforcement is off by default. Documented residuals: no `user_sessions` cleanup worker and no IP capture at issuance | identity/sessions | Hardening |
+| Production-safe E3: durable replay is merged behind `REALTIME_REPLAY_ENABLED` (default `false`); the 24-hour staging burn-in with replay enabled (P3) is not evidenced | realtime | Hardening |
+| Production-safe E6: mobile light client has not started; depends on E2/P2 and E3/P3 staging evidence | mobile/compat | Program next |
 | Compliance export is not implemented and is now explicitly labeled as such in the admin UI (no phantom export button); audit-dashboard JSON export fixed (two defects: the download was `{}` because a Blob was passed to `JSON.stringify`, and the request 400'd because raw filter values — empty-string params, bare `yyyy-MM-dd` dates — violated the backend `AuditLogQuery` contract; both fixed via a shared param builder with a wire-format regression test); audit dashboard relabeled honestly as "Membership Policy Audit" (its summary/failure widgets and log table all read `auto_membership_policy_audit` — membership-policy sync runs; the system audit log has its own view). A system-wide audit summary would be a new feature | admin | compliance export feature is Phase 2 |
-| Realtime replay durability and graceful WebSocket shutdown | realtime | Hardening |
 | Direct SQL persistence in API handlers: baselined and guarded (RI-C04); bounded migration ongoing | backend architecture | Incremental hardening |
 | Large backend modules: baselined and guarded (RI-C05); targeted decomposition ongoing | maintainability | Incremental hardening |
-| Release upgrade evidence does not yet cover the full supported migration/recovery matrix (P006) | database/release | Hardening |
 | Advanced post search semantics beyond simple `ILIKE` | compat/search | Phase 2 |
 | Plugin upload/install/enable/disable/remove flows are compatibility stubs | compat/plugins | Phase 2 |
 | LDAP and SAML v4 endpoints are compatibility stubs | compat/enterprise | Phase 2 |
@@ -112,7 +127,11 @@ The repository-integrity work is specified in
 
 | Phase | Description | Date |
 |---|---|---|
-| v0.5.1 release | Published GitHub Release with multi-arch backend/frontend/push-proxy images, digest record, and SPDX SBOMs; fixed yanked `pin-project-lite` and dev-only `cross-spawn` advisories; hardened release version/lockfile checks | 2026-12 |
+| Post-v0.6.1 security hardening | Revocation and authorization fixes: soft-delete session revocation, derived tombstone TTL, close-before-eviction retries, v4 password-policy enforcement, role/team/group/OIDC-sync revocation including WebSocket unsubscribe, v1/v4 webhook and slash-command token-exposure/authz fixes | 2026-12 |
+| v0.6.0 / v0.6.1 releases | v0.6.0 production-readiness release (sessions/PATs, feature-flagged durable replay, capability manifest, verification gates, operability/supply chain); v0.6.1 patch with Compose env-forwarding, 45-minute gate wait budget, configuration-doc and executable-docs fixes; signed tags, digest records, SPDX SBOMs | 2026-12 |
+| Production-safe E1 + E4 | Honest 501s and manifest-derived `/config/client`, push preferences/email, member pinning, WS event mapping, posted/thread fidelity; required integration/contract/E2E gates, release migration matrix, backup/restore and P5 evidence (#414, #417 closed 2026-12-13) | 2026-12 |
+| Production-safe E5 | Compose image hardening, scan/sign/attest pipeline, RED metrics/OTLP/alerts/SLOs, upgrade/rollback rehearsal, DB+object DR drill, runbook/executable-docs checker; P6 shipped in v0.6.0 (#418 closed 2026-12-14) | 2026-12 |
+| v0.5.1 release | Published GitHub Release (2026-12-06) with multi-arch backend/frontend/push-proxy images, digest record, and SPDX SBOMs; fixed yanked `pin-project-lite` and dev-only `cross-spawn` advisories; hardened release version/lockfile checks | 2026-12 |
 | Gap-closure Tier 2 (M4–M7b) + operational fixes | CSP Report-Only header (#318), backend-integration PR gate (#319), frontend unit tests + test:coverage thresholds (#321–#324, #328), a2a governance cleanup + ADR-007 (#335), WebSocketManager deletion + calls/config store migrations (#325, #327, #334); undici override bump (#329), promotion-gate wait mode (#330), ghost-reconnect fix closing #320 (#331) | 2026-09 |
 | Repository integrity P001 | Authoritative green-main/security aggregates, promotion-gated artifacts, verified protection, dependency fixes | 2026-09 |
 | Repository integrity P002 | Live GitHub protection verified + documented (RI-C02) | 2026-09 |

@@ -8,36 +8,60 @@ be updated as priorities evolve.
 > self-hosted collaboration product. It is not yet production-ready for all
 > organizations.
 
-## Current Phase — Production-Readiness and Repository Integrity
+## Current Phase — Production-safe (2026-12) and v0.6.x
 
-**Theme**: Close the known production blockers, make repository/release signals
-authoritative, and publish the pending `v0.5.1` release as a normal continuing
-RustChat release.
+**Theme**: Make RustChat safe to run as a real team's communication system and
+make the production-safe gates demonstrable on the published `v0.6.1` baseline
+(latest release, 2026-12-14). Manual full-stack release gates tracked in
+[#259](https://github.com/kubedoio/rustchat/issues/259) remain unevidenced;
+moving-alias promotion is tracked separately.
 
 Priorities:
 
+- [x] **E1 — Honesty and correctness** (issue #414 closed 2026-12-13) —
+      capability manifest with strict CI validation
+      (`validate_capabilities.py --strict` passes), honest 501s and
+      manifest-derived `/config/client`, push preference/email delivery, member
+      pinning, WebSocket event mapping, posted/thread fidelity, and docs truth
+      pass; P1 gate enforced in CI (#475).
+- [x] **E4 — Verification gates** (issue #417 closed 2026-12-13) — required
+      integration, compatibility contract and live-backend E2E checks; release
+      migration matrix; backup/restore evidence; unowned ignored tests removed;
+      P5 evidence recorded in `docs/development/ci-gates.md`.
+- [x] **E5 — Operability and supply chain** (issue #418 closed 2026-12-14) —
+      Compose image hardening, scan/sign/attest release pipeline,
+      metrics/traces/alerts/SLOs, upgrade/rollback rehearsal, DB+object DR
+      drill, and runbook/executable-docs checker; P6 shipped in `v0.6.0`.
+- [~] **E2 — Revocable identity and sessions** (issue #415 open) — T1–T7
+      merged (durable sessions, personal tokens, WebSocket revocation and
+      force-close, admin/session revocation). T8's enforcement flag is
+      documented, but staging enablement and P2 evidence remain pending.
+      Documented residuals: no `user_sessions` cleanup worker and no IP capture
+      at issuance. Post-close fixes merged for soft-delete revocation, derived
+      tombstone TTL, close-before-eviction retries, v4 password-policy
+      enforcement, and role/team/group/OIDC-sync revocation including
+      WebSocket unsubscribe.
+- [~] **E3 — Durable realtime delivery** (issue #416 open) — T1–T7 merged
+      behind `REALTIME_REPLAY_ENABLED` (default `false`): replay schema,
+      writer/resume, `resync_required`, compaction, fan-out scoping and
+      failure-injection suite. P3 remains open pending the 24-hour staging
+      burn-in with replay enabled.
+- [ ] **E6 — Mobile light client** (issue #419 open) — next; not started.
+      Depends on E2/P2 and E3/P3 staging evidence; P4 pending.
 - [~] **Repository integrity hardening** — Implement
       [ADR-006](docs/adr/ADR-006-repository-integrity-and-maintainability.md):
-      authoritative green-main/security aggregation, verified artifact
-      promotion, GitHub protection, release-tag enforcement, and bounded
-      maintainability guards. — **In progress:** P001–P005 (green-main gates,
-      verified protection, persistence-boundary guard, module-growth guard,
-      docs/repository hygiene) are merged; P006 (migration/recovery evidence),
-      P007 (Buzz compatibility record), and P008 (release verdict) remain.
-- [ ] **Publish v0.5.1** — Version metadata is already at `0.5.1` in source;
-      validate release gates (backend, frontend, push-proxy, Docker Compose,
-      migration/recovery evidence, smoke tests) and publish the tagged release.
-      (A `v0.5.0` tag exists but no `v0.5.0` GitHub Release has been published;
-      the latest published release is `v0.4.1`.)
-- [ ] **Realtime durability** — Durable event replay/outbox for reconnecting
-      clients, graceful WebSocket shutdown, and explicit resync signaling
-      instead of silent event drops.
-- [ ] **Authorization completeness** — Close remaining membership-revocation
-      and scheduled-post authorization gaps.
-- [ ] **Audit and observability** — Broaden audit-log coverage beyond the
-      current minimal set and keep readiness/migration state accurate.
-- [ ] **Message validation and pagination** — `client_msg_id` idempotency,
-      cursor pagination on hot channel-history paths.
+      P001–P005 (green-main gates, verified protection, persistence-boundary
+      guard, module-growth guard, docs/repository hygiene) are merged. P006
+      migration/restore evidence is wired into CI and the release gate
+      (including the release DB+object restore drill); P007 (Buzz deterministic
+      compatibility) remains planned and not enforced, and P008 (final
+      convergence report) is not recorded.
+- [ ] **Manual release validation (#259)** — clean Docker Compose install, smoke
+      flow (user, team, channel, message, file, thread, reaction), OIDC/Keycloak
+      login, WebSocket reconnect/resync, and backup/restore smoke remain
+      unevidenced for `v0.6.1`; moving-alias promotion is checked separately.
+- [x] **v0.6.x releases** — `v0.6.0` and `v0.6.1` published 2026-12-14 with
+      signed tags, digest records, and SPDX SBOMs (`v0.6.1` is latest).
 - [x] **Rate limiting coverage** — File upload and search endpoints (wired: `upload_ip_rate_limit` and `websocket_ip_rate_limit` in `backend/src/api/v4/mod.rs`, `search_ip_rate_limit` in `backend/src/api/search.rs`; the Redis-backed service tests in `backend/tests/test_rate_limiting.rs` cover the limiting service — endpoint-level middleware tests are not yet present).
 - [x] **Defects** — Resolve the open compliance-export and audit-dashboard
       bugs honestly (working behavior or explicitly unsupported).
@@ -62,15 +86,14 @@ Priorities:
 - [x] **Module growth control** — Add responsibility/growth baselines and
       decompose only the highest-value oversized modules. (RI-C05 active;
       pilot: `backend/src/services/posts.rs`.)
-- [ ] **Test coverage** — Expand backend integration tests and frontend E2E
+- [~] **Test coverage** — E4 made backend integration, compatibility contract
+      and live-backend E2E checks merge-required; E6 will add mobile journey
       coverage.
-- [ ] **Migration upgrade matrix** — Prove empty→latest and latest published
-      stable→latest upgrades with application readiness evidence.
-      (Scope note: CI already proves schema convergence continuously —
-      empty→HEAD and latest-published-stable→HEAD via
-      `scripts/migration-matrix.sh`, see `docs/development/ci-gates.md`.
-      What remains open is the release-grade matrix with full application
-      readiness evidence, per `docs/repo-current-state.md`.)
+- [x] **Migration upgrade matrix** — CI proves empty→HEAD and
+      latest-published-stable→HEAD convergence with readiness checks
+      (`Migration Matrix` / `scripts/migration-matrix.sh`); release
+      `Restore Evidence (P006)` proves the DB+object restore on the exact tag
+      (passed on the `v0.6.0` release). See `docs/development/ci-gates.md`.
 - [x] **Backup & restore** — Documented and tested data protection procedures.
       (Documented: docs/operations/runbook.md "Backup Procedures" and
       "Restore Procedure and Verification". Tested: the CI **Backup Restore**
@@ -79,9 +102,12 @@ Priorities:
       identical schema objects, sqlx migration bookkeeping, row counts,
       content checksums, and referential integrity. Production backup
       scheduling remains operator-side.)
-- [ ] **Observability** — Structured metrics, health checks, and alerting
-      guides.
-- [ ] **Search improvements** — Better indexing, filtering, and performance.
+- [x] **Observability** — E5 delivered RED metrics with authenticated
+      `/metrics`/`/stats`, optional OTLP trace export with request/outbox
+      correlation, Prometheus alert rules, a Grafana dashboard and SLO/error
+      budget documentation (`docs/operations/slo.md`).
+- [ ] **Search improvements** — Better indexing, filtering, and performance
+      beyond the current pragmatic `ILIKE` post search.
 
 ## Integration Ecosystem
 
@@ -119,6 +145,8 @@ To set clear expectations, the following are not on the current roadmap:
 - Native desktop or mobile apps (we target Mattermost mobile app
   compatibility instead)
 - Commercial plugin marketplace
+- Kubernetes/Helm deployment (Compose is the only supported deployment path;
+  decision 2026-12-13)
 - Replacing the RustChat backend, frontend, or data model with any external
   collaboration system
 
@@ -135,6 +163,8 @@ explicitly changed by a future ADR.
 
 | Date | Milestone |
 |------|-----------|
+| 2026-12 | Production-safe E1/E4/E5 — capability manifest, honest compatibility surface, verification gates, operability and signed supply chain |
+| 2026-12 | v0.6.0 and v0.6.1 releases — revocable sessions, feature-flagged durable replay, signed/attested images, digest records and SPDX SBOMs |
 | 2026-09 | Runtime/bootstrap architecture cleanup — single AppState, supervised workers, typed runtime composition |
 | 2026-09 | Buzz phase-1 external integration — optional outbound bridge with durable outbox and isolated failure semantics |
 | 2026-06 | AI Agents & Ecosystem — agent runtime, RAG with pgvector, Tavily tools, analytics and feedback |

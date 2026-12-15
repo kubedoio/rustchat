@@ -7,6 +7,14 @@
 **Contract:** [mobile-light-client](../contracts/mobile-light-client.md).
 **Target:** 5 weeks after E2/E3 land.
 
+## Status (2026-12-15)
+
+**Not started — issue [#419](https://github.com/kubedoio/rustchat/issues/419) remains open.**
+
+All tasks E6-T1 through E6-T8 and the P4 gate are pending. E6 depends on E2
+(staging enablement/P2) and E3 (24-hour staging burn-in/P3), both of which are
+still awaiting staging evidence.
+
 ## Tasks
 
 ### E6-T1 — Mobile journey contract tests
