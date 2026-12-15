@@ -19,7 +19,7 @@ mod common;
 
 struct Session {
     token: String,
-    user_id: Uuid,
+    account_id: Uuid,
 }
 
 struct Fixture {
@@ -61,7 +61,7 @@ async fn register_and_login(app: &TestApp, org: Uuid, label: &str, role: &str) -
         "registration should succeed"
     );
 
-    let user_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+    let account_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
         .bind(&email)
         .fetch_one(&app.db_pool)
         .await
@@ -70,7 +70,7 @@ async fn register_and_login(app: &TestApp, org: Uuid, label: &str, role: &str) -
     if role != "member" {
         sqlx::query("UPDATE users SET role = $1 WHERE id = $2")
             .bind(role)
-            .bind(user_id)
+            .bind(account_id)
             .execute(&app.db_pool)
             .await
             .expect("failed to set user role");
@@ -92,7 +92,7 @@ async fn register_and_login(app: &TestApp, org: Uuid, label: &str, role: &str) -
         .expect("Token header should be valid ASCII")
         .to_string();
 
-    Session { token, user_id }
+    Session { token, account_id }
 }
 
 async fn add_team_member(app: &TestApp, team: Uuid, user: Uuid, role: &str) {
@@ -161,7 +161,7 @@ async fn spawn_fixture() -> Fixture {
     let alice = register_and_login(&app, org, "removal-alice-", "member").await;
     let bob = register_and_login(&app, org, "removal-bob-", "member").await;
 
-    for user in [alice.user_id, bob.user_id] {
+    for user in [alice.account_id, bob.account_id] {
         add_team_member(&app, team, user, "member").await;
         add_channel_member(&app, channel, user).await;
     }
@@ -246,7 +246,7 @@ async fn create_direct_channel(app: &TestApp, caller: &Session, other: Uuid) -> 
         .api_client
         .post(format!("{}/api/v4/channels/direct", app.address))
         .header("Authorization", bearer(caller))
-        .json(&json!([caller.user_id.to_string(), other.to_string(),]))
+        .json(&json!([caller.account_id.to_string(), other.to_string(),]))
         .send()
         .await
         .expect("direct channel creation failed");
@@ -332,17 +332,20 @@ async fn assert_channel_access_revoked(fixture: &Fixture, user: &Session) {
 async fn v4_team_removal_deletes_channel_memberships() {
     let f = spawn_fixture().await;
 
-    let status = remove_v4(&f.app, &f.admin, f.team, f.bob.user_id).await;
+    let status = remove_v4(&f.app, &f.admin, f.team, f.bob.account_id).await;
     assert_eq!(StatusCode::OK, status);
 
     assert_eq!(
         0,
-        channel_membership_rows(&f.app, f.channel, f.bob.user_id).await
+        channel_membership_rows(&f.app, f.channel, f.bob.account_id).await
     );
-    assert_eq!(0, team_membership_rows(&f.app, f.team, f.bob.user_id).await);
+    assert_eq!(
+        0,
+        team_membership_rows(&f.app, f.team, f.bob.account_id).await
+    );
     assert_eq!(
         1,
-        channel_membership_rows(&f.app, f.channel, f.alice.user_id).await,
+        channel_membership_rows(&f.app, f.channel, f.alice.account_id).await,
         "other members keep their channel access"
     );
 
@@ -356,7 +359,7 @@ async fn v4_team_removal_deletes_channel_memberships() {
             "{}/api/v4/teams/{}/members/{}",
             f.app.address,
             encode_mm_id(f.team),
-            encode_mm_id(f.bob.user_id)
+            encode_mm_id(f.bob.account_id)
         ))
         .header("Authorization", bearer(&f.alice))
         .send()
@@ -368,14 +371,14 @@ async fn v4_team_removal_deletes_channel_memberships() {
 #[tokio::test]
 async fn v1_team_removal_deletes_channel_memberships() {
     let f = spawn_fixture().await;
-    add_team_member(&f.app, f.team, f.alice.user_id, "admin").await;
+    add_team_member(&f.app, f.team, f.alice.account_id, "admin").await;
 
     let response = f
         .app
         .api_client
         .delete(format!(
             "{}/api/v1/teams/{}/members/{}",
-            f.app.address, f.team, f.bob.user_id
+            f.app.address, f.team, f.bob.account_id
         ))
         .header("Authorization", bearer(&f.alice))
         .send()
@@ -385,9 +388,12 @@ async fn v1_team_removal_deletes_channel_memberships() {
 
     assert_eq!(
         0,
-        channel_membership_rows(&f.app, f.channel, f.bob.user_id).await
+        channel_membership_rows(&f.app, f.channel, f.bob.account_id).await
     );
-    assert_eq!(0, team_membership_rows(&f.app, f.team, f.bob.user_id).await);
+    assert_eq!(
+        0,
+        team_membership_rows(&f.app, f.team, f.bob.account_id).await
+    );
 
     assert_channel_access_revoked(&f, &f.bob).await;
 }
@@ -410,9 +416,12 @@ async fn v1_leave_team_deletes_channel_memberships() {
 
     assert_eq!(
         0,
-        channel_membership_rows(&f.app, f.channel, f.bob.user_id).await
+        channel_membership_rows(&f.app, f.channel, f.bob.account_id).await
     );
-    assert_eq!(0, team_membership_rows(&f.app, f.team, f.bob.user_id).await);
+    assert_eq!(
+        0,
+        team_membership_rows(&f.app, f.team, f.bob.account_id).await
+    );
 
     assert_channel_access_revoked(&f, &f.bob).await;
 }
@@ -426,7 +435,7 @@ async fn admin_team_removal_deletes_channel_memberships() {
         .api_client
         .delete(format!(
             "{}/api/v1/admin/teams/{}/members/{}",
-            f.app.address, f.team, f.bob.user_id
+            f.app.address, f.team, f.bob.account_id
         ))
         .header("Authorization", bearer(&f.admin))
         .send()
@@ -441,9 +450,12 @@ async fn admin_team_removal_deletes_channel_memberships() {
 
     assert_eq!(
         0,
-        channel_membership_rows(&f.app, f.channel, f.bob.user_id).await
+        channel_membership_rows(&f.app, f.channel, f.bob.account_id).await
     );
-    assert_eq!(0, team_membership_rows(&f.app, f.team, f.bob.user_id).await);
+    assert_eq!(
+        0,
+        team_membership_rows(&f.app, f.team, f.bob.account_id).await
+    );
 
     assert_channel_access_revoked(&f, &f.bob).await;
 }
@@ -454,7 +466,7 @@ async fn admin_team_removal_deletes_channel_memberships() {
 #[tokio::test]
 async fn direct_channel_membership_survives_team_removal() {
     let f = spawn_fixture().await;
-    let direct = create_direct_channel(&f.app, &f.alice, f.bob.user_id).await;
+    let direct = create_direct_channel(&f.app, &f.alice, f.bob.account_id).await;
 
     let recorded_team: Option<Uuid> =
         sqlx::query_scalar("SELECT team_id FROM channels WHERE id = $1")
@@ -468,20 +480,23 @@ async fn direct_channel_membership_survives_team_removal() {
         "the fixture DM is anchored to the removal team"
     );
 
-    let status = remove_v4(&f.app, &f.admin, f.team, f.bob.user_id).await;
+    let status = remove_v4(&f.app, &f.admin, f.team, f.bob.account_id).await;
     assert_eq!(StatusCode::OK, status);
 
     assert_eq!(
         1,
-        channel_membership_rows(&f.app, direct, f.alice.user_id).await,
+        channel_membership_rows(&f.app, direct, f.alice.account_id).await,
         "the other DM participant keeps the channel"
     );
     assert_eq!(
         1,
-        channel_membership_rows(&f.app, direct, f.bob.user_id).await,
+        channel_membership_rows(&f.app, direct, f.bob.account_id).await,
         "team removal must not delete direct channel membership"
     );
-    assert_eq!(0, team_membership_rows(&f.app, f.team, f.bob.user_id).await);
+    assert_eq!(
+        0,
+        team_membership_rows(&f.app, f.team, f.bob.account_id).await
+    );
 
     let read = f
         .app
@@ -505,41 +520,45 @@ async fn direct_channel_membership_survives_team_removal() {
 #[tokio::test]
 async fn removing_a_non_member_is_idempotent() {
     let f = spawn_fixture().await;
-    let (_, unrelated_channel) = create_other_team_with_channel(&f.app, f.org, f.bob.user_id).await;
+    let (_, unrelated_channel) =
+        create_other_team_with_channel(&f.app, f.org, f.bob.account_id).await;
 
     assert_eq!(
         StatusCode::OK,
-        remove_v4(&f.app, &f.admin, f.team, f.bob.user_id).await
+        remove_v4(&f.app, &f.admin, f.team, f.bob.account_id).await
     );
     assert_eq!(
         StatusCode::OK,
-        remove_v4(&f.app, &f.admin, f.team, f.bob.user_id).await,
+        remove_v4(&f.app, &f.admin, f.team, f.bob.account_id).await,
         "removing the same absent member twice must stay a no-op success"
     );
     assert_eq!(
         0,
-        channel_membership_rows(&f.app, f.channel, f.bob.user_id).await
+        channel_membership_rows(&f.app, f.channel, f.bob.account_id).await
     );
-    assert_eq!(0, team_membership_rows(&f.app, f.team, f.bob.user_id).await);
+    assert_eq!(
+        0,
+        team_membership_rows(&f.app, f.team, f.bob.account_id).await
+    );
     assert_eq!(
         1,
-        channel_membership_rows(&f.app, unrelated_channel, f.bob.user_id).await,
+        channel_membership_rows(&f.app, unrelated_channel, f.bob.account_id).await,
         "an unrelated team's channel membership must survive"
     );
 
     let outsider = register_and_login(&f.app, f.org, "removal-outsider-", "member").await;
     assert_eq!(
         StatusCode::OK,
-        remove_v4(&f.app, &f.admin, f.team, outsider.user_id).await,
+        remove_v4(&f.app, &f.admin, f.team, outsider.account_id).await,
         "removing a user who was never in the team must succeed"
     );
     assert_eq!(
         0,
-        team_membership_rows(&f.app, f.team, outsider.user_id).await
+        team_membership_rows(&f.app, f.team, outsider.account_id).await
     );
     assert_eq!(
         0,
-        channel_membership_rows(&f.app, f.channel, outsider.user_id).await
+        channel_membership_rows(&f.app, f.channel, outsider.account_id).await
     );
 }
 
@@ -547,7 +566,7 @@ async fn removing_a_non_member_is_idempotent() {
 async fn outsider_cannot_remove_team_member() {
     let f = spawn_fixture().await;
 
-    let status = remove_v4(&f.app, &f.bob, f.team, f.alice.user_id).await;
+    let status = remove_v4(&f.app, &f.bob, f.team, f.alice.account_id).await;
     assert_eq!(
         StatusCode::FORBIDDEN,
         status,
@@ -555,12 +574,12 @@ async fn outsider_cannot_remove_team_member() {
     );
     assert_eq!(
         1,
-        channel_membership_rows(&f.app, f.channel, f.alice.user_id).await,
+        channel_membership_rows(&f.app, f.channel, f.alice.account_id).await,
         "the denied removal must not delete channel membership"
     );
     assert_eq!(
         1,
-        team_membership_rows(&f.app, f.team, f.alice.user_id).await,
+        team_membership_rows(&f.app, f.team, f.alice.account_id).await,
         "the denied removal must not delete team membership"
     );
 }
