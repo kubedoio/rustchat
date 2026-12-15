@@ -9,6 +9,9 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::command_authz::{ensure_command_execution_allowed, is_current_team_member};
+use super::integrations_authz::{
+    ensure_channel_member, ensure_team_integration_manager, ensure_team_member,
+};
 use super::AppState;
 use crate::api::integrations_views::{IncomingWebhookListItem, OutgoingWebhookListItem};
 use crate::auth::policy::permissions;
@@ -88,17 +91,6 @@ pub struct TeamQuery {
     pub team_id: Uuid,
 }
 
-/// Verify the user is a member of the specified team.
-async fn ensure_team_member(state: &AppState, team_id: Uuid, user_id: Uuid) -> ApiResult<()> {
-    if !ChannelRepository::new(&state.db)
-        .is_team_member(team_id, user_id)
-        .await?
-    {
-        return Err(AppError::NotOnTeam);
-    }
-    Ok(())
-}
-
 // ============ Incoming Webhooks ============
 
 async fn list_incoming_webhooks(
@@ -123,6 +115,9 @@ async fn create_incoming_webhook(
     Query(query): Query<TeamQuery>,
     Json(input): Json<CreateIncomingWebhook>,
 ) -> ApiResult<Json<IncomingWebhook>> {
+    ensure_team_member(&state, query.team_id, auth.user_id).await?;
+    ensure_channel_member(&state, query.team_id, input.channel_id, auth.user_id).await?;
+
     let token = generate_token();
 
     let webhook = IntegrationRepository::new(&state.db)
@@ -230,6 +225,13 @@ async fn create_outgoing_webhook(
     Query(query): Query<TeamQuery>,
     Json(input): Json<CreateOutgoingWebhook>,
 ) -> ApiResult<Json<OutgoingWebhook>> {
+    ensure_team_member(&state, query.team_id, auth.user_id).await?;
+    if let Some(channel_id) = input.channel_id {
+        ensure_channel_member(&state, query.team_id, channel_id, auth.user_id).await?;
+    } else {
+        ensure_team_integration_manager(&state, &auth, query.team_id).await?;
+    }
+
     if input.callback_urls.is_empty() {
         return Err(AppError::Validation(
             "At least one callback URL required".to_string(),
