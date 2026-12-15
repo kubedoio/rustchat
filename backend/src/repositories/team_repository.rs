@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::models::{Channel, Team, TeamMember, TeamMemberResponse};
-use crate::services::group_membership_sync::purge_team_syncables;
+use crate::services::group_membership_sync::{purge_team_syncables, RevokedSubscriptions};
 
 pub struct TeamRepository<'a> {
     pool: &'a PgPool,
@@ -93,17 +93,17 @@ impl<'a> TeamRepository<'a> {
     }
 
     /// Delete a team.
-    pub async fn delete_team(&self, id: Uuid) -> Result<(), sqlx::Error> {
+    pub async fn delete_team(&self, id: Uuid) -> Result<RevokedSubscriptions, sqlx::Error> {
         // Single transaction: purge the group-syncable links pointing at
         // the team before deleting it, so they cannot dangle.
         let mut tx = self.pool.begin().await?;
-        purge_team_syncables(&mut tx, id).await?;
+        let revoked = purge_team_syncables(&mut tx, id).await?;
         sqlx::query("DELETE FROM teams WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(revoked)
     }
 
     /// List all teams a user belongs to.

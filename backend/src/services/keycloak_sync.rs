@@ -63,7 +63,7 @@ struct KeycloakUser {
 
 use crate::services::group_membership_sync::{
     cleanup_unlinked_syncable, reconcile_group_syncable, reconcile_group_syncables,
-    unlink_group_syncable, GroupSyncableRow, SyncableKind,
+    unlink_group_syncable, GroupSyncableRow, RevokedSubscriptions, SyncableKind,
 };
 
 pub fn spawn_periodic_keycloak_sync(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
@@ -860,6 +860,7 @@ async fn deactivate_removed_keycloak_groups(
         // on the pool again, and holding a pooled connection across
         // same-pool acquires would starve a single-connection pool
         // (the acquire would wait on a connection this task holds).
+        let mut revoked = RevokedSubscriptions::default();
         {
             let mut conn = state.db.acquire().await?;
             for (syncable_type, syncable_id) in syncables {
@@ -868,10 +869,15 @@ async fn deactivate_removed_keycloak_groups(
                 } else {
                     SyncableKind::Channel
                 };
-                cleanup_unlinked_syncable(&mut conn, group_id, kind, syncable_id).await?;
+                let cleanup_revocations =
+                    cleanup_unlinked_syncable(&mut conn, group_id, kind, syncable_id).await?;
+                revoked.merge(cleanup_revocations);
                 emit_group_syncable_event(state, group_id, kind, syncable_id, false).await;
             }
         }
+        // Each cleanup statement above autocommitted on the pooled
+        // connection, so applying now is strictly post-cleanup.
+        revoked.apply(&state.ws_hub).await;
 
         let member_rows: Vec<(Uuid, chrono::DateTime<chrono::Utc>)> =
             sqlx::query_as("SELECT user_id, created_at FROM group_members WHERE group_id = $1")

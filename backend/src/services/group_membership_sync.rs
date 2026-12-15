@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
+use crate::realtime::WsHub;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct DesiredMembership {
@@ -60,6 +61,50 @@ impl SyncableKind {
         match self {
             Self::Team => "Team",
             Self::Channel => "Channel",
+        }
+    }
+}
+
+/// WebSocket subscriptions revoked by a committed membership cleanup.
+///
+/// Database mutations collect the removed `(user_id, channel_id)` and
+/// `(user_id, team_id)` pairs via `DELETE ... RETURNING` inside the
+/// transaction. Callers apply them to the local hub only after commit so a
+/// rolled-back cleanup never drops a still-authorized subscription.
+#[derive(Debug, Default, Clone)]
+pub struct RevokedSubscriptions {
+    pub channels: Vec<(Uuid, Uuid)>,
+    pub teams: Vec<(Uuid, Uuid)>,
+}
+
+impl RevokedSubscriptions {
+    pub fn push_channel(&mut self, user_id: Uuid, channel_id: Uuid) {
+        self.channels.push((user_id, channel_id));
+    }
+
+    pub fn push_team(&mut self, user_id: Uuid, team_id: Uuid) {
+        self.teams.push((user_id, team_id));
+    }
+
+    pub fn merge(&mut self, other: RevokedSubscriptions) {
+        self.channels.extend(other.channels);
+        self.teams.extend(other.teams);
+    }
+
+    /// Unsubscribe the revoked scopes from the local hub (idempotent).
+    /// Deduplicates pairs so repeated rows do not reacquire hub locks.
+    pub async fn apply(&self, hub: &WsHub) {
+        let mut seen_channels = HashSet::with_capacity(self.channels.len());
+        for &(user_id, channel_id) in &self.channels {
+            if seen_channels.insert((user_id, channel_id)) {
+                hub.unsubscribe_channel(user_id, channel_id).await;
+            }
+        }
+        let mut seen_teams = HashSet::with_capacity(self.teams.len());
+        for &(user_id, team_id) in &self.teams {
+            if seen_teams.insert((user_id, team_id)) {
+                hub.unsubscribe_team(user_id, team_id).await;
+            }
         }
     }
 }
@@ -270,7 +315,7 @@ async fn cleanup_tracking_membership(
     kind: SyncableKind,
     syncable_id: Uuid,
     tracked: &TrackedMembershipRow,
-) -> ApiResult<()> {
+) -> ApiResult<RevokedSubscriptions> {
     // Remaining active grants excluding the one being removed, and the
     // role their union confers (as if this syncable's tracking row were
     // already deleted).
@@ -295,6 +340,7 @@ async fn cleanup_tracking_membership(
     .fetch_one(&mut *conn)
     .await?;
 
+    let mut revoked = RevokedSubscriptions::default();
     if remaining_grants > 0 {
         // Other syncables still grant this membership: converge the role to
         // the union of the remaining grants instead of leaving it at
@@ -324,7 +370,7 @@ async fn cleanup_tracking_membership(
         // other cleanup paths).
         // Direct/group channels are user-scoped even though their channels
         // row carries the creator's team_id, so they survive.
-        sqlx::query(
+        let channels: Vec<(Uuid, Uuid)> = sqlx::query_as(
             r#"
             DELETE FROM channel_members cm
             USING channels c
@@ -332,24 +378,32 @@ async fn cleanup_tracking_membership(
               AND c.team_id = $1
               AND cm.user_id = $2
               AND c.type NOT IN ('direct'::channel_type, 'group'::channel_type)
+            RETURNING cm.user_id, cm.channel_id
             "#,
         )
         .bind(tracked.target_id)
         .bind(tracked.user_id)
-        .execute(&mut *conn)
+        .fetch_all(&mut *conn)
         .await?;
+        revoked.channels.extend(channels);
 
-        sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
-            .bind(tracked.target_id)
-            .bind(tracked.user_id)
-            .execute(&mut *conn)
-            .await?;
+        let teams: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id, team_id",
+        )
+        .bind(tracked.target_id)
+        .bind(tracked.user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        revoked.teams.extend(teams);
     } else {
-        sqlx::query("DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2")
-            .bind(tracked.target_id)
-            .bind(tracked.user_id)
-            .execute(&mut *conn)
-            .await?;
+        let channels: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2 RETURNING user_id, channel_id",
+        )
+        .bind(tracked.target_id)
+        .bind(tracked.user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        revoked.channels.extend(channels);
     }
 
     // Tracking row is deleted last (canonical lock order — see the doc
@@ -374,7 +428,7 @@ async fn cleanup_tracking_membership(
     .execute(&mut *conn)
     .await?;
 
-    Ok(())
+    Ok(revoked)
 }
 
 /// Reconcile every live syncable of a group against its current members.
@@ -499,8 +553,14 @@ pub(crate) async fn reconcile_group_syncable(
         // transaction (we already hold the link row's share lock, so the
         // pool-backed wrapper would self-deadlock). On failure everything
         // rolls back — the link survives and the next pass retries.
-        unlink_group_syncable_in_tx(&mut tx, group_id, kind, syncable_id).await?;
+        let (unlinked, revoked) =
+            unlink_group_syncable_in_tx(&mut tx, group_id, kind, syncable_id).await?;
+        if !unlinked {
+            // The link row vanished concurrently; nothing was cleaned up.
+            return Ok(());
+        }
         tx.commit().await?;
+        revoked.apply(&state.ws_hub).await;
         return Ok(());
     }
 
@@ -566,6 +626,7 @@ pub(crate) async fn reconcile_group_syncable(
     let mut desired: Vec<DesiredMembership> = desired.into_iter().collect();
     desired.sort_unstable();
     existing_tracked.sort_unstable();
+    let mut revoked = RevokedSubscriptions::default();
 
     for desired_membership in &desired {
         // ensure_membership creates the membership with the granted role,
@@ -591,11 +652,14 @@ pub(crate) async fn reconcile_group_syncable(
             user_id: tracked.user_id,
         };
         if !desired.contains(&desired_key) {
-            cleanup_tracking_membership(&mut tx, group_id, kind, syncable_id, tracked).await?;
+            let cleanup_revocations =
+                cleanup_tracking_membership(&mut tx, group_id, kind, syncable_id, tracked).await?;
+            revoked.merge(cleanup_revocations);
         }
     }
 
     tx.commit().await?;
+    revoked.apply(&state.ws_hub).await;
     Ok(())
 }
 
@@ -611,7 +675,7 @@ pub(crate) async fn reconcile_group_syncable(
 pub(crate) async fn purge_team_syncables(
     tx: &mut sqlx::PgConnection,
     team_id: Uuid,
-) -> Result<(), sqlx::Error> {
+) -> Result<RevokedSubscriptions, sqlx::Error> {
     // Lock order: link rows, then membership rows, then tracking rows —
     // the canonical order shared with ensure_membership,
     // cleanup_tracking_membership, soft_delete_group, and
@@ -635,20 +699,22 @@ pub(crate) async fn purge_team_syncables(
     // canonical order: channel_members before team_members. A hard team
     // delete cascades every channel anchored to the team (including DMs),
     // so removing all of their channel memberships is correct here.
-    sqlx::query(
+    let channels: Vec<(Uuid, Uuid)> = sqlx::query_as(
         r#"
         DELETE FROM channel_members cm
         WHERE cm.channel_id IN (SELECT c.id FROM channels c WHERE c.team_id = $1)
+        RETURNING cm.user_id, cm.channel_id
         "#,
     )
     .bind(team_id)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
 
-    sqlx::query("DELETE FROM team_members WHERE team_id = $1")
-        .bind(team_id)
-        .execute(&mut *tx)
-        .await?;
+    let teams: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("DELETE FROM team_members WHERE team_id = $1 RETURNING user_id, team_id")
+            .bind(team_id)
+            .fetch_all(&mut *tx)
+            .await?;
 
     sqlx::query(
         r#"
@@ -662,7 +728,7 @@ pub(crate) async fn purge_team_syncables(
     .execute(&mut *tx)
     .await?;
 
-    Ok(())
+    Ok(RevokedSubscriptions { channels, teams })
 }
 
 /// Purge the group-syncable links pointing at a channel and revoke what
@@ -687,7 +753,7 @@ pub(crate) async fn purge_team_syncables(
 pub(crate) async fn purge_channel_syncables(
     tx: &mut sqlx::PgConnection,
     channel_id: Uuid,
-) -> Result<(), sqlx::Error> {
+) -> Result<RevokedSubscriptions, sqlx::Error> {
     // Drop the links first: group_syncable_active_grants then excludes
     // this channel's grants for every statement below.
     sqlx::query("DELETE FROM group_syncables WHERE syncable_type = 'channel' AND syncable_id = $1")
@@ -700,7 +766,8 @@ pub(crate) async fn purge_channel_syncables(
     // first (channel_members then team_members, matching the shared
     // team-removal rule (#540) and cleanup_tracking_membership);
     // direct/group channels stay intact.
-    sqlx::query(
+    let mut revoked = RevokedSubscriptions::default();
+    let team_channel_revocations: Vec<(Uuid, Uuid)> = sqlx::query_as(
         r#"
         DELETE FROM channel_members cm
         USING channels c
@@ -718,15 +785,29 @@ pub(crate) async fn purge_channel_syncables(
                     WHERE g.target_type = 'team'
                       AND g.target_id = c.team_id
                       AND g.user_id = cm.user_id)
+        RETURNING cm.user_id, cm.channel_id
         "#,
     )
     .bind(channel_id)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
+    revoked.channels.extend(team_channel_revocations);
+
+    // Direct members of the channel being hard-deleted also lose their
+    // channel membership (cascade), so they must be unsubscribed too.
+    // Still a channel_members statement, keeping channel_members before
+    // team_members in the canonical lock order.
+    let channel_revocations: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "DELETE FROM channel_members WHERE channel_id = $1 RETURNING user_id, channel_id",
+    )
+    .bind(channel_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    revoked.channels.extend(channel_revocations);
 
     // Revoke team memberships granted by this channel's syncables that no
     // other active grant keeps alive...
-    sqlx::query(
+    let team_revocations: Vec<(Uuid, Uuid)> = sqlx::query_as(
         r#"
         DELETE FROM team_members tm
         WHERE (tm.team_id, tm.user_id) IN (
@@ -741,11 +822,13 @@ pub(crate) async fn purge_channel_syncables(
                   WHERE g.target_type = 'team'
                     AND g.target_id = tm.team_id
                     AND g.user_id = tm.user_id)
+        RETURNING tm.user_id, tm.team_id
         "#,
     )
     .bind(channel_id)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
+    revoked.teams.extend(team_revocations);
 
     // ...and re-converge the roles of members that other active grants
     // still keep.
@@ -776,7 +859,7 @@ pub(crate) async fn purge_channel_syncables(
     .execute(&mut *tx)
     .await?;
 
-    Ok(())
+    Ok(revoked)
 }
 
 /// Remove every membership a syncable granted (used when the syncable is
@@ -788,7 +871,7 @@ pub(crate) async fn cleanup_unlinked_syncable(
     group_id: Uuid,
     kind: SyncableKind,
     syncable_id: Uuid,
-) -> ApiResult<()> {
+) -> ApiResult<RevokedSubscriptions> {
     let tracked_rows: Vec<TrackedMembershipRow> = sqlx::query_as(
         r#"
         SELECT target_type, target_id, user_id
@@ -804,10 +887,13 @@ pub(crate) async fn cleanup_unlinked_syncable(
     .fetch_all(&mut *conn)
     .await?;
 
+    let mut revoked = RevokedSubscriptions::default();
     for tracked in tracked_rows {
-        cleanup_tracking_membership(conn, group_id, kind, syncable_id, &tracked).await?;
+        let cleanup_revocations =
+            cleanup_tracking_membership(conn, group_id, kind, syncable_id, &tracked).await?;
+        revoked.merge(cleanup_revocations);
     }
-    Ok(())
+    Ok(revoked)
 }
 
 /// Atomically unlink a group syncable: remove its link row and revoke
@@ -836,12 +922,14 @@ pub(crate) async fn unlink_group_syncable(
     syncable_id: Uuid,
 ) -> ApiResult<bool> {
     let mut tx = state.db.begin().await?;
-    let unlinked = unlink_group_syncable_in_tx(&mut tx, group_id, kind, syncable_id).await?;
+    let (unlinked, revoked) =
+        unlink_group_syncable_in_tx(&mut tx, group_id, kind, syncable_id).await?;
     if !unlinked {
         // Dropping the transaction releases its locks; nothing was changed.
         return Ok(false);
     }
     tx.commit().await?;
+    revoked.apply(&state.ws_hub).await;
     Ok(true)
 }
 
@@ -854,7 +942,7 @@ async fn unlink_group_syncable_in_tx(
     group_id: Uuid,
     kind: SyncableKind,
     syncable_id: Uuid,
-) -> ApiResult<bool> {
+) -> ApiResult<(bool, RevokedSubscriptions)> {
     let deleted = sqlx::query(
         "DELETE FROM group_syncables WHERE group_id = $1 AND syncable_type = $2 AND syncable_id = $3",
     )
@@ -865,9 +953,9 @@ async fn unlink_group_syncable_in_tx(
     .await?
     .rows_affected();
     if deleted == 0 {
-        return Ok(false);
+        return Ok((false, RevokedSubscriptions::default()));
     }
 
-    cleanup_unlinked_syncable(tx, group_id, kind, syncable_id).await?;
-    Ok(true)
+    let revoked = cleanup_unlinked_syncable(tx, group_id, kind, syncable_id).await?;
+    Ok((true, revoked))
 }

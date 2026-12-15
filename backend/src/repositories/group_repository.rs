@@ -3,6 +3,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::models::channel::ChannelType;
+use crate::services::group_membership_sync::RevokedSubscriptions;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct GroupRow {
@@ -322,7 +323,7 @@ impl<'a> GroupRepository<'a> {
     pub async fn soft_delete_group(
         &self,
         group_id: Uuid,
-    ) -> Result<Option<GroupListRow>, sqlx::Error> {
+    ) -> Result<Option<(GroupListRow, RevokedSubscriptions)>, sqlx::Error> {
         // Single transaction: the soft delete and the grant cleanup it
         // triggers must be all-or-nothing. A mid-sequence failure would
         // otherwise leave a partially-revoked state that nothing
@@ -364,6 +365,7 @@ impl<'a> GroupRepository<'a> {
         .fetch_optional(&mut *tx)
         .await?;
 
+        let mut revoked = RevokedSubscriptions::default();
         if group.is_some() {
             // The group's grants stop conferring access immediately: drop
             // its tracking rows, revoke memberships that no active grant
@@ -372,7 +374,7 @@ impl<'a> GroupRepository<'a> {
             // not survive the group's deletion). Runs in the same
             // transaction as the soft delete, so the view already excludes
             // this group for every statement below.
-            sqlx::query(
+            let channel_revocations: Vec<(Uuid, Uuid)> = sqlx::query_as(
                 r#"
                 DELETE FROM channel_members cm
                 WHERE (cm.channel_id, cm.user_id) IN (
@@ -387,18 +389,20 @@ impl<'a> GroupRepository<'a> {
                             AND g.target_id = cm.channel_id
                             AND g.user_id = cm.user_id
                       )
+                RETURNING cm.user_id, cm.channel_id
                 "#,
             )
             .bind(group_id)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
+            revoked.channels.extend(channel_revocations);
 
             // A revoked team membership also removes the user's public and
             // private channel memberships in that team (direct/group
             // channels are user-scoped and survive), matching the shared
             // team-removal rule (#540). Channel membership rows are locked
             // before team membership rows.
-            sqlx::query(
+            let team_channel_revocations: Vec<(Uuid, Uuid)> = sqlx::query_as(
                 r#"
                 DELETE FROM channel_members cm
                 USING channels c
@@ -416,13 +420,15 @@ impl<'a> GroupRepository<'a> {
                               AND g.target_id = c.team_id
                               AND g.user_id = cm.user_id
                         )
+                RETURNING cm.user_id, cm.channel_id
                 "#,
             )
             .bind(group_id)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
+            revoked.channels.extend(team_channel_revocations);
 
-            sqlx::query(
+            let team_revocations: Vec<(Uuid, Uuid)> = sqlx::query_as(
                 r#"
                 DELETE FROM team_members tm
                 WHERE (tm.team_id, tm.user_id) IN (
@@ -437,11 +443,13 @@ impl<'a> GroupRepository<'a> {
                             AND g.target_id = tm.team_id
                             AND g.user_id = tm.user_id
                       )
+                RETURNING tm.user_id, tm.team_id
                 "#,
             )
             .bind(group_id)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
+            revoked.teams.extend(team_revocations);
 
             sqlx::query(
                 r#"
@@ -490,7 +498,7 @@ impl<'a> GroupRepository<'a> {
         }
 
         tx.commit().await?;
-        Ok(group)
+        Ok(group.map(|group| (group, revoked)))
     }
 
     pub async fn restore_group(&self, group_id: Uuid) -> Result<Option<GroupListRow>, sqlx::Error> {
