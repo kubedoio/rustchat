@@ -57,6 +57,20 @@ These rules are enforced today and apply to any new integration:
     team-scoped `admin`/`owner`/`team_admin` membership role is required.
     `TEAM_MANAGE` alone is not sufficient, because the JWT role is global and
     both `team_admin` and `org_admin` grant it.
+  - Creating a **v1** slash command requires team-scoped administration:
+    system administration is global, an `org_admin` (or its `admin` alias) is
+    limited to teams in its own organization, and otherwise a team-scoped
+    `admin`/`owner`/`team_admin` membership role is required, because executing
+    a custom command dispatches channel context and the command token to its
+    external callback URL for any team member. Unlike v1 webhook creation there
+    is no separate team-membership floor, so a non-member in that administrative
+    scope may create a command, which any team member can then invoke.
+    Authorization runs before trigger-format or callback-URL validation so a
+    non-manager cannot probe the SSRF validator.
+  - Creating a **v1** bot requires system administration (`SYSTEM_MANAGE`),
+    because it mints a global bot user identity; team and organization
+    administrators cannot create bots. Bot listing, reads, deletion, and token
+    routes keep their existing owner/`ADMIN_FULL` scoping.
   - Incoming webhooks can only post into channels; file and message access
     always checks channel membership.
   - Outgoing delivery re-checks, per message, that the hook's creator is still
