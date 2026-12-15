@@ -28,8 +28,9 @@ These rules are enforced today and apply to any new integration:
   responses. RustChat's execution route is token-based
   (`/api/v4/hooks/{token}`), so exactly these responses return a token:
   - The **v4** incoming-webhook create response returns the token, and the
-    **v4** outgoing-webhook token-regeneration response returns the rotated
-    token. v4 GET and list responses omit it.
+    **v4** outgoing-webhook create and token-regeneration responses return it
+    (the outgoing hook is unusable without the callback credential). v4 GET and
+    list responses omit it.
   - The **v1** webhook create responses return the token to the creator, and
     `GET /api/v1/hooks/incoming/{id}` / `GET /api/v1/hooks/outgoing/{id}`
     return it only to the hook's creator or a caller with `ADMIN_FULL` (a

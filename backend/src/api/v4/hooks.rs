@@ -352,7 +352,13 @@ pub async fn create_outgoing_hook(
         )
         .await?;
 
-    Ok(Json(map_outgoing_hook(hook)))
+    // RustChat executes outgoing hooks with this token, so this create response
+    // is the only point where the caller can learn it (Mattermost parity).
+    // Read APIs (GET/list) map the token to `None` and must keep doing so.
+    let token = hook.token.clone();
+    let mut response = map_outgoing_hook(hook);
+    response.token = Some(token);
+    Ok(Json(response))
 }
 
 pub async fn list_outgoing_hooks(
