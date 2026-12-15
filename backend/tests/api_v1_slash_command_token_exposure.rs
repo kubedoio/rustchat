@@ -50,8 +50,7 @@ async fn register_user(app: &TestApp, credentials: &Credentials) {
         .expect("registration request should be sent");
     assert!(
         response.status().is_success(),
-        "registration for {} should succeed, got {}",
-        credentials.username,
+        "registration should succeed, got {}",
         response.status()
     );
 }
@@ -68,12 +67,7 @@ async fn login_user(app: &TestApp, credentials: &Credentials) -> (String, Uuid) 
         .send()
         .await
         .expect("login request should be sent");
-    assert_eq!(
-        200,
-        response.status().as_u16(),
-        "login for {} should succeed",
-        credentials.username
-    );
+    assert_eq!(200, response.status().as_u16(), "login should succeed");
     let body: Value = response.json().await.expect("login body should be JSON");
     let token = body["token"]
         .as_str()
