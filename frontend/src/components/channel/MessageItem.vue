@@ -67,7 +67,10 @@ const showActions = ref(false)
 const showMenu = ref(false)
 const showEmojiPicker = ref(false)
 const deleting = ref(false)
+const deleteError = ref<string | null>(null)
 const isEditing = ref(false)
+const editError = ref<string | null>(null)
+const reactionError = ref<string | null>(null)
 const editContent = ref('')
 const editInputRef = ref<HTMLTextAreaElement | null>(null)
 const emojiButtonRef = ref<HTMLElement | null>(null)
@@ -209,14 +212,14 @@ async function handleMarkAsUnread() {
   }
 }
 
-async function handleDelete() {
-  if (!confirm('Delete this message?')) return
-
+async function performDelete() {
   deleting.value = true
+  deleteError.value = null
   try {
     await postsApi.delete(props.message.id)
     emit('delete', props.message.id)
   } catch (e) {
+    deleteError.value = 'Failed to delete message. Please try again.'
     log.error('Failed to delete message', e)
   } finally {
     deleting.value = false
@@ -224,8 +227,14 @@ async function handleDelete() {
   }
 }
 
+async function handleDelete() {
+  if (!confirm('Delete this message?')) return
+  await performDelete()
+}
+
 function startEditing() {
   editContent.value = props.message.content
+  editError.value = null
   isEditing.value = true
   showMenu.value = false
   nextTick(() => {
@@ -237,6 +246,7 @@ function startEditing() {
 function cancelEditing() {
   isEditing.value = false
   editContent.value = ''
+  editError.value = null
 }
 
 async function saveEdit() {
@@ -246,6 +256,7 @@ async function saveEdit() {
   }
 
   saving.value = true
+  editError.value = null
   try {
     const { data: updatedPost } = await postsApi.update(props.message.id, editContent.value)
     messageStore.handleMessageUpdate(updatedPost as unknown as Record<string, unknown>)
@@ -259,6 +270,7 @@ async function saveEdit() {
     emit('update', props.message.id, editContent.value)
     isEditing.value = false
   } catch (e) {
+    editError.value = 'Failed to update message. Please try again.'
     log.error('Failed to update message', e)
   } finally {
     saving.value = false
@@ -334,25 +346,33 @@ async function toggleReaction(emoji: string) {
 
   const hasReacted = reaction?.users.includes(me)
   const emojiKey = reaction?.apiKey || getPreferredEmojiName(emoji)
+  const payload = {
+    post_id: props.message.id,
+    user_id: me,
+    emoji_name: emojiKey,
+  }
 
-  try {
-    if (hasReacted) {
+  reactionError.value = null
+  if (hasReacted) {
+    // Optimistically remove before the request settles; roll back on failure.
+    messageStore.handleReactionRemoved(payload)
+    try {
       await postsApi.removeReaction(props.message.id, emojiKey)
-      messageStore.handleReactionRemoved({
-        post_id: props.message.id,
-        user_id: me,
-        emoji_name: emojiKey,
-      })
-    } else {
-      await postsApi.addReaction(props.message.id, emojiKey)
-      messageStore.handleReactionAdded({
-        post_id: props.message.id,
-        user_id: me,
-        emoji_name: emojiKey,
-      })
+    } catch (e) {
+      messageStore.handleReactionAdded(payload)
+      reactionError.value = 'Failed to remove reaction. Please try again.'
+      log.error('Failed to remove reaction', e)
     }
-  } catch (e) {
-    log.error('Failed to toggle reaction', e)
+  } else {
+    // Optimistically add before the request settles; roll back on failure.
+    messageStore.handleReactionAdded(payload)
+    try {
+      await postsApi.addReaction(props.message.id, emojiKey)
+    } catch (e) {
+      messageStore.handleReactionRemoved(payload)
+      reactionError.value = 'Failed to add reaction. Please try again.'
+      log.error('Failed to add reaction', e)
+    }
   }
 }
 </script>
@@ -571,6 +591,18 @@ async function toggleReaction(emoji: string) {
           </button>
           <span class="text-xs text-text-3">Esc to cancel • Enter to save</span>
         </div>
+        <div v-if="editError" class="mt-1.5 flex items-center gap-2">
+          <span role="alert" data-testid="edit-error" class="text-xs text-danger">{{
+            editError
+          }}</span>
+          <button
+            :disabled="saving"
+            class="text-xs font-medium text-brand hover:underline disabled:opacity-50"
+            @click="saveEdit"
+          >
+            Retry
+          </button>
+        </div>
       </div>
 
       <!-- Message Content -->
@@ -580,6 +612,24 @@ async function toggleReaction(emoji: string) {
           :class="{ 'bg-brand/5 -mx-2 px-2 py-1 rounded': isMentioned }"
           v-html="formattedContent"
         ></div>
+      </div>
+
+      <!-- Delete Failure Feedback -->
+      <div
+        v-if="deleteError && !isEditing"
+        class="mt-1.5 flex items-center gap-2"
+        data-testid="delete-error-row"
+      >
+        <span role="alert" data-testid="delete-error" class="text-xs text-danger">{{
+          deleteError
+        }}</span>
+        <button
+          :disabled="deleting"
+          class="text-xs font-medium text-brand hover:underline disabled:opacity-50"
+          @click="performDelete"
+        >
+          {{ deleting ? 'Retrying...' : 'Retry' }}
+        </button>
       </div>
 
       <!-- Bot Message Feedback -->
@@ -664,6 +714,16 @@ async function toggleReaction(emoji: string) {
           <span class="font-medium">{{ reaction.count }}</span>
         </button>
       </div>
+
+      <!-- Reaction Failure Feedback -->
+      <p
+        v-if="reactionError && !isEditing"
+        role="alert"
+        data-testid="reaction-error"
+        class="mt-1.5 text-xs text-danger"
+      >
+        {{ reactionError }}
+      </p>
     </div>
 
     <!-- Hover Actions -->
