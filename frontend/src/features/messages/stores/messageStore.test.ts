@@ -400,6 +400,96 @@ describe('message send resilience', () => {
     })
   })
 
+  it('ignores in-flight retries after resetSessionState and drains the new session freshly', async () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({
+        id: 'client-old',
+        clientMsgId: 'client-old',
+        status: 'queued',
+        content: 'old session',
+      }),
+    ]
+    let resolveOld!: (value: { data: unknown }) => void
+    let resolveNew!: (value: { data: unknown }) => void
+    postsApiMock.create
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveOld = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveNew = resolve
+          })
+      )
+      .mockResolvedValueOnce({
+        data: buildPost({ id: 'server-extra', client_msg_id: 'client-extra', message: 'extra' }),
+      })
+
+    const oldDrain = store.retryPendingMessages()
+    await Promise.resolve()
+    expect(postsApiMock.create).toHaveBeenCalledTimes(1)
+    expect(postsApiMock.create.mock.calls[0]?.[0]).toMatchObject({ client_msg_id: 'client-old' })
+
+    store.resetSessionState()
+    expect(store.messagesByChannel).toEqual({})
+    expect(store.repliesByThread).toEqual({})
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({
+        id: 'client-new',
+        clientMsgId: 'client-new',
+        status: 'queued',
+        content: 'new session',
+      }),
+    ]
+    const newDrain = store.retryPendingMessages()
+    await Promise.resolve()
+    expect(postsApiMock.create).toHaveBeenCalledTimes(2)
+    expect(postsApiMock.create.mock.calls[1]?.[0]).toMatchObject({ client_msg_id: 'client-new' })
+
+    resolveOld({
+      data: buildPost({ id: 'server-old', client_msg_id: 'client-old', message: 'old session' }),
+    })
+    await oldDrain
+    expect(store.messagesByChannel['channel-1']?.map(m => m.id)).toEqual(['client-new'])
+    expect(store.messagesByChannel['channel-1']?.[0]?.status).toBe('sending')
+
+    store.messagesByChannel['channel-1']!.push(
+      buildMessage({
+        id: 'client-extra',
+        clientMsgId: 'client-extra',
+        status: 'queued',
+        content: 'extra',
+      })
+    )
+    const joinedDrain = store.retryPendingMessages()
+    await Promise.resolve()
+    expect(postsApiMock.create).toHaveBeenCalledTimes(2)
+
+    resolveNew({
+      data: buildPost({ id: 'server-new', client_msg_id: 'client-new', message: 'new session' }),
+    })
+    await Promise.all([newDrain, joinedDrain])
+    expect(store.messagesByChannel['channel-1']?.map(m => m.id)).toEqual([
+      'server-new',
+      'server-extra',
+    ])
+    expect(store.messagesByChannel['channel-1']?.every(m => m.status === 'delivered')).toBe(true)
+  })
+
+  it('clears stale offline state in resetSessionState when navigator is online', () => {
+    const store = useMessageStore()
+    store.setNetworkOffline(true)
+    expect(store.isClientOffline()).toBe(true)
+
+    store.resetSessionState()
+
+    expect(store.isClientOffline()).toBe(false)
+  })
+
   it('preserves pending replies across thread refetch and setThreadReplies with echo dedupe', async () => {
     const store = useMessageStore()
     store.repliesByThread['root-1'] = [

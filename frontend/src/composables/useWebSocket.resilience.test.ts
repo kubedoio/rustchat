@@ -249,20 +249,100 @@ describe('useWebSocket browser network resilience', () => {
     expect(mocks.messageStore.retryPendingMessages).toHaveBeenCalled()
   })
 
-  it('skips pending retries on visibilitychange while E2E reconnect is suspended', async () => {
+  it('skips refetch, reconnect, and retries on visibilitychange while E2E reconnect is suspended', async () => {
     const ws = await freshWebSocket()
     const { setE2EReconnectSuspended } = await import('./useWebSocket')
     ws.connect()
     lastSocket().open()
+    mocks.channelStore.currentChannelId = 'channel-suspended'
     setE2EReconnectSuspended(true)
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    mocks.messageStore.fetchMessages.mockClear()
     mocks.messageStore.retryPendingMessages.mockClear()
     document.dispatchEvent(new Event('visibilitychange'))
+    expect(mocks.messageStore.fetchMessages).not.toHaveBeenCalled()
     expect(mocks.messageStore.retryPendingMessages).not.toHaveBeenCalled()
 
     lastSocket().emitClose()
     document.dispatchEvent(new Event('visibilitychange'))
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(mocks.messageStore.fetchMessages).not.toHaveBeenCalled()
     expect(mocks.messageStore.retryPendingMessages).not.toHaveBeenCalled()
+  })
+
+  it('skips refetch, reconnect, and retries on online while E2E reconnect is suspended', async () => {
+    const ws = await freshWebSocket()
+    const { setE2EReconnectSuspended } = await import('./useWebSocket')
+    ws.connect()
+    lastSocket().open()
+    mocks.channelStore.currentChannelId = 'channel-online'
+    setE2EReconnectSuspended(true)
+    mocks.messageStore.fetchMessages.mockClear()
+    mocks.messageStore.retryPendingMessages.mockClear()
+
+    setOnLine(false)
+    window.dispatchEvent(new Event('offline'))
+    setOnLine(true)
+    window.dispatchEvent(new Event('online'))
+
+    expect(ws.connectionStatus.value).toBe('connected')
+    expect(ws.isOnline.value).toBe(true)
+    expect(mocks.messageStore.fetchMessages).not.toHaveBeenCalled()
+    expect(mocks.messageStore.retryPendingMessages).not.toHaveBeenCalled()
+
+    lastSocket().emitClose()
+    setOnLine(false)
+    window.dispatchEvent(new Event('offline'))
+    setOnLine(true)
+    window.dispatchEvent(new Event('online'))
+
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(mocks.messageStore.fetchMessages).not.toHaveBeenCalled()
+    expect(mocks.messageStore.retryPendingMessages).not.toHaveBeenCalled()
+  })
+
+  it('resyncs online state on connect after offline disconnect and retries queued sends', async () => {
+    const ws = await freshWebSocket()
+    ws.connect()
+    lastSocket().open()
+    mocks.channelStore.currentChannelId = 'channel-regression'
+
+    setOnLine(false)
+    window.dispatchEvent(new Event('offline'))
+    expect(ws.isOnline.value).toBe(false)
+    ws.disconnect()
+    expect(ws.connectionStatus.value).toBe('offline')
+
+    setOnLine(true)
+    mocks.messageStore.setNetworkOffline.mockClear()
+    mocks.messageStore.retryPendingMessages.mockClear()
+    ws.connect()
+
+    expect(ws.isOnline.value).toBe(true)
+    expect(mocks.messageStore.setNetworkOffline).toHaveBeenCalledWith(false)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    lastSocket().open()
+
+    expect(ws.connectionStatus.value).toBe('connected')
+    expect(mocks.messageStore.fetchMessages).toHaveBeenCalledWith('channel-regression')
+    expect(mocks.messageStore.retryPendingMessages).toHaveBeenCalled()
+  })
+
+  it('stays offline without opening a socket when navigator is offline on connect', async () => {
+    setOnLine(false)
+    const ws = await freshWebSocket()
+    ws.connect()
+
+    expect(ws.isOnline.value).toBe(false)
+    expect(ws.connectionStatus.value).toBe('offline')
+    expect(FakeWebSocket.instances).toHaveLength(0)
+    expect(mocks.messageStore.setNetworkOffline).toHaveBeenCalledWith(true)
+
+    await ws.sendMessage('channel-1', 'still offline')
+    expect(mocks.postsApiCreate).not.toHaveBeenCalled()
+    expect(mocks.messageStore.messagesByChannel['channel-1']?.[0]).toMatchObject({
+      status: 'queued',
+    })
   })
 
   it('marks a failed REST send as queued when the browser went offline mid-send', async () => {

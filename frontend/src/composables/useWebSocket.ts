@@ -103,7 +103,7 @@ let countdownTimer: ReturnType<typeof setInterval> | null = null
 let statusTimer: ReturnType<typeof setInterval> | null = null
 
 // E2E-only switch used by src/e2e/testHelpers.ts. It never becomes true in a
-// production build; when set it suppresses only *automatic* reconnect timers
+// production build; when set it suppresses automatic reconnect, refetch/retry
 // so a test can observe the disconnected/failed states deterministically. The
 // elapsed-time status timer still runs while suspended.
 const e2eReconnectSuspended = ref(false)
@@ -492,24 +492,24 @@ export function useWebSocket() {
   const toast = useToast()
 
   const refetchCurrent = () => {
-    if (channelStore.currentChannelId) {
-      void messageStore.fetchMessages(channelStore.currentChannelId)
-    }
+    const channelId = channelStore.currentChannelId
+    if (channelId) void messageStore.fetchMessages(channelId)
   }
   const clientOffline = () => messageStore.isClientOffline?.() ?? !networkOnline.value
+  const syncOnline = () => {
+    networkOnline.value = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+    messageStore.setNetworkOffline?.(!networkOnline.value)
+    return networkOnline.value
+  }
   const retryPending = () => void messageStore.retryPendingMessages?.()
   const reconnectNow = () => {
     if (e2eReconnectSuspended.value) return
-    const socket = ws.value
-    if (
-      !socket ||
-      (socket.readyState !== WebSocket.CONNECTING && socket.readyState !== WebSocket.OPEN)
-    ) {
+    const state = ws.value?.readyState
+    if (state !== WebSocket.CONNECTING && state !== WebSocket.OPEN) {
       clearReconnectTimer()
       connect()
     }
   }
-
   netEventHandler = type => {
     if (type === 'offline') {
       networkOnline.value = false
@@ -521,10 +521,12 @@ export function useWebSocket() {
     }
     if (type === 'visibilitychange') {
       if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
+      if (e2eReconnectSuspended.value) return
+      if (!syncOnline()) return updateConnectionStatus()
       if (clientOffline() || !authStore.token) return
       if (connected.value) refetchCurrent()
       else reconnectNow()
-      if (!e2eReconnectSuspended.value) retryPending()
+      retryPending()
       return
     }
     networkOnline.value = true
@@ -535,6 +537,7 @@ export function useWebSocket() {
       stopCountdown()
     }
     if (!authStore.token) return updateConnectionStatus()
+    if (e2eReconnectSuspended.value) return
     if (connected.value) refetchCurrent()
     else reconnectNow()
     retryPending()
@@ -651,7 +654,7 @@ export function useWebSocket() {
     }
 
     toggleNetworkListeners(true)
-    if (!networkOnline.value) {
+    if (!syncOnline()) {
       updateConnectionStatus()
       return
     }
@@ -1149,6 +1152,7 @@ export function useWebSocket() {
 
   function disconnect() {
     toggleNetworkListeners(false)
+    syncOnline()
     clearReconnectTimer()
     stopCountdown()
     stopStatusTimer()

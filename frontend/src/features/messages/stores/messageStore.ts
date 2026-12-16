@@ -255,7 +255,7 @@ export const useMessageStore = defineStore('messageStore', () => {
   const messagesCache = new Map<string, ComputedRef<Message[]>>()
   const retryingClientIds = new Set<string>()
   let retryDrainPromise: Promise<void> | null = null
-
+  let sessionGeneration = 0
   function mergePending(existing: Message[] = [], server: Message[]): Message[] {
     const ids = new Set(server.map(m => m.id))
     for (const m of server) if (m.clientMsgId) ids.add(m.clientMsgId)
@@ -390,11 +390,8 @@ export const useMessageStore = defineStore('messageStore', () => {
     const existing = message.rootId
       ? repliesByThread.value[message.rootId] || []
       : messagesByChannel.value[message.channelId] || []
-    if (
-      existing.some(m => m.id === message.id || m.id === clientId || m.clientMsgId === clientId)
-    ) {
+    if (existing.some(m => [message.id, clientId].includes(m.id) || m.clientMsgId === clientId))
       return
-    }
     if (message.rootId) {
       if (!repliesByThread.value[message.rootId]) {
         repliesByThread.value[message.rootId] = []
@@ -622,6 +619,9 @@ export const useMessageStore = defineStore('messageStore', () => {
     error.value = null
     messagesCache.clear()
     retryingClientIds.clear()
+    networkOffline.value = typeof navigator !== 'undefined' && navigator.onLine === false
+    sessionGeneration++
+    retryDrainPromise = null
   }
 
   async function pinMessage(messageId: string, channelId: string) {
@@ -1010,9 +1010,8 @@ export const useMessageStore = defineStore('messageStore', () => {
 
   function clearChannel(channelId: string) {
     const pending = (messagesByChannel.value[channelId] || []).filter(isPending)
-    if (pending.length > 0) {
-      messagesByChannel.value[channelId] = pending
-    } else {
+    if (pending.length > 0) messagesByChannel.value[channelId] = pending
+    else {
       delete messagesByChannel.value[channelId]
       messagesCache.delete(channelId)
     }
@@ -1021,9 +1020,8 @@ export const useMessageStore = defineStore('messageStore', () => {
 
   function findLoadedMessage(clientMsgId: string) {
     let found: Message | undefined
-    visitLoadedMessages(message => {
-      if (!found && (message.clientMsgId === clientMsgId || message.id === clientMsgId))
-        found = message
+    visitLoadedMessages(m => {
+      if (!found && (m.clientMsgId === clientMsgId || m.id === clientMsgId)) found = m
     })
     return found
   }
@@ -1038,6 +1036,7 @@ export const useMessageStore = defineStore('messageStore', () => {
     if (retryingClientIds.has(clientMsgId)) return
     retryingClientIds.add(clientMsgId)
     message.status = 'sending'
+    const generation = sessionGeneration
     const id = message.clientMsgId ?? clientMsgId
     try {
       const { data: post } = await postsApi.create({
@@ -1047,22 +1046,24 @@ export const useMessageStore = defineStore('messageStore', () => {
         file_ids: message.pendingFileIds ?? (message.files || []).map(file => file.id),
         client_msg_id: id,
       })
-      updateOptimisticMessage(id, postToMessage(post))
+      if (generation === sessionGeneration) updateOptimisticMessage(id, postToMessage(post))
     } catch (e: unknown) {
       log.error('Failed to retry message via REST:', e)
+      if (generation !== sessionGeneration) return
       const cur = findLoadedMessage(clientMsgId)
       if (cur && cur.status !== 'delivered') cur.status = isClientOffline() ? 'queued' : 'failed'
     } finally {
-      retryingClientIds.delete(clientMsgId)
+      if (generation === sessionGeneration) retryingClientIds.delete(clientMsgId)
     }
   }
 
   function retryPendingMessages(): Promise<void> {
     if (isClientOffline()) return Promise.resolve()
     if (retryDrainPromise) return retryDrainPromise
-    retryDrainPromise = (async () => {
+    const generation = sessionGeneration
+    const drain = (async () => {
       const seen = new Set<string>()
-      while (!isClientOffline()) {
+      while (!isClientOffline() && generation === sessionGeneration) {
         let id: string | undefined
         visitLoadedMessages(m => {
           if (!id && m.status === 'queued' && m.clientMsgId && !seen.has(m.clientMsgId))
@@ -1073,9 +1074,10 @@ export const useMessageStore = defineStore('messageStore', () => {
         await retryMessage(id)
       }
     })().finally(() => {
-      retryDrainPromise = null
+      if (generation === sessionGeneration) retryDrainPromise = null
     })
-    return retryDrainPromise
+    retryDrainPromise = drain
+    return drain
   }
 
   function updateMessage(message: Message) {
