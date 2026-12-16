@@ -208,7 +208,7 @@ function getProviderIconClass(providerType: string): string {
             ref="dialogActionButton"
             type="button"
             data-testid="session-dialog-action"
-            class="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-brand-foreground shadow-sm hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-brand-foreground shadow-sm hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
             @click="dismissSessionDialog"
           >
             Sign in again

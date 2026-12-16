@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { X, Search, Hash, Clock, MessageSquare } from 'lucide-vue-next'
 import { format } from 'date-fns'
-import { searchApi, type SearchResult } from '../../api/search'
+import { useTeamSearch } from '../../composables/useTeamSearch'
 import { useChannelStore } from '@/features/channels/stores/channelStore'
-import { getApiErrorMessage } from '@/core/errors/errorUtils'
+import { useTeamStore } from '@/features/teams/stores/teamStore'
 
 const props = defineProps<{
   show: boolean
@@ -16,55 +16,14 @@ const emit = defineEmits<{
 }>()
 
 const channelStore = useChannelStore()
-
-const query = ref('')
-const results = ref<SearchResult | null>(null)
-const loading = ref(false)
-const error = ref('')
+const teamStore = useTeamStore()
+const activeTeamId = () => teamStore.currentTeamId || teamStore.currentTeam?.id || null
 const recentSearches = ref<string[]>([])
 
-// Debounced search
-let searchTimeout: ReturnType<typeof setTimeout> | null = null
-
-watch(query, newQuery => {
-  if (searchTimeout) {
-    clearTimeout(searchTimeout)
-  }
-
-  if (newQuery.trim().length < 2) {
-    results.value = null
-    return
-  }
-
-  searchTimeout = setTimeout(() => {
-    performSearch()
-  }, 300)
-})
-
-async function performSearch() {
-  if (query.value.trim().length < 2) return
-
-  loading.value = true
-  error.value = ''
-
-  try {
-    const response = await searchApi.search({
-      q: query.value.trim(),
-      per_page: 20,
-    })
-    results.value = response.data
-
-    // Save to recent searches
-    const search = query.value.trim()
-    if (!recentSearches.value.includes(search)) {
-      recentSearches.value = [search, ...recentSearches.value.slice(0, 4)]
-    }
-  } catch (e: unknown) {
-    error.value = getApiErrorMessage(e) || 'Search failed'
-  } finally {
-    loading.value = false
-  }
-}
+const recent = (terms: string) =>
+  (recentSearches.value = [terms, ...recentSearches.value.filter(s => s !== terms)].slice(0, 5))
+const { query, activeTerms, results, loading, loadingMore, error, hasMore, loadMore, start } =
+  useTeamSearch({ teamId: activeTeamId, onSearch: recent })
 
 function handleResultClick(channelId: string, postId: string) {
   emit('navigate', channelId, postId)
@@ -72,13 +31,12 @@ function handleResultClick(channelId: string, postId: string) {
 }
 
 function handleRecentClick(search: string) {
-  query.value = search
-  performSearch()
+  if (query.value.trim() === search) void start()
+  else query.value = search
 }
 
 function handleClose() {
   query.value = ''
-  results.value = null
   error.value = ''
   emit('close')
 }
@@ -103,7 +61,8 @@ function getChannelName(channelId: string): string {
           <input
             v-model="query"
             type="text"
-            placeholder="Search messages, files, and more..."
+            placeholder="Search messages in this team..."
+            aria-label="Search messages in current team"
             class="flex-1 bg-transparent text-lg text-gray-900 placeholder-gray-400 focus:outline-none"
             autofocus
           />
@@ -128,18 +87,19 @@ function getChannelName(channelId: string): string {
           </div>
 
           <!-- Error -->
-          <div v-else-if="error" class="p-8 text-center text-red-500">
+          <div v-else-if="error && !results.length" class="p-8 text-red-500" role="alert">
             {{ error }}
           </div>
 
           <!-- Results -->
-          <div v-else-if="results && results.posts.length > 0" class="py-2">
+          <div v-else-if="results.length > 0" class="py-2">
             <div class="px-4 py-2 text-xs font-semibold text-gray-500 uppercase">
-              {{ results.total }} Results
+              Showing {{ results.length }} {{ results.length === 1 ? 'result' : 'results' }}
             </div>
             <div
-              v-for="post in results.posts"
+              v-for="post in results"
               :key="post.id"
+              data-testid="search-result"
               class="px-4 py-3 hover:bg-gray-50 cursor-pointer border-b border-gray-100 last:border-0"
               @click="handleResultClick(post.channel_id, post.id)"
             >
@@ -158,11 +118,12 @@ function getChannelName(channelId: string): string {
 
           <!-- No Results -->
           <div
-            v-else-if="results && results.posts.length === 0"
+            v-else-if="activeTerms && results.length === 0"
             class="p-8 text-center text-gray-500"
           >
             <MessageSquare class="w-12 h-12 mx-auto mb-3 opacity-50" />
-            <p>No results found for "{{ query }}"</p>
+            <p v-if="hasMore">No matches on loaded pages — Load more</p>
+            <p v-else>No results found for "{{ activeTerms }}"</p>
           </div>
 
           <!-- Empty State / Recent Searches -->
@@ -192,8 +153,12 @@ function getChannelName(channelId: string): string {
         <div
           class="px-4 py-2 border-t border-gray-200 bg-gray-50 text-xs text-gray-500 flex items-center justify-between"
         >
-          <span>Search powered by PostgreSQL full-text search</span>
-          <span>↵ to select</span>
+          <span>Team-scoped search · {{ results.length }} loaded</span>
+          <span v-if="error && results.length" role="alert" class="text-red-500">{{ error }}</span>
+          <button v-if="hasMore" class="p-2 text-primary" @click="loadMore">
+            {{ loadingMore ? 'Loading...' : 'Load more' }}
+          </button>
+          <span v-else-if="!loading && activeTerms && !error" role="status">End of results</span>
         </div>
       </div>
     </div>

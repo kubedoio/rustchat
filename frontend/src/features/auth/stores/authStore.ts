@@ -27,7 +27,7 @@ import { useTeamStore } from '@/features/teams/stores/teamStore'
 import { useChannelPreferencesStore } from '@/features/channels/stores/channelPreferencesStore'
 import { useUIStore } from '../../ui/stores/uiStore'
 import { useCallsStore } from '@/features/calls'
-import { usersApi } from '@/api/users'
+import { sessionRevokeApi } from '@/api/client'
 
 export type LogoutReason =
   'manual' | 'expired' | 'revoked' | 'deactivated' | 'token_changed' | 'unauthorized' | 'logout_all'
@@ -293,7 +293,7 @@ export const useAuthStore = defineStore('authStore', () => {
   async function logoutAllDevices() {
     logoutAllInFlight.value = true
     try {
-      await usersApi.logoutAllSessions()
+      await sessionRevokeApi.post<{ status: string }>('/users/sessions/revoke/all')
       if (token.value) await logout('logout_all')
     } catch (e) {
       if (!isUnauthorizedError(e)) throw e

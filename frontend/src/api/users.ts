@@ -1,4 +1,4 @@
-import api, { sessionRevokeApi } from './client'
+import api from './client'
 
 export interface User {
   id: string
@@ -86,5 +86,4 @@ export const usersApi = {
   getStatusesByIds: (userIds: string[]) =>
     api.post<UserStatusResponse[]>('/users/status/ids', userIds),
   getByIds: (userIds: string[]) => api.post<User[]>('/users/ids', userIds),
-  logoutAllSessions: () => sessionRevokeApi.post<{ status: string }>('/users/sessions/revoke/all'),
 }

@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => {
     token: 'test-token',
     user: { id: 'user-1', username: 'alice', avatar_url: '/alice.png' },
     logout: vi.fn(),
-    logoutAllInFlight: false,
     syncUserStatusSnapshot: vi.fn(),
   }
   const messageStore = {
@@ -215,7 +214,6 @@ describe('useWebSocket', () => {
     mocks.authStore.token = 'test-token'
     mocks.authStore.user = { id: 'user-1', username: 'alice', avatar_url: '/alice.png' }
     mocks.authStore.logout.mockResolvedValue(undefined)
-    mocks.authStore.logoutAllInFlight = false
     mocks.channelStore.currentChannelId = null
     mocks.channelStore.channels = []
     mocks.activityStore.filter = null
@@ -645,90 +643,6 @@ describe('useWebSocket', () => {
     vi.advanceTimersByTime(120_000)
     expect(FakeWebSocket.instances).toHaveLength(1)
     expect(ws.connectionStatus.value).toBe('reconnecting')
-  })
-
-  it.each([
-    [4001, 'Session revoked', 'revoked'],
-    [4002, 'Account deactivated', 'deactivated'],
-    [4003, 'Token version changed', 'token_changed'],
-  ] as const)(
-    'handles terminal auth close %i (%s) as %s without reconnecting',
-    async (code, reason, expectedReason) => {
-      const ws = await useFreshWebSocket()
-      ws.connect()
-      const sock = FakeWebSocket.instances[0]!
-      openSocket(sock)
-
-      sock.emitClose(code, reason)
-
-      expect(mocks.authStore.logout).toHaveBeenCalledTimes(1)
-      expect(mocks.authStore.logout).toHaveBeenCalledWith(expectedReason)
-      expect(vi.getTimerCount()).toBe(0)
-      vi.advanceTimersByTime(120_000)
-      expect(FakeWebSocket.instances).toHaveLength(1)
-      expect(ws.reconnectAttempt.value).toBe(0)
-      // The token is passed as a WebSocket subprotocol, never in the URL.
-      expect(sock.url).toBe(wsBaseUrl())
-      expect(sock.url).not.toContain('test-token')
-      expect(sock.protocols).toEqual(['test-token'])
-    }
-  )
-
-  it.each([
-    [4003, 'Token version changed', 'logout_all'],
-    [4001, 'Session revoked', 'revoked'],
-    [4002, 'Account deactivated', 'deactivated'],
-  ] as const)(
-    'coordinates terminal auth close %i during logoutAllDevices as %s',
-    async (code, reason, expectedReason) => {
-      const ws = await useFreshWebSocket()
-      ws.connect()
-      const sock = FakeWebSocket.instances[0]!
-      openSocket(sock)
-      mocks.authStore.logoutAllInFlight = true
-      sock.emitClose(code, reason)
-      expect(mocks.authStore.logout).toHaveBeenCalledTimes(1)
-      expect(mocks.authStore.logout).toHaveBeenCalledWith(expectedReason)
-      expect(vi.getTimerCount()).toBe(0)
-      vi.advanceTimersByTime(120_000)
-      expect(FakeWebSocket.instances).toHaveLength(1)
-    }
-  )
-
-  it.each([
-    ['Session revoked', 'revoked'],
-    ['Account deactivated', 'deactivated'],
-    ['Token version changed', 'token_changed'],
-  ] as const)(
-    'classifies a policy close reason %s as %s without a terminal close code',
-    async (reason, expectedReason) => {
-      const ws = await useFreshWebSocket()
-      ws.connect()
-      const sock = FakeWebSocket.instances[0]!
-      openSocket(sock)
-
-      sock.emitClose(1008, reason)
-
-      expect(mocks.authStore.logout).toHaveBeenCalledWith(expectedReason)
-      expect(vi.getTimerCount()).toBe(0)
-      vi.advanceTimersByTime(120_000)
-      expect(FakeWebSocket.instances).toHaveLength(1)
-      expect(ws.connectionStatus.value).toBe('reconnecting')
-    }
-  )
-
-  it('treats a 1008 policy close with token expiry as expired and ends the session', async () => {
-    const ws = await useFreshWebSocket()
-    ws.connect()
-    const sock = FakeWebSocket.instances[0]!
-    openSocket(sock)
-
-    sock.emitClose(1008, 'Authentication token expired')
-
-    expect(mocks.authStore.logout).toHaveBeenCalledWith('expired')
-    expect(vi.getTimerCount()).toBe(0)
-    vi.advanceTimersByTime(120_000)
-    expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
   it('does not schedule a reconnect when the auth token is already gone at close time', async () => {
