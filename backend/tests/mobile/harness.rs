@@ -7,9 +7,17 @@
 
 pub use crate::common::{spawn_app, TestApp};
 
+use std::sync::Arc;
+
+use axum::{
+    extract::State,
+    routing::{get, post},
+    Json, Router,
+};
 use reqwest::StatusCode;
 use rustchat::mattermost_compat::id::encode_mm_id;
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub const PASSWORD: &str = "Mobile-Pass-123!";
@@ -113,6 +121,87 @@ pub fn assert_token_not_in(assertion: &str, token: &str, haystack: &str) {
         !haystack.contains(token),
         "{assertion}: issued token material leaked"
     );
+}
+
+#[derive(Clone)]
+pub struct OidcIdentity {
+    pub subject: String,
+    pub email: String,
+    pub username: String,
+    pub name: String,
+    pub groups: Vec<String>,
+}
+
+#[derive(Clone)]
+struct OidcState {
+    issuer: String,
+    access_token: String,
+    identity: Arc<Mutex<OidcIdentity>>,
+}
+
+pub struct OidcProvider {
+    pub issuer: String,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for OidcProvider {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+async fn discovery(State(state): State<OidcState>) -> Json<Value> {
+    let issuer = state.issuer;
+    Json(json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "jwks_uri": format!("{issuer}/jwks"),
+        "userinfo_endpoint": format!("{issuer}/userinfo"),
+        "scopes_supported": ["openid", "profile", "email"],
+    }))
+}
+
+async fn token(State(state): State<OidcState>) -> Json<Value> {
+    Json(json!({
+        "access_token": state.access_token,
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    }))
+}
+
+async fn userinfo(State(state): State<OidcState>) -> Json<Value> {
+    let identity = state.identity.lock().await.clone();
+    Json(json!({
+        "sub": identity.subject,
+        "email": identity.email,
+        "email_verified": true,
+        "preferred_username": identity.username,
+        "name": identity.name,
+        "groups": identity.groups,
+    }))
+}
+
+pub async fn spawn_oidc_provider(identity: OidcIdentity) -> OidcProvider {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback OIDC provider");
+    let issuer = format!("http://{}", listener.local_addr().expect("local address"));
+    let identity = Arc::new(Mutex::new(identity));
+    let state = OidcState {
+        issuer: issuer.clone(),
+        access_token: format!("access-{}", Uuid::new_v4().simple()),
+        identity: identity.clone(),
+    };
+    let router = Router::new()
+        .route("/.well-known/openid-configuration", get(discovery))
+        .route("/token", post(token))
+        .route("/userinfo", get(userinfo))
+        .with_state(state);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    OidcProvider { issuer, handle }
 }
 
 pub async fn create_org(app: &TestApp, label: &str) -> Uuid {

@@ -23,7 +23,9 @@ Each journey is an acceptance test that runs against a real backend (E4/E6).
 - Tokens stored securely; no token in URLs or logs.
 
 Endpoints: `POST /users/login`, `/users/logout`, OIDC authorize/callback,
-`GET /users/me`, session endpoints from the identity contract.
+`GET /users/me`, session endpoints from the identity contract
+(`POST /users/{user_id}/sessions/revoke/all`), plus the compatibility alias
+`POST /users/sessions/revoke/all`.
 
 ### J2 — Browse channels and unread state
 
@@ -37,9 +39,12 @@ endpoints, `POST /users/status/ids`.
 
 Status read note: `GET /users/me/status`, `GET /users/{user_id}/status`, and
 `POST /users/status/ids` return only `user_id`, `status`, `manual`, and
-`last_activity_at`. Custom status `text`/`emoji`/`expires_at` are exposed only
-through the `PUT /users/me/status` snapshot response and status change events;
-no GET endpoint currently exposes them.
+`last_activity_at`. No v4 status GET or v4 user-profile GET returns the current
+custom status `text`/`emoji`/`expires_at`. Current fields are available via the
+`PUT /users/me/status` snapshot response, `status_change` and resume WebSocket
+payloads, and history via `GET /users/{user_id}/status/custom/recent` (legacy v1
+`GET /api/v1/users/me/status` and `GET /api/v1/users/{id}/status` include the
+fields but are outside the v4 mobile contract surface).
 
 ### J3 — Read and send messages
 
@@ -107,8 +112,9 @@ Endpoints: `/websocket` with `sequence_number`, `resync_required` contract.
 
 Endpoints: `/users/{id}/preferences`,
 `PUT/DELETE /users/{user_id}/status/custom`,
-`GET /users/{user_id}/status/custom/recent`. Current custom status is verified
-through the `PUT /users/me/status` snapshot response (see J2 status read note).
+`GET /users/{user_id}/status/custom/recent`. Current custom status fields are
+verified through the `PUT /users/me/status` snapshot response and
+`status_change`/resume WebSocket payloads (see J2 status read note).
 
 ## 3. Non-goals
 

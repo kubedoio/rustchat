@@ -1,10 +1,13 @@
 //! J10 preferences, theme persistence, notification preferences, and custom
 //! status with expiry against the real v4 routes.
 //!
-//! Contract gap: no GET endpoint exposes the current custom status
-//! `text`/`emoji`/`expires_at` (`GET /users/me/status` and
+//! v4 read gap: no v4 status or user-profile GET exposes the current custom
+//! status `text`/`emoji`/`expires_at` (`GET /users/me/status` and
 //! `GET /users/{user_id}/status` return only status/manual/last_activity_at).
-//! Persistence and expiry clearing are therefore asserted through the
+//! Current fields are available via the `PUT /users/me/status` snapshot,
+//! `status_change`/resume WebSocket payloads, and history via
+//! `GET /users/{user_id}/status/custom/recent` (legacy v1 status GETs include
+//! them). Persistence and expiry clearing are asserted through the
 //! `PUT /users/me/status` snapshot response contract.
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -346,7 +349,7 @@ async fn j10_custom_status_expiry_and_clear() {
     );
 
     // Snapshot response contract exposes current custom status fields even
-    // though no GET status endpoint does.
+    // though no v4 status or user-profile GET does.
     let snapshot_body = status_snapshot(&app, &token).await;
     assert_no_extra_top_level_keys(
         &status_update_fixture,

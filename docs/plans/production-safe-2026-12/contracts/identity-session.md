@@ -75,9 +75,6 @@ All paths under `/api/v4`. Shapes follow Mattermost v4.
 | `POST` | `/users/tokens/enable` | enable token by id in the body |
 | `POST` | `/users/tokens/disable` | disable token by id in the body |
 
-Compatibility alias: the router also accepts `POST /users/sessions/revoke/all`,
-which revokes all sessions for the authenticated caller only.
-
 Paths verified against `backend/src/api/v4/users/mod.rs` (2026-12-11).
 
 Rules:
