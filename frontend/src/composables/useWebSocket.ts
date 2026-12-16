@@ -172,16 +172,19 @@ function clearReconnectTimer() {
   }
 }
 
-function classifyTerminalAuthClose(event: CloseEvent): 'expired' | 'revoked' | null {
+type TerminalAuthReason = 'expired' | 'revoked' | 'deactivated' | 'token_changed'
+
+function classifyTerminalAuthClose(event: CloseEvent): TerminalAuthReason | null {
   const reason = (event.reason || '').toLowerCase()
   // 4001 session revoked, 4002 account deactivated, 4003 token version changed:
-  // all are authoritative terminal rejections and must never reconnect.
-  if (event.code === 4001 || event.code === 4002 || event.code === 4003) {
-    return 'revoked'
-  }
-  if (reason.includes('session revoked') || reason.includes('account deactivated')) {
-    return 'revoked'
-  }
+  // all are authoritative terminal rejections and must never reconnect. The
+  // close code is authoritative over the human-readable reason text.
+  if (event.code === 4001) return 'revoked'
+  if (event.code === 4002) return 'deactivated'
+  if (event.code === 4003) return 'token_changed'
+  if (reason.includes('account deactivated')) return 'deactivated'
+  if (reason.includes('token version changed')) return 'token_changed'
+  if (reason.includes('session revoked')) return 'revoked'
   if (
     (event.code === 1008 && reason.includes('token')) ||
     reason.includes('authentication token expired') ||

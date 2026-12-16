@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '../../features/auth/stores/authStore'
 import AuthLayout from '../../layouts/AuthLayout.vue'
@@ -20,12 +20,33 @@ const password = ref('')
 const loading = ref(false)
 const error = ref('')
 const ssoProviders = ref<SsoProviderInfo[]>([])
+const noticeDismissed = ref(false)
+const dialogActionButton = ref<HTMLButtonElement | null>(null)
 
 // Computed properties for auth configuration
 const enableSso = computed(() => configStore.config?.authentication?.enable_sso ?? false)
 const requireSso = computed(() => configStore.config?.authentication?.require_sso ?? false)
 const showSsoButtons = computed(() => enableSso.value && ssoProviders.value.length > 0)
 const showPasswordLogin = computed(() => !requireSso.value)
+
+type SessionNotice = readonly [title: string, message: string]
+const SESSION_NOTICES: Record<string, SessionNotice> = {
+  expired: ['Session expired', 'Your session has expired. Please sign in again.'],
+  revoked: ['Session revoked', 'Your session was revoked. Please sign in again.'],
+  deactivated: [
+    'Account deactivated',
+    'This account has been deactivated. Contact your administrator.',
+  ],
+  token_changed: [
+    'Session ended after a security change',
+    'Your security settings changed. Please sign in again.',
+  ],
+  logout_all: [
+    'Signed out everywhere',
+    'You have been signed out on all devices. Please sign in again.',
+  ],
+  unauthorized: ['Session ended', 'Your session is no longer valid. Please sign in again.'],
+}
 
 const sessionNotice = computed(() => {
   if (route?.query?.error === 'oauth_failed') {
@@ -34,33 +55,41 @@ const sessionNotice = computed(() => {
       message: 'We could not complete single sign-on. Please try signing in again.',
     }
   }
-  switch (auth.logoutReason) {
-    case 'expired':
-      return {
-        title: 'Session expired',
-        message: 'Your session has expired. Please sign in again.',
-      }
-    case 'revoked':
-      return {
-        title: 'Session revoked',
-        message: 'Your session was revoked. Please sign in again.',
-      }
-    case 'logout_all':
-      return {
-        title: 'Signed out everywhere',
-        message: 'You have been signed out on all devices. Please sign in again.',
-      }
-    case 'unauthorized':
-      return {
-        title: 'Session ended',
-        message: 'Your session is no longer valid. Please sign in again.',
-      }
-    default:
-      return null
+  const entry = auth.logoutReason ? SESSION_NOTICES[auth.logoutReason] : undefined
+  return entry ? { title: entry[0], message: entry[1] } : null
+})
+
+const showSessionDialog = computed(() => !!sessionNotice.value && !noticeDismissed.value)
+
+function focusDialogAction() {
+  void nextTick(() => dialogActionButton.value?.focus())
+}
+
+function dismissSessionDialog() {
+  noticeDismissed.value = true
+  void nextTick(() => document.getElementById('email')?.focus())
+}
+
+function handleDialogKeydown(event: KeyboardEvent) {
+  if (!showSessionDialog.value) return
+  if (event.key === 'Tab') {
+    event.preventDefault()
+    dialogActionButton.value?.focus()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    dismissSessionDialog()
   }
+}
+
+watch(sessionNotice, notice => {
+  noticeDismissed.value = false
+  if (notice) focusDialogAction()
 })
 
 onMounted(async () => {
+  window.addEventListener?.('keydown', handleDialogKeydown)
+  if (sessionNotice.value) focusDialogAction()
+
   // Load config first to check SSO settings
   await configStore.loadConfig()
 
@@ -74,6 +103,8 @@ onMounted(async () => {
     }
   }
 })
+
+onBeforeUnmount(() => window.removeEventListener?.('keydown', handleDialogKeydown))
 
 async function handleLogin() {
   loading.value = true
@@ -154,6 +185,36 @@ function getProviderIconClass(providerType: string): string {
     >
       <p class="font-semibold">{{ sessionNotice.title }}</p>
       <p class="mt-1">{{ sessionNotice.message }}</p>
+    </div>
+
+    <div
+      v-if="showSessionDialog && sessionNotice"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="session-dialog-title"
+      aria-describedby="session-dialog-message"
+      data-testid="session-dialog"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    >
+      <div class="w-full max-w-sm rounded-lg bg-white p-6 shadow-xl">
+        <h2 id="session-dialog-title" class="text-lg font-semibold text-gray-900">
+          {{ sessionNotice.title }}
+        </h2>
+        <p id="session-dialog-message" class="mt-2 text-sm text-gray-600">
+          {{ sessionNotice.message }}
+        </p>
+        <div class="mt-5 flex justify-end">
+          <button
+            ref="dialogActionButton"
+            type="button"
+            data-testid="session-dialog-action"
+            class="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-brand-foreground shadow-sm hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+            @click="dismissSessionDialog"
+          >
+            Sign in again
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- SSO Buttons -->

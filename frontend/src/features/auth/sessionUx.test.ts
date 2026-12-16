@@ -3,6 +3,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import type { AuthUser } from '@/core/entities/Auth'
+import { HttpError } from '@/api/http/errors'
+
+type ClientModule = typeof import('@/api/client')
+let api: ClientModule['default']
+let v4Api: ClientModule['v4Api']
 
 const resetMessages = vi.fn()
 const clearChannels = vi.fn()
@@ -20,9 +25,6 @@ const syncTheme = vi.fn()
 const replaceLocation = vi.fn()
 const clientGet = vi.fn()
 const clientPost = vi.fn()
-const v4ApiPost = vi.fn()
-const logoutAllSessions = vi.fn()
-const updateUser = vi.fn()
 const loadConfig = vi.fn()
 const routeQuery = ref<Record<string, string>>({})
 
@@ -91,28 +93,6 @@ vi.mock('@/features/theme/stores/themeStore', () => ({
   }),
 }))
 
-vi.mock('@/api/client', () => ({
-  default: {
-    post: clientPost,
-    get: clientGet,
-    put: vi.fn(),
-    delete: vi.fn(),
-  },
-  v4Api: {
-    post: v4ApiPost,
-    get: vi.fn(),
-    put: vi.fn(),
-    delete: vi.fn(),
-  },
-}))
-
-vi.mock('@/api/users', () => ({
-  usersApi: {
-    logoutAllSessions,
-    update: updateUser,
-  },
-}))
-
 vi.mock('vue-router', () => ({
   useRoute: () => ({
     query: routeQuery.value,
@@ -134,16 +114,34 @@ vi.mock('@/features/config/stores/configStore', () => ({
   }),
 }))
 
+function jsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 401 ? 'Unauthorized' : 'Error',
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as Response
+}
+
 describe('auth session reason and failure handling', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    if (!api) {
+      const clientModule = await import('@/api/client')
+      api = clientModule.default
+      v4Api = clientModule.v4Api
+    }
     setActivePinia(createPinia())
     vi.clearAllMocks()
     sessionStorage.clear()
+    clientPost.mockReset()
     clientPost.mockResolvedValue({ data: { status: 'OK' } })
+    clientGet.mockReset()
     clientGet.mockResolvedValue({ data: {} })
-    v4ApiPost.mockResolvedValue({ data: { status: 'OK' } })
-    logoutAllSessions.mockResolvedValue({ data: { status: 'OK' } })
     loadConfig.mockResolvedValue(undefined)
+    vi.spyOn(api, 'post').mockImplementation(clientPost as never)
+    vi.spyOn(api, 'get').mockImplementation(clientGet as never)
     vi.stubGlobal('window', {
       location: {
         pathname: '/',
@@ -153,6 +151,7 @@ describe('auth session reason and failure handling', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
@@ -176,33 +175,26 @@ describe('auth session reason and failure handling', () => {
     expect(String(replaceLocation.mock.calls[0]?.[0])).not.toContain('token-value')
   })
 
-  it('persists the expired reason and clears local state without calling logout with a dead token', async () => {
-    const { useAuthStore } = await import('./stores/authStore')
-    const store = useAuthStore()
+  it.each(['expired', 'revoked', 'deactivated', 'token_changed'] as const)(
+    'persists the %s reason and clears local state without notifying logout',
+    async reason => {
+      const { useAuthStore } = await import('./stores/authStore')
+      const store = useAuthStore()
 
-    store.token = 'expired-token-value'
-    await store.logout('expired')
+      const token = `${reason}-token-value`
+      store.token = token
+      store.user = { id: 'user-1', username: 'alice' } as unknown as AuthUser
+      await store.logout(reason)
 
-    expect(store.logoutReason).toBe('expired')
-    expect(sessionStorage.getItem('auth_logout_reason')).toBe('expired')
-    expect(store.token).toBe('')
-    expect(store.user).toBeNull()
-    expect(clientPost).not.toHaveBeenCalledWith('/auth/logout')
-    expect(replaceLocation).toHaveBeenCalledWith('/login')
-    expect(replaceLocation).not.toHaveBeenCalledWith(expect.stringContaining('expired-token-value'))
-  })
-
-  it('persists the revoked reason from terminal websocket closes', async () => {
-    const { useAuthStore } = await import('./stores/authStore')
-    const store = useAuthStore()
-
-    store.token = 'revoked-token-value'
-    await store.logout('revoked')
-
-    expect(store.logoutReason).toBe('revoked')
-    expect(sessionStorage.getItem('auth_logout_reason')).toBe('revoked')
-    expect(replaceLocation).toHaveBeenCalledWith('/login')
-  })
+      expect(store.logoutReason).toBe(reason)
+      expect(sessionStorage.getItem('auth_logout_reason')).toBe(reason)
+      expect(store.token).toBe('')
+      expect(store.user).toBeNull()
+      expect(clientPost).not.toHaveBeenCalledWith('/auth/logout')
+      expect(replaceLocation).toHaveBeenCalledWith('/login')
+      expect(replaceLocation).not.toHaveBeenCalledWith(expect.stringContaining(token))
+    }
+  )
 
   it('clears a stale logout notice on successful login', async () => {
     const { useAuthStore } = await import('./stores/authStore')
@@ -260,13 +252,14 @@ describe('auth session reason and failure handling', () => {
   })
 
   it('logout-all calls the v4 endpoint, clears the local session and persists a clear reason', async () => {
+    const postSpy = vi.spyOn(v4Api, 'post').mockResolvedValue({ data: { status: 'OK' } } as never)
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
 
     store.token = 'all-devices-token'
     await store.logoutAllDevices()
 
-    expect(logoutAllSessions).toHaveBeenCalledTimes(1)
+    expect(postSpy).toHaveBeenCalledWith('/users/sessions/revoke/all')
     expect(store.token).toBe('')
     expect(store.user).toBeNull()
     expect(store.logoutReason).toBe('logout_all')
@@ -275,17 +268,84 @@ describe('auth session reason and failure handling', () => {
   })
 
   it('logout-all surfaces API failures without clearing the local session', async () => {
+    vi.spyOn(v4Api, 'post').mockRejectedValueOnce(new Error('server unavailable'))
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
 
     store.token = 'all-devices-token'
     store.user = { id: 'user-1', username: 'alice' } as unknown as AuthUser
-    logoutAllSessions.mockRejectedValueOnce(new Error('server unavailable'))
 
     await expect(store.logoutAllDevices()).rejects.toThrow('server unavailable')
     expect(store.token).toBe('all-devices-token')
     expect(store.user?.id).toBe('user-1')
+    expect(store.logoutReason).toBeNull()
+    expect(sessionStorage.getItem('auth_logout_reason')).toBeNull()
     expect(replaceLocation).not.toHaveBeenCalled()
+  })
+
+  it('does not persist logout_all or clear the session when revoke-all returns 401', async () => {
+    vi.restoreAllMocks()
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(401, { message: 'session expired' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+
+    store.token = 'revoke-all-token'
+    store.user = { id: 'user-1', username: 'alice' } as unknown as AuthUser
+    const logoutSpy = vi.spyOn(store, 'logout')
+
+    await expect(store.logoutAllDevices()).rejects.toMatchObject({
+      status: 401,
+      data: { message: 'session expired' },
+    })
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/users/sessions/revoke/all')
+    expect(logoutSpy).not.toHaveBeenCalled()
+    expect(store.token).toBe('revoke-all-token')
+    expect(store.user?.id).toBe('user-1')
+    expect(store.logoutReason).toBeNull()
+    expect(sessionStorage.getItem('auth_logout_reason')).toBeNull()
+    expect(replaceLocation).not.toHaveBeenCalled()
+  })
+
+  it('does not log out or persist a notice when login without a token returns 401', async () => {
+    vi.restoreAllMocks()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse(401, { message: 'invalid credentials' }))
+    )
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+    const logoutSpy = vi.spyOn(store, 'logout')
+
+    store.token = ''
+    await expect(
+      api.post('/auth/login', { email: 'alice@example.test', password: 'wrong' })
+    ).rejects.toMatchObject({ status: 401 })
+
+    expect(logoutSpy).not.toHaveBeenCalled()
+    expect(store.logoutReason).toBeNull()
+    expect(sessionStorage.getItem('auth_logout_reason')).toBeNull()
+    expect(replaceLocation).not.toHaveBeenCalled()
+  })
+
+  it('ends an authenticated session with the expired reason on a 401 response', async () => {
+    vi.restoreAllMocks()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse(401, { message: 'token expired' }))
+    )
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+
+    store.token = 'live-token'
+    await expect(api.get('/auth/me')).rejects.toMatchObject({ status: 401 })
+    await flushPromises()
+
+    expect(store.token).toBe('')
+    expect(store.logoutReason).toBe('expired')
+    expect(sessionStorage.getItem('auth_logout_reason')).toBe('expired')
+    expect(replaceLocation).toHaveBeenCalledWith('/login')
   })
 
   it('never logs the auth token when notifying the server of logout fails', async () => {
@@ -300,18 +360,18 @@ describe('auth session reason and failure handling', () => {
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('super-secret-token')
     errorSpy.mockRestore()
   })
-
-  it('usersApi.logoutAllSessions posts to the v4 revoke-all endpoint', async () => {
-    const actual = await vi.importActual<typeof import('@/api/users')>('@/api/users')
-
-    await actual.usersApi.logoutAllSessions()
-
-    expect(v4ApiPost).toHaveBeenCalledWith('/users/sessions/revoke/all')
-  })
 })
 
 describe('session notices and logout-all settings UI', () => {
   let pinia: ReturnType<typeof createPinia>
+
+  async function mountLoginView(attachTo?: HTMLElement) {
+    const { default: LoginView } = await import('@/views/auth/LoginView.vue')
+    return mount(LoginView, {
+      ...(attachTo ? { attachTo } : {}),
+      global: { plugins: [pinia], stubs: { RouterLink: true } },
+    })
+  }
 
   beforeEach(() => {
     pinia = createPinia()
@@ -322,42 +382,78 @@ describe('session notices and logout-all settings UI', () => {
     loadConfig.mockResolvedValue(undefined)
   })
 
-  it.each([
-    ['expired', 'Session expired'],
-    ['revoked', 'Session revoked'],
-    ['logout_all', 'Signed out everywhere'],
-  ] as const)('renders an accessible notice for %s logout reason', async (reason, title) => {
-    const { useAuthStore } = await import('./stores/authStore')
-    const store = useAuthStore()
-    store.logoutReason = reason
-    const { default: LoginView } = await import('@/views/auth/LoginView.vue')
-
-    const wrapper = mount(LoginView, {
-      global: {
-        plugins: [pinia],
-        stubs: { RouterLink: true },
-      },
-    })
-    await flushPromises()
-
-    const notice = wrapper.get('[data-testid="session-notice"]')
-    expect(notice.attributes('role')).toBe('alert')
-    expect(notice.text()).toContain(title)
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
-  it('renders the OAuth failure notice from the login route query', async () => {
+  it.each([
+    ['expired', 'Session expired', 'session has expired'],
+    ['revoked', 'Session revoked', 'session was revoked'],
+    ['deactivated', 'Account deactivated', 'account has been deactivated'],
+    ['token_changed', 'Session ended after a security change', 'security settings changed'],
+    ['logout_all', 'Signed out everywhere', 'signed out on all devices'],
+  ] as const)(
+    'renders an accessible notice and alertdialog for %s logout reason',
+    async (reason, title, detail) => {
+      const { useAuthStore } = await import('./stores/authStore')
+      const store = useAuthStore()
+      store.logoutReason = reason
+      const wrapper = await mountLoginView()
+      await flushPromises()
+      const notice = wrapper.get('[data-testid="session-notice"]')
+      expect(notice.attributes('role')).toBe('alert')
+      expect(notice.text()).toContain(title)
+      expect(notice.text()).toContain(detail)
+      const dialog = wrapper.get('[role="alertdialog"]')
+      expect(dialog.attributes('aria-modal')).toBe('true')
+      expect(dialog.attributes('aria-labelledby')).toBe('session-dialog-title')
+      expect(dialog.attributes('aria-describedby')).toBe('session-dialog-message')
+      expect(dialog.text()).toContain(title)
+      expect(dialog.text()).toContain(detail)
+      expect(wrapper.get('[data-testid="session-dialog-action"]').text()).toContain('Sign in')
+      wrapper.unmount()
+    }
+  )
+
+  it('renders the OAuth failure notice and alertdialog from the login route query', async () => {
     routeQuery.value = { error: 'oauth_failed' }
-    const { default: LoginView } = await import('@/views/auth/LoginView.vue')
-
-    const wrapper = mount(LoginView, {
-      global: {
-        plugins: [pinia],
-        stubs: { RouterLink: true },
-      },
-    })
+    const wrapper = await mountLoginView()
     await flushPromises()
-
     expect(wrapper.get('[data-testid="session-notice"]').text()).toContain('Single sign-on failed')
+    expect(wrapper.get('[role="alertdialog"]').text()).toContain('Single sign-on failed')
+    wrapper.unmount()
+  })
+
+  it('focuses the dialog action and dismisses to the sign-in form without retrying', async () => {
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+    store.logoutReason = 'revoked'
+    const wrapper = await mountLoginView(document.body)
+    await flushPromises()
+    const action = wrapper.get('[data-testid="session-dialog-action"]')
+    expect(document.activeElement).toBe(action.element)
+    await action.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="session-notice"]').text()).toContain('Session revoked')
+    expect(document.activeElement?.id).toBe('email')
+    wrapper.unmount()
+  })
+
+  it('dismisses the session dialog with Escape without retrying authentication', async () => {
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+    store.logoutReason = 'expired'
+    const logoutSpy = vi.spyOn(store, 'logout')
+    const wrapper = await mountLoginView(document.body)
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(logoutSpy).not.toHaveBeenCalled()
+    expect(document.activeElement?.id).toBe('email')
+    wrapper.unmount()
   })
 
   it('calls logoutAllDevices from the profile settings control', async () => {
@@ -367,30 +463,33 @@ describe('session notices and logout-all settings UI', () => {
     const logoutSpy = vi.spyOn(store, 'logoutAllDevices').mockResolvedValue()
     const { default: ProfileTab } = await import('@/components/settings/profile/ProfileTab.vue')
 
-    const wrapper = mount(ProfileTab, {
-      global: { plugins: [pinia] },
-    })
+    const wrapper = mount(ProfileTab, { global: { plugins: [pinia] } })
     const button = wrapper.get('[data-testid="logout-all-button"]')
     expect(button.text()).toContain('Log out of all devices')
     await button.trigger('click')
     await flushPromises()
 
     expect(logoutSpy).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 
-  it('shows a visible error when logout-all fails', async () => {
+  it('shows backend detail when logout-all fails with an HttpError', async () => {
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
     store.user = { id: 'user-1', username: 'alice', role: 'member' } as unknown as AuthUser
-    vi.spyOn(store, 'logoutAllDevices').mockRejectedValue(new Error('server unavailable'))
+    vi.spyOn(store, 'logoutAllDevices').mockRejectedValue(
+      new HttpError(503, {
+        error: { code: 'SERVICE_UNAVAILABLE', message: 'session management unavailable' },
+      })
+    )
     const { default: ProfileTab } = await import('@/components/settings/profile/ProfileTab.vue')
 
-    const wrapper = mount(ProfileTab, {
-      global: { plugins: [pinia] },
-    })
+    const wrapper = mount(ProfileTab, { global: { plugins: [pinia] } })
     await wrapper.get('[data-testid="logout-all-button"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('server unavailable')
+    expect(wrapper.text()).toContain('session management unavailable')
+    expect(wrapper.text()).not.toContain('HTTP 503')
+    wrapper.unmount()
   })
 })

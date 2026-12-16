@@ -143,6 +143,17 @@ async function handleSaveStatus() {
   }
 }
 
+function getLogoutAllErrorMessage(e: unknown): string {
+  const candidate = e as { data?: unknown; response?: { data?: unknown } } | null
+  for (const payload of [candidate?.data, candidate?.response?.data]) {
+    const record = payload as { message?: unknown; error?: unknown } | null
+    const nested = record?.error as { message?: unknown } | string | null | undefined
+    const detail = record?.message ?? (typeof nested === 'string' ? nested : nested?.message)
+    if (typeof detail === 'string' && detail.trim()) return detail
+  }
+  return getApiErrorMessage(e) || 'Failed to log out of all devices'
+}
+
 async function handleLogoutAll() {
   if (loggingOutAll.value) return
   loggingOutAll.value = true
@@ -151,7 +162,7 @@ async function handleLogoutAll() {
   try {
     await auth.logoutAllDevices()
   } catch (e: unknown) {
-    error.value = getApiErrorMessage(e) || 'Failed to log out of all devices'
+    error.value = getLogoutAllErrorMessage(e)
   } finally {
     loggingOutAll.value = false
   }

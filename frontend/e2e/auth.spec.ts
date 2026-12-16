@@ -339,6 +339,7 @@ test.describe('Mobile auth and session journeys against the live backend', () =>
     await expect(page).toHaveURL('/login', { timeout: 20000 })
     const notice = page.getByTestId('session-notice')
     await expect(notice).toContainText('Session expired')
+    await expect(page.getByRole('alertdialog')).toContainText('Session expired')
     await expectNoHorizontalScroll(page)
     expect(await page.evaluate(() => sessionStorage.getItem('auth_token') ?? '')).toBe('')
     expectNoTokenLeak(page, shortLivedToken, leaks)
@@ -376,6 +377,7 @@ test.describe('Mobile auth and session journeys against the live backend', () =>
 
     await expect(page).toHaveURL('/login', { timeout: 20000 })
     await expect(page.getByTestId('session-notice')).toContainText('Session revoked')
+    await expect(page.getByRole('alertdialog')).toContainText('Session revoked')
     await expectNoHorizontalScroll(page)
     expect(await page.evaluate(() => sessionStorage.getItem('auth_token') ?? '')).toBe('')
     expectNoTokenLeak(page, freshLogin.token, leaks)
@@ -397,7 +399,13 @@ test.describe('Mobile auth and session journeys against the live backend', () =>
 
     const storedToken = await page.evaluate(() => sessionStorage.getItem('auth_token'))
     expect(storedToken).toBeTruthy()
+    expect(storedToken).not.toBe(mobileUser.token)
     expectNoTokenLeak(page, storedToken!, leaks)
+
+    const secondSessionBefore = await fetch(`${state.apiBase}/auth/me`, {
+      headers: { Authorization: `Bearer ${mobileUser.token}` },
+    })
+    expect(secondSessionBefore.status).toBe(200)
 
     await page.getByTestId('user-menu-trigger').click()
     await page.getByRole('button', { name: 'Profile', exact: true }).click()
@@ -409,8 +417,14 @@ test.describe('Mobile auth and session journeys against the live backend', () =>
 
     await expect(page).toHaveURL('/login', { timeout: 20000 })
     await expect(page.getByTestId('session-notice')).toContainText('Signed out everywhere')
+    await expect(page.getByRole('alertdialog')).toContainText('Signed out everywhere')
     await expectNoHorizontalScroll(page)
     expect(await page.evaluate(() => sessionStorage.getItem('auth_token') ?? '')).toBe('')
     expectNoTokenLeak(page, storedToken!, leaks)
+
+    const secondSessionAfter = await fetch(`${state.apiBase}/auth/me`, {
+      headers: { Authorization: `Bearer ${mobileUser.token}` },
+    })
+    expect(secondSessionAfter.status).toBe(401)
   })
 })
