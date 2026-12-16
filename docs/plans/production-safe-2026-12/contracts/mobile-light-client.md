@@ -35,6 +35,12 @@ Endpoints: `GET /users/me/teams`, `/users/me/teams/{team_id}/channels`,
 `/users/me/channels`, `/teams/{team_id}/channels`, channel member and unread
 endpoints, `POST /users/status/ids`.
 
+Status read note: `GET /users/me/status`, `GET /users/{user_id}/status`, and
+`POST /users/status/ids` return only `user_id`, `status`, `manual`, and
+`last_activity_at`. Custom status `text`/`emoji`/`expires_at` are exposed only
+through the `PUT /users/me/status` snapshot response and status change events;
+no GET endpoint currently exposes them.
+
 ### J3 — Read and send messages
 
 - Open a channel, page backwards through posts, see new posts live.
@@ -99,7 +105,10 @@ Endpoints: `/websocket` with `sequence_number`, `resync_required` contract.
 - Notification prefs, theme (light/dark), custom status with expiry.
 - Preferences persist server-side where the API supports it.
 
-Endpoints: `/users/{id}/preferences`, `/users/status/custom`.
+Endpoints: `/users/{id}/preferences`,
+`PUT/DELETE /users/{user_id}/status/custom`,
+`GET /users/{user_id}/status/custom/recent`. Current custom status is verified
+through the `PUT /users/me/status` snapshot response (see J2 status read note).
 
 ## 3. Non-goals
 

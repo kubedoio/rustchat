@@ -6,8 +6,9 @@ use rustchat::mattermost_compat::id::encode_mm_id;
 use serde_json::Value;
 
 use crate::harness::{
-    add_channel_member, add_team_member, assert_shape, create_channel, create_dm, create_group_dm,
-    create_org, create_post, create_team, filled, fixture, login_v4, register_user, TestApp,
+    add_channel_member, add_team_member, assert_no_extra_top_level_keys, assert_shape,
+    create_channel, create_dm, create_group_dm, create_org, create_post, create_team, filled,
+    fixture, login_v4, register_user, TestApp,
 };
 
 fn channel_by_id<'a>(channels: &'a Value, id: &str) -> &'a Value {
@@ -147,10 +148,8 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
     assert_eq!(unread_body["team_id"], encode_mm_id(team_id));
     assert_eq!(unread_body["channel_id"], channel.mm_id);
     assert_eq!(unread_body["msg_count"], 2);
-    assert!(
-        unread_body["mention_count"].as_i64().unwrap_or(0) >= 1,
-        "mention was counted: {unread_body}"
-    );
+    assert_eq!(unread_body["mention_count"], 1);
+    assert_eq!(unread_body["mention_count_root"], 1);
     assert_eq!(unread_body["msg_count_root"], 2);
 
     let team_unreads = fetch_array(&app, "/api/v4/users/me/teams/unread", &token_a).await;
@@ -165,7 +164,8 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         team_unread,
         "team_unread_response",
     );
-    assert!(team_unread["mention_count"].as_i64().unwrap_or(0) >= 1);
+    assert_eq!(team_unread["mention_count"], 1);
+    assert_eq!(team_unread["mention_count_root"], 1);
 
     let single_team_unread = app
         .api_client
@@ -186,7 +186,8 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         &single_body,
         "single_team_unread_response",
     );
-    assert!(single_body["mention_count"].as_i64().unwrap_or(0) >= 1);
+    assert_eq!(single_body["mention_count"], 1);
+    assert_eq!(single_body["mention_count_root"], 1);
 
     let read = app
         .api_client
@@ -303,9 +304,36 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         .expect("update status with custom text");
     assert_eq!(StatusCode::OK, rich_status.status());
     let rich_body: Value = rich_status.json().await.expect("status JSON");
+    let status_update_fixture = fixture("mobile.json", "status_update_response");
+    assert_no_extra_top_level_keys(&status_update_fixture, &rich_body, "rich_status_update");
+    assert_eq!(rich_body["user_id"], a.mm_id);
     assert_eq!(rich_body["status"], "away");
     assert_eq!(rich_body["text"], "On call");
     assert_eq!(rich_body["emoji"], ":phone:");
+    assert!(rich_body["expires_at"].is_null());
+
+    // GET /users/me/status and POST /users/status/ids intentionally expose the
+    // Mattermost status/manual fields only. Assert custom status through the
+    // PUT /users/me/status snapshot response contract instead.
+    let rich_snapshot = app
+        .api_client
+        .put(format!("{}/api/v4/users/me/status", app.address))
+        .bearer_auth(&token_a)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("read status snapshot");
+    assert_eq!(StatusCode::OK, rich_snapshot.status());
+    let rich_snapshot_body: Value = rich_snapshot.json().await.expect("snapshot JSON");
+    assert_no_extra_top_level_keys(
+        &status_update_fixture,
+        &rich_snapshot_body,
+        "rich_status_snapshot",
+    );
+    assert_eq!(rich_snapshot_body["status"], "away");
+    assert_eq!(rich_snapshot_body["text"], "On call");
+    assert_eq!(rich_snapshot_body["emoji"], ":phone:");
+    assert!(rich_snapshot_body["expires_at"].is_null());
 
     let my_status = app
         .api_client
@@ -316,13 +344,22 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         .expect("my status");
     assert_eq!(StatusCode::OK, my_status.status());
     let my_status_body: Value = my_status.json().await.expect("my status JSON");
-    assert_shape(
-        &fixture("mobile.json", "status_response"),
-        &my_status_body,
-        "status_response",
-    );
+    let status_fixture = fixture("mobile.json", "status_response");
+    assert_shape(&status_fixture, &my_status_body, "status_response");
+    assert_no_extra_top_level_keys(&status_fixture, &my_status_body, "status_response");
+    assert_eq!(my_status_body["user_id"], a.mm_id);
     assert_eq!(my_status_body["status"], "away");
     assert_eq!(my_status_body["manual"], true);
+    assert!(my_status_body["last_activity_at"].as_i64().unwrap_or(0) > 0);
+    for custom_field in ["text", "emoji", "expires_at"] {
+        assert!(
+            !my_status_body
+                .as_object()
+                .expect("status object")
+                .contains_key(custom_field),
+            "GET /users/me/status stays status/manual only (contract gap for {custom_field})"
+        );
+    }
 
     let status_ids_request = filled(
         fixture("mobile.json", "status_ids_request"),
@@ -341,11 +378,8 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
     let items = statuses_body.as_array().expect("statuses array");
     assert_eq!(items.len(), 2);
     for item in items {
-        assert_shape(
-            &fixture("mobile.json", "status_response"),
-            item,
-            "status_response",
-        );
+        assert_shape(&status_fixture, item, "status_response");
+        assert_no_extra_top_level_keys(&status_fixture, item, "status_response");
     }
     let a_status = items
         .iter()
@@ -353,5 +387,15 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         .expect("A status present");
     assert_eq!(a_status["status"], "away");
     assert_eq!(a_status["manual"], true);
-    assert!(items.iter().any(|item| item["user_id"] == b.mm_id));
+    assert!(a_status["last_activity_at"].as_i64().unwrap_or(0) > 0);
+    let b_status = items
+        .iter()
+        .find(|item| item["user_id"] == b.mm_id)
+        .expect("B status present");
+    assert!(
+        ["online", "away", "dnd", "offline"]
+            .contains(&b_status["status"].as_str().expect("B status string")),
+        "B status is a valid Mattermost presence value"
+    );
+    assert!(b_status["last_activity_at"].as_i64().unwrap_or(0) > 0);
 }

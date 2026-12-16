@@ -8,18 +8,21 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::harness::{
-    add_channel_member, add_team_member, assert_shape, create_channel, create_org, create_team,
-    filled, fixture, login_v4, register_user, ChannelRef, MobileUser, TestApp,
+    add_channel_member, add_team_member, assert_no_extra_top_level_keys, assert_shape,
+    assert_token_not_in, create_channel, create_org, create_team, filled, fixture, login_v4,
+    register_user, ChannelRef, MobileUser, TestApp,
 };
 
 const JWT_SECRET: &str = "test-secret";
 
-fn sid_of(token: &str) -> Uuid {
+fn claims_of(token: &str) -> rustchat::auth::jwt::Claims {
     validate_token_with_policy(token, JWT_SECRET, None, None)
         .expect("session token decodes")
         .claims
-        .sid
-        .expect("token carries sid")
+}
+
+fn sid_of(token: &str) -> Uuid {
+    claims_of(token).sid.expect("token carries sid")
 }
 
 async fn evict_auth_cache(app: &TestApp, sid: Uuid, user_id: Uuid) {
@@ -76,6 +79,8 @@ async fn j1_session_list_revoke_and_logout_all() {
     let token_a = login_v4(&app, &user).await;
     let token_b = login_v1(&app, &user).await;
     assert_eq!(200, me_status(&app, &token_b).await, "v1 token works on v4");
+    let claims_b = claims_of(&token_b);
+    let sid_b = sid_of(&token_b);
 
     let list = app
         .api_client
@@ -85,28 +90,49 @@ async fn j1_session_list_revoke_and_logout_all() {
         .await
         .expect("list sessions");
     assert_eq!(StatusCode::OK, list.status());
-    let sessions: Value = list.json().await.expect("sessions JSON");
+    let list_text = list.text().await.expect("sessions body");
+    assert_token_not_in("session list body", &token_a, &list_text);
+    assert_token_not_in("session list body", &token_b, &list_text);
+    let sessions: Value = serde_json::from_str(&list_text).expect("sessions JSON");
     let items = sessions.as_array().expect("sessions array");
     assert!(items.len() >= 2, "registration plus logins are listed");
+    let mut saw_b_session = false;
     for session in items {
-        assert_shape(
-            &fixture("auth.json", "session_response"),
-            session,
-            "session_response",
-        );
+        let session_fixture = fixture("auth.json", "session_response");
+        assert_shape(&session_fixture, session, "session_response");
+        assert_no_extra_top_level_keys(&session_fixture, session, "session_response");
         assert_eq!(
             26,
             session["id"].as_str().expect("session id").len(),
             "session id is an MM-encoded 26-char id"
         );
         assert_eq!(session["user_id"], user.mm_id);
+        let create_at = session["create_at"].as_i64().expect("create_at");
+        let expires_at = session["expires_at"].as_i64().expect("expires_at");
+        let last_activity_at = session["last_activity_at"]
+            .as_i64()
+            .expect("last_activity_at");
+        assert!(create_at > 0, "session create_at is populated");
+        assert!(expires_at > create_at, "session expires after creation");
+        assert!(
+            last_activity_at > 0,
+            "session last_activity_at is populated"
+        );
+        if session["id"] == encode_mm_id(sid_b) {
+            assert_eq!(
+                expires_at,
+                claims_b.exp * 1000,
+                "session expiry matches the token exp claim"
+            );
+            saw_b_session = true;
+        }
         let object = session.as_object().expect("session object");
         for secret in ["token", "token_hash", "token_prefix", "secret"] {
             assert!(!object.contains_key(secret), "session leaks {secret}");
         }
     }
+    assert!(saw_b_session, "v1 login session is listed");
 
-    let sid_b = sid_of(&token_b);
     let revoke = app
         .api_client
         .post(format!(
@@ -119,12 +145,16 @@ async fn j1_session_list_revoke_and_logout_all() {
         .await
         .expect("revoke session");
     assert_eq!(StatusCode::OK, revoke.status());
-    let revoke_body: Value = revoke.json().await.expect("revoke JSON");
+    let revoke_text = revoke.text().await.expect("revoke body");
+    assert_token_not_in("revoke response body", &token_a, &revoke_text);
+    assert_token_not_in("revoke response body", &token_b, &revoke_text);
+    let revoke_body: Value = serde_json::from_str(&revoke_text).expect("revoke JSON");
     assert_shape(
         &fixture("auth.json", "logout_response"),
         &revoke_body,
         "revoke_response",
     );
+    assert_eq!(revoke_body["status"], "OK");
     assert_eq!(
         401,
         me_status(&app, &token_b).await,
@@ -138,18 +168,24 @@ async fn j1_session_list_revoke_and_logout_all() {
 
     let logout_all = app
         .api_client
-        .post(format!("{}/api/v4/users/sessions/revoke/all", app.address))
+        .post(format!(
+            "{}/api/v4/users/{}/sessions/revoke/all",
+            app.address, user.mm_id
+        ))
         .bearer_auth(&token_a)
         .send()
         .await
         .expect("logout-all request");
     assert_eq!(StatusCode::OK, logout_all.status());
-    let logout_body: Value = logout_all.json().await.expect("logout-all JSON");
+    let logout_text = logout_all.text().await.expect("logout-all body");
+    assert_token_not_in("logout-all response body", &token_a, &logout_text);
+    let logout_body: Value = serde_json::from_str(&logout_text).expect("logout-all JSON");
     assert_shape(
         &fixture("auth.json", "logout_response"),
         &logout_body,
         "logout_all_response",
     );
+    assert_eq!(logout_body["status"], "OK");
     assert_eq!(
         401,
         me_status(&app, &token_a).await,
@@ -165,11 +201,35 @@ async fn j1_session_list_revoke_and_logout_all() {
         .send()
         .await
         .expect("list sessions after logout-all");
-    let sessions: Value = list.json().await.expect("sessions JSON");
+    let list_text = list.text().await.expect("sessions body");
+    assert_token_not_in("session list after logout-all", &token_c, &list_text);
+    let sessions: Value = serde_json::from_str(&list_text).expect("sessions JSON");
     assert_eq!(
         1,
         sessions.as_array().expect("array").len(),
         "only the fresh session remains active"
+    );
+
+    let alias_logout_all = app
+        .api_client
+        .post(format!("{}/api/v4/users/sessions/revoke/all", app.address))
+        .bearer_auth(&token_c)
+        .send()
+        .await
+        .expect("compatibility logout-all alias request");
+    assert_eq!(StatusCode::OK, alias_logout_all.status());
+    let alias_text = alias_logout_all.text().await.expect("alias body");
+    assert_token_not_in("logout-all alias response body", &token_c, &alias_text);
+    let alias_body: Value = serde_json::from_str(&alias_text).expect("alias JSON");
+    assert_shape(
+        &fixture("auth.json", "logout_response"),
+        &alias_body,
+        "logout_all_alias_response",
+    );
+    assert_eq!(
+        401,
+        me_status(&app, &token_c).await,
+        "compatibility alias revokes caller sessions"
     );
 }
 
@@ -348,7 +408,9 @@ async fn j1_revoked_token_is_rejected_across_journeys() {
         .await
         .expect("logout request");
     assert_eq!(StatusCode::OK, logout.status());
-    let body: Value = logout.json().await.expect("logout JSON");
+    let logout_text = logout.text().await.expect("logout body");
+    assert_token_not_in("logout response body", &token, &logout_text);
+    let body: Value = serde_json::from_str(&logout_text).expect("logout JSON");
     assert_shape(
         &fixture("auth.json", "logout_response"),
         &body,
@@ -362,11 +424,14 @@ async fn j1_revoked_token_is_rejected_across_journeys() {
             response.status(),
             "{label} after logout"
         );
-        let body: Value = response.json().await.expect("revoked error JSON");
+        let error_text = response.text().await.expect("revoked error body");
+        assert_token_not_in(label, &token, &error_text);
+        let body: Value = serde_json::from_str(&error_text).expect("revoked error JSON");
         assert_shape(
             &fixture("auth.json", "error_response"),
             &body,
             "revoked_session_error",
         );
+        assert_eq!(body["error"]["code"], "UNAUTHORIZED");
     }
 }

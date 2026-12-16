@@ -91,6 +91,30 @@ pub fn assert_shape(fixture: &Value, actual: &Value, path: &str) {
     }
 }
 
+/// Reject unexpected top-level response fields for sensitive payloads while
+/// still allowing nested values (for example opaque `props`/`timezone` maps)
+/// to vary.
+pub fn assert_no_extra_top_level_keys(fixture: &Value, actual: &Value, path: &str) {
+    let (Some(expected), Some(object)) = (fixture.as_object(), actual.as_object()) else {
+        panic!("{path}: expected objects for top-level key check");
+    };
+    for key in object.keys() {
+        assert!(
+            expected.contains_key(key),
+            "{path}: unexpected response key {key}"
+        );
+    }
+}
+
+/// Compare an issued credential against a recorded location/body without ever
+/// printing the credential or the payload in failure output.
+pub fn assert_token_not_in(assertion: &str, token: &str, haystack: &str) {
+    assert!(
+        !haystack.contains(token),
+        "{assertion}: issued token material leaked"
+    );
+}
+
 pub async fn create_org(app: &TestApp, label: &str) -> Uuid {
     let org_id = Uuid::new_v4();
     sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
@@ -165,15 +189,22 @@ pub async fn login_v4(app: &TestApp, user: &MobileUser) -> String {
         .expect("v4 login returns Token header")
         .to_string();
     let body: Value = response.json().await.expect("login JSON body");
-    assert_shape(
-        &fixture("auth.json", "login_response"),
-        &body,
-        "login_response",
-    );
+    let login_fixture = fixture("auth.json", "login_response");
+    assert_shape(&login_fixture, &body, "login_response");
+    assert_no_extra_top_level_keys(&login_fixture, &body, "login_response");
+    assert_eq!(body["id"], user.mm_id);
+    assert_eq!(body["username"], user.username);
+    assert_eq!(body["email"], user.email);
+    assert_eq!(body["email_verified"], true);
     assert!(
-        !body.to_string().contains(&token),
-        "token is not echoed in the JSON response body"
+        body["roles"]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .any(|role| role == "system_user"),
+        "login response roles include system_user"
     );
+    assert_token_not_in("login response body", &token, &body.to_string());
     token
 }
 

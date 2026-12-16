@@ -3,7 +3,7 @@
 //! Journey-to-test map:
 //! - J1:
 //!   - `j1_auth::j1_password_login_me_and_logout`
-//!   - `j1_auth::j1_oidc_login_callback_and_code_exchange_issue_session`
+//!   - `j1_auth::j1_oidc_mobile_login_callback_and_code_exchange_issue_session`
 //!   - `j1_sessions::j1_session_list_revoke_and_logout_all`
 //!   - `j1_sessions::j1_expired_session_returns_unauthorized_with_reason`
 //!   - `j1_sessions::j1_revoked_token_is_rejected_across_journeys`
