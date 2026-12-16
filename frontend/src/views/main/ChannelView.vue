@@ -19,8 +19,6 @@ import ChannelSettingsModal from '../../components/modals/ChannelSettingsModal.v
 import VideoCallModal from '../../components/modals/VideoCallModal.vue'
 import UserProfileModal from '../../components/modals/UserProfileModal.vue'
 import TypingIndicator from '../../components/channel/TypingIndicator.vue'
-import ActiveCall from '../../components/calls/ActiveCall.vue'
-import IncomingCallModal from '../../components/calls/IncomingCallModal.vue'
 import { useUIStore, type RhsView } from '../../features/ui/stores/uiStore'
 import { useThreadStore } from '../../features/messages'
 
@@ -372,12 +370,6 @@ function handleKeydown(e: KeyboardEvent) {
       :url="uiStore.videoCallUrl"
       @close="uiStore.closeVideoCall"
     />
-
-    <!-- Active Call Widget -->
-    <ActiveCall />
-
-    <!-- Incoming Call Modal -->
-    <IncomingCallModal />
 
     <!-- User Profile Modal -->
     <UserProfileModal

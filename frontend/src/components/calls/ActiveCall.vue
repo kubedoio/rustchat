@@ -2,6 +2,7 @@
 import { useCallsStore } from '@/features/calls'
 import { useAuthStore } from '../../features/auth/stores/authStore'
 import { useChannelStore } from '@/features/channels/stores/channelStore'
+import { useBreakpoints } from '../../composables/useBreakpoints'
 import { computed, ref, watchEffect } from 'vue'
 import {
   Maximize2,
@@ -21,6 +22,7 @@ import {
 const callsStore = useCallsStore()
 const authStore = useAuthStore()
 const channelStore = useChannelStore()
+const { isMobileOrTablet } = useBreakpoints()
 
 const activeCall = computed(() => callsStore.currentCall)
 const isExpanded = computed(() => callsStore.isExpanded)
@@ -28,6 +30,7 @@ const isMuted = computed(() => callsStore.isMuted)
 const isHandRaised = computed(() => callsStore.isHandRaised)
 const isScreenSharing = computed(() => callsStore.isScreenSharing)
 const participants = computed<any[]>(() => callsStore.currentCallParticipants)
+const allowVideoScreenShare = computed(() => !isMobileOrTablet.value)
 
 const showParticipants = ref(false)
 const showMenu = ref(false)
@@ -37,7 +40,7 @@ const speakingParticipants = computed(() => callsStore.speakingParticipants)
 const screenVideoRef = ref<HTMLVideoElement | null>(null)
 
 const screenShareStream = computed(() => {
-  if (!activeCall.value) return null
+  if (!activeCall.value || !allowVideoScreenShare.value) return null
 
   // If local user is sharing, use local screen stream
   if (activeCall.value.screenStream) return activeCall.value.screenStream
@@ -153,6 +156,7 @@ const formatDuration = (startAt: number | string | Date) => {
 <template>
   <div
     v-if="activeCall"
+    data-testid="active-call"
     class="fixed transition-all duration-300 bg-bg-surface-1 border border-border-1 shadow-2xl rounded-xl overflow-hidden z-50 flex flex-col"
     :class="[isExpanded ? 'inset-4' : 'bottom-4 right-4 w-80']"
   >
@@ -172,7 +176,7 @@ const formatDuration = (startAt: number | string | Date) => {
       </div>
       <div class="flex items-center space-x-1 shrink-0">
         <button
-          class="p-1.5 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 transition-colors"
+          class="flex items-center justify-center min-h-11 min-w-11 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 transition-colors"
           :title="isExpanded ? 'Minimize' : 'Maximize'"
           @click="toggleExpand"
         >
@@ -271,7 +275,8 @@ const formatDuration = (startAt: number | string | Date) => {
                 class="relative ml-1"
               >
                 <button
-                  class="p-1 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                  class="flex items-center justify-center min-h-11 min-w-11 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                  aria-label="Participant actions"
                   @click="toggleParticipantMenu(participant.session_id)"
                 >
                   <MoreVertical class="w-3.5 h-3.5" />
@@ -279,7 +284,7 @@ const formatDuration = (startAt: number | string | Date) => {
 
                 <div
                   v-if="participantMenuOpen === participant.session_id"
-                  class="absolute right-0 top-full mt-1 w-32 bg-bg-surface-2 border border-border-1 rounded shadow-xl z-50 py-1"
+                  class="absolute right-0 top-full mt-1 w-32 bg-bg-surface-2 border border-border-1 rounded shadow-xl z-50 py-1 [&_button]:min-h-11"
                 >
                   <button
                     class="w-full px-3 py-1.5 text-left text-xs text-text-2 hover:bg-bg-surface-2 flex items-center"
@@ -344,7 +349,7 @@ const formatDuration = (startAt: number | string | Date) => {
       <!-- Mute/Unmute -->
       <button
         :class="[
-          'w-12 h-12 rounded-full flex items-center justify-center transition-all',
+          'min-h-11 min-w-11 w-12 h-12 rounded-full flex items-center justify-center transition-all',
           isMuted
             ? 'bg-danger/20 text-danger hover:bg-danger/30'
             : 'bg-bg-surface-2 text-text-1 hover:bg-bg-surface-1',
@@ -359,7 +364,7 @@ const formatDuration = (startAt: number | string | Date) => {
       <!-- Raise Hand -->
       <button
         :class="[
-          'w-10 h-10 rounded-full flex items-center justify-center transition-all',
+          'min-h-11 min-w-11 rounded-full flex items-center justify-center transition-all',
           isHandRaised
             ? 'bg-warning/20 text-warning'
             : 'bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1',
@@ -372,13 +377,15 @@ const formatDuration = (startAt: number | string | Date) => {
 
       <!-- Screen Share -->
       <button
+        v-if="allowVideoScreenShare || isScreenSharing"
         :class="[
-          'w-10 h-10 rounded-full flex items-center justify-center transition-all',
+          'min-h-11 min-w-11 rounded-full flex items-center justify-center transition-all',
           isScreenSharing
             ? 'bg-success/20 text-success'
             : 'bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1',
         ]"
         :title="isScreenSharing ? 'Stop sharing' : 'Share screen'"
+        :aria-label="isScreenSharing ? 'Stop sharing' : 'Share screen'"
         @click="toggleScreenShare"
       >
         <Monitor class="w-4 h-4" />
@@ -388,7 +395,7 @@ const formatDuration = (startAt: number | string | Date) => {
       <button
         v-if="isExpanded"
         :class="[
-          'w-10 h-10 rounded-full flex items-center justify-center transition-all',
+          'min-h-11 min-w-11 rounded-full flex items-center justify-center transition-all',
           showParticipants
             ? 'bg-brand/20 text-brand'
             : 'bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1',
@@ -402,7 +409,7 @@ const formatDuration = (startAt: number | string | Date) => {
       <!-- More Options -->
       <div class="relative">
         <button
-          class="w-10 h-10 rounded-full flex items-center justify-center bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1 transition-all"
+          class="min-h-11 min-w-11 rounded-full flex items-center justify-center bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1 transition-all"
           title="More options"
           @click="showMenu = !showMenu"
         >
@@ -411,7 +418,7 @@ const formatDuration = (startAt: number | string | Date) => {
 
         <div
           v-if="showMenu"
-          class="absolute bottom-full mb-2 right-0 w-48 bg-bg-surface-2 border border-border-1 rounded-lg shadow-xl py-1 z-50"
+          class="absolute bottom-full mb-2 right-0 w-48 bg-bg-surface-2 border border-border-1 rounded-lg shadow-xl py-1 z-50 [&_button]:min-h-11"
         >
           <div class="fixed inset-0 z-[-1]" @click="showMenu = false"></div>
 
@@ -449,11 +456,36 @@ const formatDuration = (startAt: number | string | Date) => {
 
       <!-- Hangup -->
       <button
-        class="w-12 h-12 rounded-full bg-danger hover:bg-danger/90 text-text-1 flex items-center justify-center transition-all"
+        class="min-h-11 min-w-11 w-12 h-12 rounded-full bg-danger hover:bg-danger/90 text-text-1 flex items-center justify-center transition-all"
         title="Leave call"
         @click="handleHangup"
       >
         <PhoneOff class="w-5 h-5" />
+      </button>
+    </div>
+  </div>
+  <div
+    v-if="!activeCall && callsStore.callFailure && callsStore.callFailure.action !== 'accept'"
+    role="alert"
+    data-testid="call-failure"
+    class="fixed bottom-4 left-4 right-4 z-50 rounded-xl border border-danger/40 bg-bg-surface-1 p-4 shadow-2xl sm:left-auto sm:w-80"
+  >
+    <p class="text-sm font-medium text-text-1">
+      Failed to {{ callsStore.callFailure.action === 'start' ? 'start call' : 'join call' }}
+    </p>
+    <p class="mt-1 break-words text-sm text-text-2">{{ callsStore.callFailure.reason }}</p>
+    <div class="mt-3 flex gap-2">
+      <button
+        class="min-h-11 flex-1 rounded-r-2 bg-brand px-3 text-sm font-medium text-brand-foreground"
+        @click="callsStore.retryCall().catch(() => undefined)"
+      >
+        Retry
+      </button>
+      <button
+        class="min-h-11 flex-1 rounded-r-2 border border-border-1 px-3 text-sm text-text-2"
+        @click="callsStore.clearCallFailure()"
+      >
+        Dismiss
       </button>
     </div>
   </div>

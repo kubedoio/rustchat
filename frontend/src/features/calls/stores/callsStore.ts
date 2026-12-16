@@ -18,6 +18,7 @@ export interface CurrentCall {
   remoteStreams: Map<string, MediaStream>
 }
 
+type CallAction = 'start' | 'join' | 'accept'
 export const useCallsStore = defineStore('calls', () => {
   const { onEvent } = useWebSocket()
   const toast = useToast()
@@ -29,10 +30,13 @@ export const useCallsStore = defineStore('calls', () => {
   const currentCall = ref<CurrentCall | null>(null)
   const isExpanded = ref(false)
   const incomingCall = ref<{ channelId: string; callerId: string } | null>(null)
+  const callFailure = ref<{ action: CallAction; channelId: string; reason: string } | null>(null)
   const isMuted = ref(true)
   const isHandRaised = ref(false)
   const isScreenSharing = ref(false)
   const speakingParticipants = ref<Set<string>>(new Set())
+  let pendingIceCandidates: RTCIceCandidateInit[] = []
+  let awaitingRemoteDescription = false
 
   // Device preferences (stored in localStorage)
   const preferredAudioInput = ref<string>(localStorage.getItem('calls_preferred_audio_input') || '')
@@ -87,6 +91,21 @@ export const useCallsStore = defineStore('calls', () => {
       }
     }
     return undefined
+  }
+
+  function callErrorMessage(e: unknown, fallback = 'Unknown error') {
+    const d = (e as { data?: { message?: string; error?: { message?: string } | string } })?.data
+    const m = d?.message ?? (typeof d?.error === 'string' ? d.error : d?.error?.message)
+    return m || getErrorMessage(e, fallback)
+  }
+
+  const clearCallFailure = () => (callFailure.value = null)
+
+  async function flushPendingIceCandidates(pc: RTCPeerConnection) {
+    while (pendingIceCandidates.length) {
+      const candidate = pendingIceCandidates.shift()!
+      await pc.addIceCandidate(candidate).catch(e => log.error('Queued ICE failed', e))
+    }
   }
 
   function findMySessionId(call: CallState): string {
@@ -298,12 +317,17 @@ export const useCallsStore = defineStore('calls', () => {
     if (!signal?.type) return
 
     try {
-      if (signal.type === 'ice-candidate' && signal.candidate) {
-        await active.peerConnection.addIceCandidate({
-          candidate: signal.candidate as string,
+      if (signal.type === 'ice-candidate' && typeof signal.candidate === 'string') {
+        const candidate = {
+          candidate: signal.candidate,
           sdpMid: (signal.sdp_mid ?? null) as string | null,
           sdpMLineIndex: (signal.sdp_mline_index ?? null) as number | null,
-        })
+        }
+        if (awaitingRemoteDescription || !active.peerConnection.remoteDescription)
+          pendingIceCandidates.push(candidate)
+        else await active.peerConnection.addIceCandidate(candidate)
+      } else if (signal.type === 'error') {
+        toast.error('Call error', readEventString(signal, 'message') || 'Call signaling error')
       }
     } catch (error) {
       log.error('Failed to handle signaling event', error)
@@ -356,7 +380,7 @@ export const useCallsStore = defineStore('calls', () => {
     }
   }
 
-  async function loadCallForChannel(channelId: string) {
+  async function loadCallForChannel(channelId: string, throwOnError = false) {
     try {
       const { data } = await callsApi.getCallForChannel(channelId)
       if (!data) {
@@ -378,14 +402,16 @@ export const useCallsStore = defineStore('calls', () => {
       return data
     } catch (error: unknown) {
       // Silently handle 404s as they just mean there's no active call in the channel
-      if (!isNotFoundError(error)) {
+      if (!isNotFoundError(error) && (error as { status?: number })?.status !== 404) {
         log.error('Failed to load call for channel', error)
+        if (throwOnError) throw error
       }
       return null
     }
   }
 
   async function startCall(channelId: string) {
+    callFailure.value = null
     try {
       // First get config for ICE servers
       const config = await loadConfig()
@@ -395,7 +421,7 @@ export const useCallsStore = defineStore('calls', () => {
 
       // Start the call on the server
       const { data: callData } = await callsApi.startCall(channelId)
-      const channelState = await loadCallForChannel(channelId)
+      const channelState = await loadCallForChannel(channelId, true)
       if (!channelState?.call) {
         throw new Error('Call started but state could not be loaded')
       }
@@ -432,15 +458,17 @@ export const useCallsStore = defineStore('calls', () => {
       cleanupWebRTC()
       currentCall.value = null
       log.error('Failed to start call', error)
-      toast.error('Failed to start call', getErrorMessage(error))
+      callFailure.value = { action: 'start', channelId, reason: callErrorMessage(error) }
+      toast.error('Failed to start call', callErrorMessage(error))
       throw error
     }
   }
 
-  async function joinCall(channelId: string) {
+  async function joinCall(channelId: string, action: 'join' | 'accept' = 'join') {
+    callFailure.value = null
     try {
       // Check if there's an active call
-      const channelState = await loadCallForChannel(channelId)
+      const channelState = await loadCallForChannel(channelId, true)
       if (!channelState?.call) {
         throw new Error('No active call in this channel')
       }
@@ -486,9 +514,19 @@ export const useCallsStore = defineStore('calls', () => {
       cleanupWebRTC()
       currentCall.value = null
       log.error('Failed to join call', error)
-      toast.error('Failed to join call', getErrorMessage(error))
+      const reason = callErrorMessage(error)
+      callFailure.value = { action, channelId, reason }
+      toast.error(action === 'accept' ? 'Failed to accept call' : 'Failed to join call', reason)
       throw error
     }
+  }
+
+  async function retryCall() {
+    const f = callFailure.value
+    if (!f) return
+    if (currentCall.value) cleanupWebRTC()
+    currentCall.value = null
+    return f.action === 'start' ? startCall(f.channelId) : joinCall(f.channelId, f.action)
   }
 
   async function leaveCall() {
@@ -509,8 +547,11 @@ export const useCallsStore = defineStore('calls', () => {
       isScreenSharing.value = false
       isExpanded.value = false
       speakingParticipants.value.clear()
+      callFailure.value = null
     } catch (error) {
       log.error('Failed to leave call', error)
+      currentCall.value = null
+      toast.error('Failed to leave call', callErrorMessage(error, 'Could not leave call'))
     }
   }
 
@@ -532,9 +573,11 @@ export const useCallsStore = defineStore('calls', () => {
       isScreenSharing.value = false
       isExpanded.value = false
       speakingParticipants.value.clear()
+      callFailure.value = null
     } catch (error) {
       log.error('Failed to end call', error)
-      toast.error('Failed to end call', 'Only the host can end the call')
+      currentCall.value = null
+      toast.error('Failed to end call', callErrorMessage(error, 'Only the host can end the call'))
     }
   }
 
@@ -678,6 +721,7 @@ export const useCallsStore = defineStore('calls', () => {
         iceServers:
           (iceServers || []).length > 0 ? iceServers : [{ urls: 'stun:stun.l.google.com:19302' }],
       })
+      if (currentCall.value) currentCall.value.peerConnection = pc
 
       // Add local stream tracks
       stream.getTracks().forEach(track => {
@@ -742,6 +786,7 @@ export const useCallsStore = defineStore('calls', () => {
         }
       }
 
+      awaitingRemoteDescription = true
       const { data: answer } = await createAndSendOffer(channelId, pc)
 
       // Set remote description
@@ -751,6 +796,8 @@ export const useCallsStore = defineStore('calls', () => {
           sdp: answer.sdp,
         })
       )
+      await flushPendingIceCandidates(pc)
+      awaitingRemoteDescription = false
 
       return {
         pc,
@@ -763,6 +810,8 @@ export const useCallsStore = defineStore('calls', () => {
   }
 
   function cleanupWebRTC() {
+    pendingIceCandidates = []
+    awaitingRemoteDescription = false
     if (currentCall.value?.peerConnection) {
       currentCall.value.peerConnection.close()
     }
@@ -851,6 +900,7 @@ export const useCallsStore = defineStore('calls', () => {
         await renegotiate(channelId, pc)
         isScreenSharing.value = false
       } else {
+        if (window.matchMedia?.('(min-width: 1024px)').matches === false) return
         // Start screen sharing
         const stream = await navigator.mediaDevices.getDisplayMedia({
           video: true,
@@ -879,6 +929,8 @@ export const useCallsStore = defineStore('calls', () => {
         isScreenSharing.value = true
       }
     } catch (error) {
+      pendingIceCandidates = []
+      awaitingRemoteDescription = false
       log.error('Failed to toggle screen share', error)
       await stopLocalScreenShare()
       isScreenSharing.value = false
@@ -886,6 +938,7 @@ export const useCallsStore = defineStore('calls', () => {
   }
 
   async function renegotiate(channelId: string, pc: RTCPeerConnection) {
+    awaitingRemoteDescription = true
     const { data: answer } = await createAndSendOffer(channelId, pc)
     await pc.setRemoteDescription(
       new RTCSessionDescription({
@@ -893,6 +946,8 @@ export const useCallsStore = defineStore('calls', () => {
         sdp: answer.sdp,
       })
     )
+    await flushPendingIceCandidates(pc)
+    awaitingRemoteDescription = false
   }
 
   async function sendReaction(emoji: string) {
@@ -972,6 +1027,7 @@ export const useCallsStore = defineStore('calls', () => {
     activeCalls.value.clear()
     currentCall.value = null
     incomingCall.value = null
+    callFailure.value = null
     isExpanded.value = false
     isMuted.value = true
     isHandRaised.value = false
@@ -986,6 +1042,7 @@ export const useCallsStore = defineStore('calls', () => {
     currentCall,
     isExpanded,
     incomingCall,
+    callFailure,
     isMuted,
     isHandRaised,
     isScreenSharing,
@@ -1005,6 +1062,8 @@ export const useCallsStore = defineStore('calls', () => {
     loadCallForChannel,
     startCall,
     joinCall,
+    retryCall,
+    clearCallFailure,
     leaveCall,
     endCall,
     toggleMute,
