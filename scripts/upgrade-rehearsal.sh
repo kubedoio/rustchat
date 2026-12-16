@@ -91,8 +91,18 @@ note() {
   echo "upgrade-rehearsal: $*"
 }
 
+# Generate a 64-character hex secret. The published 0.5.1 backend rejects
+# secrets containing "123" as a weak pattern; because hex digits can spell
+# that substring by chance, regenerate until it is absent.
 rand_hex() {
-  od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
+  local value
+  while :; do
+    value="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+    if [[ "${value}" != *123* ]]; then
+      printf '%s' "${value}"
+      return 0
+    fi
+  done
 }
 
 validate_version() {
