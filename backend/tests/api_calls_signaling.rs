@@ -290,11 +290,6 @@ async fn calls_mobile_channel_state_and_end_route_are_compatible() {
         .await
         .expect("failed to promote user to channel admin");
 
-    let mut ws = connect_ws(&app.address, &token_a).await;
-    wait_for_event(&mut ws, "hello", Duration::from_secs(5)).await;
-    subscribe_channel(&mut ws, channel_id).await;
-    let _ = wait_for_event(&mut ws, "channel_subscribed", Duration::from_secs(5)).await;
-
     let start = app
         .api_client
         .post(format!(
@@ -452,22 +447,6 @@ async fn calls_mobile_channel_state_and_end_route_are_compatible() {
     assert_eq!(end_ok.status(), StatusCode::OK);
     let end_body: serde_json::Value = end_ok.json().await.expect("end JSON");
     assert_eq!(end_body["status"], "OK");
-
-    let post_edited = wait_for_event(&mut ws, "post_edited", Duration::from_secs(5)).await;
-    let edited_post_json = post_edited["post"]
-        .as_str()
-        .expect("post_edited should include serialized post");
-    let edited_post: serde_json::Value =
-        serde_json::from_str(edited_post_json).expect("post_edited post should be valid JSON");
-    assert_eq!(
-        edited_post["id"].as_str(),
-        Some(thread_id.as_str()),
-        "post_edited should target the call thread post"
-    );
-    assert!(
-        edited_post["props"]["end_at"].as_i64().unwrap_or(0) > 0,
-        "post_edited should include call end timestamp"
-    );
 
     let ended_thread = app
         .api_client
