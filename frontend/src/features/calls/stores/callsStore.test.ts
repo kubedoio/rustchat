@@ -1,0 +1,375 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { useCallsStore } from './callsStore'
+
+const mocks = vi.hoisted(() => ({
+  handlers: {} as Record<string, (data: unknown) => void | Promise<void>>,
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), register: vi.fn() },
+  authStore: { user: { id: 'user-1' } },
+  callsApi: {
+    getConfig: vi.fn(),
+    getTurnCredentials: vi.fn(),
+    getCalls: vi.fn(),
+    getCallForChannel: vi.fn(),
+    startCall: vi.fn(),
+    joinCall: vi.fn(),
+    leaveCall: vi.fn(),
+    endCall: vi.fn(),
+    mute: vi.fn(),
+    unmute: vi.fn(),
+    toggleScreenShare: vi.fn(),
+    sendOffer: vi.fn(),
+    sendIceCandidate: vi.fn(),
+  },
+}))
+
+vi.mock('@/utils/log', () => ({
+  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}))
+vi.mock('../../../api/calls', () => ({ default: mocks.callsApi }))
+vi.mock('../../../composables/useWebSocket', () => ({
+  useWebSocket: () => ({
+    onEvent: (event: string, callback: (data: unknown) => void | Promise<void>) => {
+      mocks.handlers[event] = callback
+    },
+  }),
+}))
+vi.mock('../../../composables/useToast', () => ({ useToast: () => mocks.toast }))
+vi.mock('../../auth/stores/authStore', () => ({ useAuthStore: () => mocks.authStore }))
+
+class FakeTrack {
+  kind = 'audio'
+  enabled = true
+  id = 'track-1'
+  stop = vi.fn()
+
+  constructor(kind = 'audio') {
+    this.kind = kind
+  }
+}
+
+class FakeStream {
+  id = 'local-stream'
+  tracks: FakeTrack[]
+
+  constructor(tracks: FakeTrack[] = [new FakeTrack()]) {
+    this.tracks = tracks
+  }
+
+  getTracks() {
+    return this.tracks
+  }
+
+  getAudioTracks() {
+    return this.tracks.filter(track => track.kind === 'audio')
+  }
+
+  getVideoTracks() {
+    return this.tracks.filter(track => track.kind === 'video')
+  }
+}
+
+class FakePeerConnection {
+  static instances: FakePeerConnection[] = []
+  remoteDescription: unknown = null
+  localDescription: unknown = null
+  onicecandidate: ((event: unknown) => void) | null = null
+  ontrack: ((event: unknown) => void) | null = null
+  addIceCandidate = vi.fn(async () => {})
+  addTrack = vi.fn(() => ({ replaceTrack: vi.fn(async () => {}) }))
+  createOffer = vi.fn(async () => ({ type: 'offer', sdp: 'v=0\r\n' }))
+  setLocalDescription = vi.fn(async (desc: unknown) => {
+    this.localDescription = desc
+  })
+  setRemoteDescription = vi.fn(async (desc: unknown) => {
+    this.remoteDescription = desc
+  })
+  close = vi.fn()
+  getTransceivers = vi.fn(() => [])
+
+  constructor() {
+    FakePeerConnection.instances.push(this)
+  }
+}
+
+function buildCallState(channelId = 'ch-1') {
+  return {
+    id: 'call-1',
+    id_raw: 'call-1',
+    channel_id: channelId,
+    channel_id_raw: channelId,
+    start_at: Date.now(),
+    owner_id: 'user-1',
+    owner_id_raw: 'user-1',
+    host_id: 'user-1',
+    host_id_raw: 'user-1',
+    sessions: {
+      'session-1': {
+        session_id: 'session-1',
+        session_id_raw: 'session-1',
+        user_id: 'user-1',
+        user_id_raw: 'user-1',
+        username: 'alice',
+        display_name: 'Alice',
+        unmuted: false,
+        raised_hand: 0,
+      },
+    },
+  } as any
+}
+
+function mockViewport(isDesktop: boolean) {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn().mockImplementation((query: string) => ({
+      matches: isDesktop && query.includes('min-width: 1024px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+  )
+}
+
+let getUserMedia: ReturnType<typeof vi.fn>
+let getDisplayMedia: ReturnType<typeof vi.fn>
+
+beforeEach(() => {
+  vi.unstubAllGlobals()
+  setActivePinia(createPinia())
+  Object.keys(mocks.handlers).forEach(key => delete mocks.handlers[key])
+  vi.clearAllMocks()
+  FakePeerConnection.instances = []
+
+  getUserMedia = vi.fn(async () => new FakeStream())
+  getDisplayMedia = vi.fn(async () => new FakeStream([new FakeTrack('video')]))
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia, getDisplayMedia },
+  })
+  vi.stubGlobal('RTCPeerConnection', FakePeerConnection)
+  vi.stubGlobal('RTCRtpSender', { getCapabilities: vi.fn(() => ({ codecs: [] })) })
+  vi.stubGlobal(
+    'RTCSessionDescription',
+    class {
+      type: string
+      sdp: string
+      constructor(init: { type: string; sdp: string }) {
+        this.type = init.type
+        this.sdp = init.sdp
+      }
+    }
+  )
+  mockViewport(true)
+
+  mocks.callsApi.getConfig.mockResolvedValue({
+    data: {
+      ICEServersConfigs: [],
+      NeedsTURNCredentials: false,
+      EnableSimulcast: false,
+      AllowScreenSharing: true,
+    },
+  })
+  mocks.callsApi.getTurnCredentials.mockResolvedValue({ data: [] })
+  mocks.callsApi.getCalls.mockResolvedValue({ data: [] })
+  mocks.callsApi.getCallForChannel.mockImplementation(async (channelId: string) => ({
+    data: { channel_id: channelId, enabled: true, call: buildCallState(channelId) },
+  }))
+  mocks.callsApi.startCall.mockResolvedValue({ data: { id: 'call-1' } })
+  mocks.callsApi.joinCall.mockResolvedValue({ data: { status: 'OK' } })
+  mocks.callsApi.leaveCall.mockResolvedValue({ data: { status: 'OK' } })
+  mocks.callsApi.endCall.mockResolvedValue({ data: { status: 'OK' } })
+  mocks.callsApi.mute.mockResolvedValue({ data: { status: 'OK' } })
+  mocks.callsApi.unmute.mockResolvedValue({ data: { status: 'OK' } })
+  mocks.callsApi.toggleScreenShare.mockResolvedValue({ data: { status: 'OK' } })
+  mocks.callsApi.sendOffer.mockResolvedValue({ data: { sdp: 'answer-sdp', type_: 'answer' } })
+  mocks.callsApi.sendIceCandidate.mockResolvedValue({ data: { status: 'OK' } })
+})
+
+describe('callsStore failure state and retry', () => {
+  it('records an explicit reason for a failed start and retries the start', async () => {
+    const store = useCallsStore()
+    mocks.callsApi.startCall.mockRejectedValueOnce(new Error('Calls are disabled in this channel'))
+
+    await expect(store.startCall('ch-1')).rejects.toThrow('Calls are disabled in this channel')
+
+    expect(store.callFailure).toEqual({
+      action: 'start',
+      channelId: 'ch-1',
+      reason: 'Calls are disabled in this channel',
+    })
+    expect(store.currentCall).toBeNull()
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      'Failed to start call',
+      'Calls are disabled in this channel'
+    )
+
+    await store.retryCall()
+
+    expect(mocks.callsApi.startCall).toHaveBeenCalledTimes(2)
+    expect(store.callFailure).toBeNull()
+    expect(store.currentCall?.channelId).toBe('ch-1')
+  })
+
+  it('records join and accept failures and retries with the same action', async () => {
+    const store = useCallsStore()
+    mocks.callsApi.joinCall.mockRejectedValueOnce(new Error('Channel not found'))
+
+    await expect(store.joinCall('ch-1', 'accept')).rejects.toThrow('Channel not found')
+    expect(store.callFailure).toEqual({
+      action: 'accept',
+      channelId: 'ch-1',
+      reason: 'Channel not found',
+    })
+    expect(mocks.toast.error).toHaveBeenCalledWith('Failed to accept call', 'Channel not found')
+
+    await store.retryCall()
+    expect(mocks.callsApi.joinCall).toHaveBeenCalledTimes(2)
+    expect(store.callFailure).toBeNull()
+    expect(store.currentCall?.channelId).toBe('ch-1')
+  })
+
+  it('clears failure state explicitly', async () => {
+    const store = useCallsStore()
+    mocks.callsApi.startCall.mockRejectedValueOnce(new Error('Calls plugin not available'))
+    await expect(store.startCall('ch-1')).rejects.toThrow('Calls plugin not available')
+    expect(store.callFailure).not.toBeNull()
+
+    store.clearCallFailure()
+    expect(store.callFailure).toBeNull()
+  })
+})
+
+describe('callsStore signaling event handling', () => {
+  it('handles ice-candidate signals, ignores unrelated signals, and surfaces error signals', async () => {
+    const store = useCallsStore()
+    const pc = new FakePeerConnection()
+    pc.remoteDescription = { type: 'answer' }
+    store.currentCall = {
+      channelId: 'ch-1',
+      call: buildCallState('ch-1'),
+      mySessionId: 'session-1',
+      peerConnection: pc as any,
+      screenSender: null,
+      localStream: null,
+      screenStream: null,
+      remoteStreams: new Map(),
+    }
+    const handler = mocks.handlers['custom_com.mattermost.calls_signal']
+    expect(handler).toBeDefined()
+
+    await handler({
+      channel_id_raw: 'ch-1',
+      signal: {
+        type: 'ice-candidate',
+        candidate: 'candidate:1',
+        sdp_mid: '0',
+        sdp_mline_index: 0,
+      },
+    })
+    expect(pc.addIceCandidate).toHaveBeenCalledWith({
+      candidate: 'candidate:1',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    })
+
+    pc.addIceCandidate.mockClear()
+    await handler({
+      channel_id_raw: 'other-channel',
+      signal: { type: 'ice-candidate', candidate: 'candidate:2' },
+    })
+    await handler({ channel_id_raw: 'ch-1', signal: { type: 'answer', sdp: 'answer' } })
+    await handler({
+      channel_id_raw: 'ch-1',
+      signal: { type: 'connection-state', state: 'ready' },
+    })
+    expect(pc.addIceCandidate).not.toHaveBeenCalled()
+    expect(store.callFailure).toBeNull()
+
+    await handler({
+      channel_id_raw: 'ch-1',
+      signal: { type: 'error', message: 'SFU unavailable' },
+    })
+    expect(store.callFailure).toEqual({
+      action: 'join',
+      channelId: 'ch-1',
+      reason: 'SFU unavailable',
+    })
+  })
+
+  it('queues ice candidates that arrive before the remote answer is applied', async () => {
+    const store = useCallsStore()
+    mocks.callsApi.sendOffer.mockImplementationOnce(async () => {
+      await mocks.handlers['custom_com.mattermost.calls_signal']!({
+        channel_id_raw: 'ch-1',
+        signal: {
+          type: 'ice-candidate',
+          candidate: 'candidate:queued',
+          sdp_mid: '0',
+          sdp_mline_index: 0,
+        },
+      })
+      return { data: { sdp: 'answer-sdp', type_: 'answer' } }
+    })
+
+    await store.startCall('ch-1')
+
+    const pc = FakePeerConnection.instances[FakePeerConnection.instances.length - 1]!
+    expect(pc.setRemoteDescription).toHaveBeenCalled()
+    expect(pc.addIceCandidate).toHaveBeenCalledWith({
+      candidate: 'candidate:queued',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    })
+  })
+})
+
+describe('callsStore mobile screen-share gating', () => {
+  it('never requests getDisplayMedia on mobile viewports', async () => {
+    mockViewport(false)
+    const store = useCallsStore()
+    const pc = new FakePeerConnection()
+    store.currentCall = {
+      channelId: 'ch-1',
+      call: buildCallState('ch-1'),
+      mySessionId: 'session-1',
+      peerConnection: pc as any,
+      screenSender: null,
+      localStream: null,
+      screenStream: null,
+      remoteStreams: new Map(),
+    }
+
+    await store.toggleScreenShare()
+
+    expect(getDisplayMedia).not.toHaveBeenCalled()
+    expect(mocks.callsApi.toggleScreenShare).not.toHaveBeenCalled()
+    expect(store.isScreenSharing).toBe(false)
+  })
+
+  it('keeps screen sharing available on desktop viewports', async () => {
+    mockViewport(true)
+    const store = useCallsStore()
+    const pc = new FakePeerConnection()
+    store.currentCall = {
+      channelId: 'ch-1',
+      call: buildCallState('ch-1'),
+      mySessionId: 'session-1',
+      peerConnection: pc as any,
+      screenSender: null,
+      localStream: null,
+      screenStream: null,
+      remoteStreams: new Map(),
+    }
+
+    await store.toggleScreenShare()
+
+    expect(getDisplayMedia).toHaveBeenCalledTimes(1)
+    expect(mocks.callsApi.toggleScreenShare).toHaveBeenCalledWith('ch-1')
+    expect(store.isScreenSharing).toBe(true)
+  })
+})

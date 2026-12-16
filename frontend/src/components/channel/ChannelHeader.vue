@@ -56,16 +56,25 @@ const startNativeCall = async () => {
     return
   }
 
-  if (hasActiveCall.value) {
-    await callsStore.joinCall(props.channelId)
-  } else {
-    await callsStore.startCall(props.channelId)
+  try {
+    if (hasActiveCall.value) {
+      await callsStore.joinCall(props.channelId)
+    } else {
+      await callsStore.startCall(props.channelId)
+    }
+  } catch (error) {
+    // The calls store records an explicit failure reason with retry state.
+    log.debug('Call action failed', error)
   }
 }
 
 const joinExistingCall = async () => {
   if (hasActiveCall.value && props.channelId) {
-    await callsStore.joinCall(props.channelId)
+    try {
+      await callsStore.joinCall(props.channelId)
+    } catch (error) {
+      log.debug('Join call action failed', error)
+    }
   }
 }
 
