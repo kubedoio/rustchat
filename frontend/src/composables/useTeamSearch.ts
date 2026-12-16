@@ -1,23 +1,15 @@
-import { computed, onUnmounted, ref, watch } from 'vue'
-import {
-  DEFAULT_SEARCH_PER_PAGE,
-  getSearchErrorMessage,
-  searchApi,
-  type TeamSearchPost,
-} from '../api/search'
+import { onUnmounted, ref, watch } from 'vue'
+import * as search from '../api/search'
 
 export function useTeamSearch(options: {
   teamId: () => string | null
-  scope?: () => unknown
-  filter?: (post: TeamSearchPost) => boolean
   minLength?: number
   onSearch?: (terms: string) => void
 }) {
   const min = options.minLength ?? 2
   const query = ref('')
   const activeTerms = ref('')
-  const raw = ref<TeamSearchPost[]>([])
-  const results = computed(() => (options.filter ? raw.value.filter(options.filter) : raw.value))
+  const results = ref<search.TeamSearchPost[]>([])
   const loading = ref(false)
   const loadingMore = ref(false)
   const error = ref('')
@@ -25,84 +17,47 @@ export function useTeamSearch(options: {
   let page = 0
   let version = 0
   let timer: ReturnType<typeof setTimeout> | undefined
-
   function reset() {
-    version++
-    activeTerms.value = ''
-    raw.value = []
+    activeTerms.value = error.value = ''
+    results.value = []
     page = 0
-    hasMore.value = false
-    loading.value = loadingMore.value = false
-    error.value = ''
+    hasMore.value = loading.value = loadingMore.value = false
+    return ++version
   }
-
   async function run(nextPage: number, append: boolean) {
     const teamId = options.teamId()
-    if (!teamId) {
-      reset()
-      error.value = 'Select a team to search'
-      return
-    }
-    const current = ++version
-    if (append) {
-      loadingMore.value = true
-    } else {
-      activeTerms.value = query.value.trim()
-      raw.value = []
-      page = 0
-      hasMore.value = false
-      loading.value = true
-    }
+    if (!teamId) return (reset(), void (error.value = 'Select a team to search'))
+    const current = append ? ++version : reset()
+    if (append) loadingMore.value = true
+    else void ((activeTerms.value = query.value.trim()), (loading.value = true))
     error.value = ''
     try {
-      const response = await searchApi.searchTeam(teamId, {
+      const response = await search.searchApi.searchTeam(teamId, {
         terms: activeTerms.value,
         page: nextPage,
-        per_page: DEFAULT_SEARCH_PER_PAGE,
+        per_page: search.DEFAULT_SEARCH_PER_PAGE,
       })
       if (current !== version) return
       if (append) {
-        const ids = new Set(raw.value.map(post => post.id))
-        raw.value = [...raw.value, ...response.posts.filter(post => !ids.has(post.id))]
-      } else {
-        raw.value = response.posts
-        options.onSearch?.(activeTerms.value)
-      }
+        const ids = new Set(results.value.map(post => post.id))
+        results.value.push(...response.posts.filter(post => !ids.has(post.id)))
+      } else void ((results.value = response.posts), options.onSearch?.(activeTerms.value))
       page = nextPage
       hasMore.value = response.has_more
-    } catch (e: unknown) {
-      if (current === version) error.value = getSearchErrorMessage(e)
+    } catch (e) {
+      if (current === version) error.value = search.getSearchErrorMessage(e)
     } finally {
       if (current === version) loading.value = loadingMore.value = false
     }
   }
-
-  const start = () => {
-    if (query.value.trim().length >= min) void run(0, false)
-  }
-  const loadMore = () => {
-    if (!loading.value && !loadingMore.value && hasMore.value) void run(page + 1, true)
-  }
-
-  watch(query, value => {
-    if (timer) clearTimeout(timer)
-    reset()
-    if (value.trim().length >= min) timer = setTimeout(start, 300)
-  })
-
-  watch(
-    () => options.scope?.() ?? options.teamId(),
-    () => {
-      if (timer) clearTimeout(timer)
-      reset()
-      if (query.value.trim().length >= min) start()
-    }
-  )
-
-  onUnmounted(() => {
-    if (timer) clearTimeout(timer)
-    version++
-  })
-
+  const stop = () => void (timer && clearTimeout(timer))
+  const canSearch = () => query.value.trim().length >= min
+  const start = () => void (stop(), canSearch() && run(0, false))
+  const loadMore = () =>
+    void (!loading.value && !loadingMore.value && hasMore.value && run(page + 1, true))
+  const rewatch = () => (stop(), reset(), canSearch() && (timer = setTimeout(start, 300)))
+  watch(query, rewatch)
+  watch(options.teamId, rewatch)
+  onUnmounted(() => void (stop(), version++))
   return { query, activeTerms, results, loading, loadingMore, error, hasMore, loadMore, start }
 }

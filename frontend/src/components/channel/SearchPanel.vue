@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { Search, ExternalLink } from 'lucide-vue-next'
 import { format } from 'date-fns'
 import { useTeamSearch } from '../../composables/useTeamSearch'
@@ -16,39 +15,20 @@ const emit = defineEmits<{
   (e: 'jump', messageId: string): void
 }>()
 
-const channelStore = useChannelStore()
-const teamStore = useTeamStore()
-const activeTeamId = computed(
-  () =>
-    teamStore.currentTeamId ||
-    teamStore.currentTeam?.id ||
-    channelStore.currentChannel?.team_id ||
-    null
-)
-const {
-  query: searchQuery,
-  activeTerms,
-  results: searchResults,
-  loading,
-  loadingMore,
-  error,
-  hasMore,
-  loadMore,
-} = useTeamSearch({
-  teamId: () => activeTeamId.value,
-  scope: () => `${activeTeamId.value}:${props.channelId}`,
-  minLength: 1,
-  // Server search is team-scoped (manifest post_search is partial); keep this
-  // panel's channel context by filtering the returned team pages.
-  filter: post => post.channel_id === props.channelId,
-})
+const c = useChannelStore()
+const t = useTeamStore()
+const activeTeamId = () => t.currentTeamId || t.currentTeam?.id || c.currentChannel?.team_id || null
+const search = useTeamSearch({ teamId: activeTeamId, minLength: 1 })
+const { query, activeTerms, results, loading, loadingMore, error, hasMore, loadMore } = search
+const searchQuery = query
+const searchResults = results
 
 function jumpToMessage(message: TeamSearchPost) {
   emit('jump', message.id)
 }
 
 function authorName(post: TeamSearchPost): string {
-  const member = teamStore.members.find(member => member.user_id === post.user_id)
+  const member = t.members.find(member => member.user_id === post.user_id)
   return member?.username || member?.display_name || 'Unknown'
 }
 </script>
@@ -67,7 +47,7 @@ function authorName(post: TeamSearchPost): string {
           placeholder="Search messages..."
           class="w-full pl-sp-7 pr-4 py-2 bg-bg-surface-1 border border-border-1 rounded-r-2 text-sm focus-ring shadow-1 transition-standard"
           autofocus
-          aria-label="Search messages in this channel"
+          aria-label="Search messages in this team"
         />
       </div>
     </div>
@@ -82,15 +62,7 @@ function authorName(post: TeamSearchPost): string {
       </div>
 
       <div
-        v-else-if="error && searchResults.length === 0 && !hasMore"
-        class="text-center py-12 px-6 text-red-500"
-        role="alert"
-      >
-        {{ error }}
-      </div>
-
-      <div
-        v-else-if="searchQuery && searchResults.length === 0"
+        v-else-if="activeTerms && searchResults.length === 0"
         class="text-center py-12 text-gray-500 px-6"
       >
         <div
@@ -98,15 +70,17 @@ function authorName(post: TeamSearchPost): string {
         >
           <Search class="w-8 h-8 text-gray-300" />
         </div>
-        <p class="text-[15px] font-semibold text-gray-700">No results found</p>
-        <p class="text-xs text-gray-500 mt-1">
-          We couldn't find anything matching "{{ searchQuery }}"
+        <p v-if="error" role="alert" class="text-[15px] font-semibold text-red-500">{{ error }}</p>
+        <p v-else-if="hasMore" class="font-semibold">No matches on loaded pages — Load more</p>
+        <p v-else class="text-[15px] font-semibold text-gray-700">No results found</p>
+        <p v-if="!error && !hasMore" class="text-xs text-gray-500 mt-1">
+          We couldn't find anything matching "{{ activeTerms }}"
         </p>
       </div>
 
-      <div v-else-if="!searchQuery" class="text-center py-16 text-gray-400 px-6">
+      <div v-else-if="!activeTerms" class="text-center py-16 text-gray-400 px-6">
         <Search class="w-16 h-16 mx-auto mb-4 opacity-10" />
-        <p class="text-sm font-medium">Search messages in this channel</p>
+        <p class="text-sm font-medium">Search messages in this team</p>
       </div>
 
       <div v-else class="divide-y divide-border-1">
@@ -143,22 +117,12 @@ function authorName(post: TeamSearchPost): string {
         </div>
       </div>
 
-      <div
-        v-if="!loading && activeTerms && (searchResults.length > 0 || hasMore)"
-        class="border-t border-border-1 px-sp-4 py-sp-4 text-center"
-      >
-        <p v-if="error" role="alert" class="mb-2 text-xs text-red-500">{{ error }}</p>
-        <button
-          v-if="hasMore"
-          type="button"
-          class="px-3 py-2 text-sm font-medium text-brand hover:bg-brand/5 disabled:opacity-50"
-          :disabled="loadingMore"
-          aria-label="Load more search results"
-          @click="loadMore"
-        >
+      <div v-if="activeTerms && (searchResults.length || hasMore)" class="py-sp-4 text-center">
+        <p v-if="error" role="alert" class="text-xs text-red-500">{{ error }}</p>
+        <button v-else-if="hasMore" class="p-2 text-brand" @click="loadMore">
           {{ loadingMore ? 'Loading...' : 'Load more' }}
         </button>
-        <p v-else-if="!loadingMore" role="status" class="text-xs text-text-3">End of results</p>
+        <p v-else role="status" class="text-xs text-text-3">End of results</p>
       </div>
     </div>
   </div>

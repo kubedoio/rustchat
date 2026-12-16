@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TeamSearchPage, TeamSearchPost } from '../../api/search'
 
 const mocks = vi.hoisted(() => ({
@@ -43,14 +43,40 @@ function page(posts: TeamSearchPost[], has_more: boolean, pageNo = 0): TeamSearc
   return { posts, page: pageNo, per_page: 20, has_more }
 }
 
-describe('SearchPanel channel context with team-scoped v4 search', () => {
+async function waitForSearch() {
+  await vi.advanceTimersByTimeAsync(300)
+  await flushPromises()
+}
+
+type PanelWrapper = Awaited<ReturnType<typeof mountPanel>>
+
+function buttonByText(wrapper: PanelWrapper, text: string) {
+  return wrapper.findAll('button').find(button => button.text().trim() === text)
+}
+
+async function mountPanel() {
+  const SearchPanel = (await import('./SearchPanel.vue')).default
+  return mount(SearchPanel, { props: { channelId: 'channel-1' } })
+}
+
+const inputSelector = 'input[aria-label="Search messages in this team"]'
+
+describe('SearchPanel team-scoped v4 search', () => {
+  let wrapper: PanelWrapper | null = null
+
   beforeEach(() => {
+    vi.useFakeTimers()
     vi.clearAllMocks()
     mocks.teamStore.currentTeamId = 'team-1'
-    mocks.searchTeam.mockReset()
   })
 
-  it('uses team-scoped paged search and filters each page to the current channel', async () => {
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+    vi.useRealTimers()
+  })
+
+  it('shows team-scoped results across channels and paginates', async () => {
     mocks.searchTeam
       .mockResolvedValueOnce(
         page(
@@ -66,11 +92,9 @@ describe('SearchPanel channel context with team-scoped v4 search', () => {
         )
       )
 
-    const SearchPanel = (await import('./SearchPanel.vue')).default
-    const wrapper = mount(SearchPanel, { props: { channelId: 'channel-1' } })
-    await wrapper.find('input[aria-label="Search messages in this channel"]').setValue('needle')
-    await new Promise(resolve => setTimeout(resolve, 340))
-    await flushPromises()
+    wrapper = await mountPanel()
+    await wrapper.find(inputSelector).setValue('needle')
+    await waitForSearch()
 
     expect(mocks.searchTeam).toHaveBeenCalledWith('team-1', {
       terms: 'needle',
@@ -78,9 +102,10 @@ describe('SearchPanel channel context with team-scoped v4 search', () => {
       per_page: 20,
     })
     expect(wrapper.text()).toContain('in channel')
-    expect(wrapper.text()).not.toContain('other channel')
+    expect(wrapper.text()).toContain('other channel')
+    expect(wrapper.text()).not.toContain('No results found')
 
-    await wrapper.find('button[aria-label="Load more search results"]').trigger('click')
+    await buttonByText(wrapper, 'Load more')!.trigger('click')
     await flushPromises()
 
     expect(mocks.searchTeam).toHaveBeenLastCalledWith('team-1', {
@@ -89,8 +114,47 @@ describe('SearchPanel channel context with team-scoped v4 search', () => {
       per_page: 20,
     })
     expect(wrapper.text()).toContain('second page')
-    expect(wrapper.text()).not.toContain('other two')
+    expect(wrapper.text()).toContain('other two')
     expect(wrapper.find('[role="status"]').text()).toBe('End of results')
-    wrapper.unmount()
+    expect(buttonByText(wrapper, 'Load more')).toBeUndefined()
+  })
+
+  it('shows load-more guidance when an empty page still has more', async () => {
+    mocks.searchTeam
+      .mockResolvedValueOnce(page([], true))
+      .mockResolvedValueOnce(page([post('p1', 'channel-2', 'found later')], false, 1))
+
+    wrapper = await mountPanel()
+    await wrapper.find(inputSelector).setValue('needle')
+    await waitForSearch()
+
+    expect(wrapper.text()).toContain('No matches on loaded pages — Load more')
+    expect(wrapper.text()).not.toContain('No results found')
+
+    await buttonByText(wrapper, 'Load more')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.searchTeam).toHaveBeenLastCalledWith('team-1', {
+      terms: 'needle',
+      page: 1,
+      per_page: 20,
+    })
+    expect(wrapper.text()).toContain('found later')
+    expect(wrapper.find('[role="status"]').text()).toBe('End of results')
+  })
+
+  it('does not show a false empty state during debounce', async () => {
+    mocks.searchTeam.mockResolvedValueOnce(page([], false))
+
+    wrapper = await mountPanel()
+    await wrapper.find(inputSelector).setValue('needle')
+
+    expect(mocks.searchTeam).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('No results found')
+
+    await waitForSearch()
+
+    expect(wrapper.text()).toContain('No results found')
+    expect(wrapper.text()).toContain('We couldn\'t find anything matching "needle"')
   })
 })

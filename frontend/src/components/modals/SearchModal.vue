@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { X, Search, Hash, Clock, MessageSquare } from 'lucide-vue-next'
 import { format } from 'date-fns'
 import { useTeamSearch } from '../../composables/useTeamSearch'
@@ -17,18 +17,13 @@ const emit = defineEmits<{
 
 const channelStore = useChannelStore()
 const teamStore = useTeamStore()
-const activeTeamId = computed(() => teamStore.currentTeamId || teamStore.currentTeam?.id || null)
+const activeTeamId = () => teamStore.currentTeamId || teamStore.currentTeam?.id || null
 const recentSearches = ref<string[]>([])
 
+const recent = (terms: string) =>
+  (recentSearches.value = [terms, ...recentSearches.value.filter(s => s !== terms)].slice(0, 5))
 const { query, activeTerms, results, loading, loadingMore, error, hasMore, loadMore, start } =
-  useTeamSearch({
-    teamId: () => activeTeamId.value,
-    onSearch: terms => {
-      if (!recentSearches.value.includes(terms)) {
-        recentSearches.value = [terms, ...recentSearches.value.slice(0, 4)]
-      }
-    },
-  })
+  useTeamSearch({ teamId: activeTeamId, onSearch: recent })
 
 function handleResultClick(channelId: string, postId: string) {
   emit('navigate', channelId, postId)
@@ -42,6 +37,7 @@ function handleRecentClick(search: string) {
 
 function handleClose() {
   query.value = ''
+  error.value = ''
   emit('close')
 }
 
@@ -58,12 +54,7 @@ function getChannelName(channelId: string): string {
       <div class="absolute inset-0 bg-black/50" @click="handleClose"></div>
 
       <!-- Search Modal -->
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Search messages in current team"
-        class="relative bg-white rounded-xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden"
-      >
+      <div class="relative bg-white rounded-xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden">
         <!-- Search Input -->
         <div class="flex items-center px-4 py-3 border-b border-gray-200">
           <Search class="w-5 h-5 text-gray-400 mr-3" />
@@ -79,12 +70,7 @@ function getChannelName(channelId: string): string {
             <kbd class="hidden sm:block px-2 py-1 text-xs bg-gray-100 text-gray-500 rounded"
               >ESC</kbd
             >
-            <button
-              type="button"
-              class="p-1 hover:bg-gray-100 rounded"
-              aria-label="Close search"
-              @click="handleClose"
-            >
+            <button class="p-1 hover:bg-gray-100 rounded" @click="handleClose">
               <X class="w-5 h-5 text-gray-400" />
             </button>
           </div>
@@ -101,22 +87,19 @@ function getChannelName(channelId: string): string {
           </div>
 
           <!-- Error -->
-          <div
-            v-else-if="error && results.length === 0"
-            class="p-8 text-center text-red-500"
-            role="alert"
-          >
+          <div v-else-if="error && !results.length" class="p-8 text-red-500" role="alert">
             {{ error }}
           </div>
 
           <!-- Results -->
           <div v-else-if="results.length > 0" class="py-2">
             <div class="px-4 py-2 text-xs font-semibold text-gray-500 uppercase">
-              {{ results.length }} Results
+              Showing {{ results.length }} {{ results.length === 1 ? 'result' : 'results' }}
             </div>
             <div
               v-for="post in results"
               :key="post.id"
+              data-testid="search-result"
               class="px-4 py-3 hover:bg-gray-50 cursor-pointer border-b border-gray-100 last:border-0"
               @click="handleResultClick(post.channel_id, post.id)"
             >
@@ -131,22 +114,6 @@ function getChannelName(channelId: string): string {
                 {{ post.message }}
               </div>
             </div>
-            <div class="border-t border-gray-100 px-4 py-3 text-center">
-              <p v-if="error" role="alert" class="mb-2 text-sm text-red-500">{{ error }}</p>
-              <button
-                v-if="hasMore"
-                type="button"
-                class="rounded-lg px-3 py-2 text-sm font-medium text-primary hover:bg-primary/5 disabled:opacity-50"
-                :disabled="loadingMore"
-                aria-label="Load more search results"
-                @click="loadMore"
-              >
-                {{ loadingMore ? 'Loading...' : 'Load more' }}
-              </button>
-              <p v-else-if="!loadingMore" role="status" class="text-xs text-gray-500">
-                End of results
-              </p>
-            </div>
           </div>
 
           <!-- No Results -->
@@ -155,7 +122,8 @@ function getChannelName(channelId: string): string {
             class="p-8 text-center text-gray-500"
           >
             <MessageSquare class="w-12 h-12 mx-auto mb-3 opacity-50" />
-            <p>No results found for "{{ query }}"</p>
+            <p v-if="hasMore">No matches on loaded pages — Load more</p>
+            <p v-else>No results found for "{{ activeTerms }}"</p>
           </div>
 
           <!-- Empty State / Recent Searches -->
@@ -185,8 +153,12 @@ function getChannelName(channelId: string): string {
         <div
           class="px-4 py-2 border-t border-gray-200 bg-gray-50 text-xs text-gray-500 flex items-center justify-between"
         >
-          <span>Search powered by PostgreSQL full-text search</span>
-          <span>↵ to select</span>
+          <span>Team-scoped search · {{ results.length }} loaded</span>
+          <span v-if="error" role="alert" class="text-red-500">{{ error }}</span>
+          <button v-if="hasMore" class="p-2 text-primary" @click="loadMore">
+            {{ loadingMore ? 'Loading...' : 'Load more' }}
+          </button>
+          <span v-else-if="!loading && activeTerms && !error" role="status">End of results</span>
         </div>
       </div>
     </div>
