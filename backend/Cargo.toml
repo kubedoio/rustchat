@@ -118,3 +118,7 @@ path = "src/main.rs"
 [[test]]
 name = "contract_validation"
 path = "compat/tests/contract_validation.rs"
+
+[[test]]
+name = "mobile"
+path = "tests/mobile/main.rs"
