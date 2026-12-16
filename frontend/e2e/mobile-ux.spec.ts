@@ -16,104 +16,129 @@ const MIN_TOUCH_TARGET = 44
 const VIEWPORT_TOLERANCE = 1
 const CHROMIUM_ONLY = 'mobile emulation requires Chromium'
 
+function detectHorizontalOverflowIssues(): string[] {
+  const tolerance = 1
+  const viewportWidth = window.innerWidth
+  const issues: string[] = []
+  const root = document.querySelector('[data-testid="app-shell"]') ?? document.body
+
+  // Only explicitly marked scrollers and markdown code blocks are allowed to
+  // scroll horizontally. Everything else, including vertical scroll containers
+  // (whose computed overflow-x becomes auto), must fit its own box.
+  const intentionalHorizontalScrollerSelector =
+    '[data-allows-horizontal-scroll="true"], .markdown-preview pre'
+
+  const describeElement = (el: Element): string => {
+    const htmlEl = el as HTMLElement
+    const testId = htmlEl.dataset?.testid
+    const id = htmlEl.id ? `#${htmlEl.id}` : ''
+    const className =
+      typeof htmlEl.className === 'string' && htmlEl.className
+        ? `.${htmlEl.className.trim().split(/\s+/).slice(0, 3).join('.')}`
+        : ''
+    const ariaLabel = htmlEl.getAttribute('aria-label')
+    return `${el.tagName.toLowerCase()}${id}${testId ? `[data-testid="${testId}"]` : ''}${className}${ariaLabel ? `[aria-label="${ariaLabel}"]` : ''}`
+  }
+
+  const documentScrollWidth = document.documentElement.scrollWidth
+  if (documentScrollWidth > viewportWidth + tolerance) {
+    issues.push(`document scrollWidth ${documentScrollWidth} exceeds viewport ${viewportWidth}`)
+  }
+  const bodyScrollWidth = document.body.scrollWidth
+  if (bodyScrollWidth > viewportWidth + tolerance) {
+    issues.push(`body scrollWidth ${bodyScrollWidth} exceeds viewport ${viewportWidth}`)
+  }
+
+  const clipBoundsByAncestors = (el: Element, rect: DOMRect) => {
+    let left = rect.left
+    let right = rect.right
+    let top = rect.top
+    let bottom = rect.bottom
+    let clippedByHiddenOrClip = false
+    let ancestor = el.parentElement
+    while (ancestor && ancestor !== document.documentElement) {
+      const style = getComputedStyle(ancestor)
+      const clipsX = style.overflowX !== 'visible'
+      const clipsY = style.overflowY !== 'visible'
+      if (clipsX || clipsY) {
+        const ancestorRect = ancestor.getBoundingClientRect()
+        if (clipsX) {
+          const clipLeft = ancestorRect.left + ancestor.clientLeft
+          const clipRight = clipLeft + ancestor.clientWidth
+          if (
+            (style.overflowX === 'hidden' || style.overflowX === 'clip') &&
+            (rect.left < clipLeft - 0.5 || rect.right > clipRight + 0.5)
+          ) {
+            clippedByHiddenOrClip = true
+          }
+          left = Math.max(left, clipLeft)
+          right = Math.min(right, clipRight)
+        }
+        if (clipsY) {
+          const clipTop = ancestorRect.top + ancestor.clientTop
+          const clipBottom = clipTop + ancestor.clientHeight
+          top = Math.max(top, clipTop)
+          bottom = Math.min(bottom, clipBottom)
+        }
+      }
+      ancestor = ancestor.parentElement
+    }
+    return { left, right, top, bottom, clippedByHiddenOrClip }
+  }
+
+  const elements =
+    root === document.body
+      ? Array.from(root.querySelectorAll('*'))
+      : [root, ...Array.from(root.querySelectorAll('*'))]
+
+  for (const el of elements) {
+    const style = getComputedStyle(el)
+    if (
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.visibility === 'collapse'
+    ) {
+      continue
+    }
+    if (el.closest(intentionalHorizontalScrollerSelector)) continue
+
+    const rect = el.getBoundingClientRect()
+    if (rect.width < 1 || rect.height < 1) continue
+
+    const visible = clipBoundsByAncestors(el, rect)
+    const isVisible = visible.left < visible.right - 0.5 && visible.top < visible.bottom - 0.5
+
+    if (isVisible && (visible.left < -tolerance || visible.right > viewportWidth + tolerance)) {
+      issues.push(
+        `${describeElement(el)} visible bounds [${visible.left.toFixed(1)}, ${visible.right.toFixed(1)}] exceed viewport ${viewportWidth}`
+      )
+    }
+
+    const overflowX = style.overflowX
+    const isHorizontalScrollContainer =
+      overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'overlay'
+    if (
+      isVisible &&
+      !visible.clippedByHiddenOrClip &&
+      (isHorizontalScrollContainer || overflowX === 'visible') &&
+      el.clientWidth > 0 &&
+      el.scrollWidth > el.clientWidth + tolerance
+    ) {
+      issues.push(
+        `${describeElement(el)} ${isHorizontalScrollContainer ? 'scrollable container ' : ''}scrollWidth ${el.scrollWidth} exceeds clientWidth ${el.clientWidth}`
+      )
+    }
+  }
+
+  return issues.slice(0, 25)
+}
+
 async function expectNoHorizontalOverflow(page: Page, contextLabel = 'page'): Promise<void> {
   await expect
-    .poll(
-      async () =>
-        page.evaluate(() => {
-          const tolerance = 1
-          const viewportWidth = window.innerWidth
-          const issues: string[] = []
-          const root = document.querySelector('[data-testid="app-shell"]') ?? document.body
-
-          const describeElement = (el: Element): string => {
-            const htmlEl = el as HTMLElement
-            const testId = htmlEl.dataset?.testid
-            const id = htmlEl.id ? `#${htmlEl.id}` : ''
-            const className =
-              typeof htmlEl.className === 'string' && htmlEl.className
-                ? `.${htmlEl.className.trim().split(/\s+/).slice(0, 3).join('.')}`
-                : ''
-            const ariaLabel = htmlEl.getAttribute('aria-label')
-            return `${el.tagName.toLowerCase()}${id}${testId ? `[data-testid="${testId}"]` : ''}${className}${ariaLabel ? `[aria-label="${ariaLabel}"]` : ''}`
-          }
-
-          const documentScrollWidth = document.documentElement.scrollWidth
-          if (documentScrollWidth > viewportWidth + tolerance) {
-            issues.push(
-              `document scrollWidth ${documentScrollWidth} exceeds viewport ${viewportWidth}`
-            )
-          }
-          const bodyScrollWidth = document.body.scrollWidth
-          if (bodyScrollWidth > viewportWidth + tolerance) {
-            issues.push(`body scrollWidth ${bodyScrollWidth} exceeds viewport ${viewportWidth}`)
-          }
-
-          const hasHorizontalScrollAncestor = (el: Element): boolean => {
-            let ancestor = el.parentElement
-            while (
-              ancestor &&
-              ancestor !== document.body &&
-              ancestor !== document.documentElement
-            ) {
-              const style = getComputedStyle(ancestor)
-              if (style.overflowX === 'auto' || style.overflowX === 'scroll') {
-                return true
-              }
-              ancestor = ancestor.parentElement
-            }
-            return false
-          }
-
-          for (const el of Array.from(root.querySelectorAll('*'))) {
-            const style = getComputedStyle(el)
-            if (
-              style.display === 'none' ||
-              style.visibility === 'hidden' ||
-              style.visibility === 'collapse'
-            ) {
-              continue
-            }
-            const rect = el.getBoundingClientRect()
-            if (rect.width < 1 || rect.height < 1) continue
-            if (hasHorizontalScrollAncestor(el)) continue
-
-            if (rect.left < -tolerance || rect.right > viewportWidth + tolerance) {
-              issues.push(
-                `${describeElement(el)} bounds [${rect.left.toFixed(1)}, ${rect.right.toFixed(1)}] exceed viewport ${viewportWidth}`
-              )
-            }
-            if (
-              style.overflowX === 'visible' &&
-              el.clientWidth > 0 &&
-              el.scrollWidth > el.clientWidth + tolerance
-            ) {
-              issues.push(
-                `${describeElement(el)} scrollWidth ${el.scrollWidth} exceeds clientWidth ${el.clientWidth}`
-              )
-            }
-          }
-
-          if (root !== document.body) {
-            const rootStyle = getComputedStyle(root)
-            if (
-              rootStyle.overflowX === 'visible' &&
-              root.clientWidth > 0 &&
-              root.scrollWidth > root.clientWidth + tolerance
-            ) {
-              issues.push(
-                `${describeElement(root)} scrollWidth ${root.scrollWidth} exceeds clientWidth ${root.clientWidth}`
-              )
-            }
-          }
-
-          return issues.slice(0, 25)
-        }),
-      {
-        message: `${contextLabel} should not overflow horizontally at 390px`,
-        timeout: 5000,
-      }
-    )
+    .poll(async () => page.evaluate(detectHorizontalOverflowIssues), {
+      message: `${contextLabel} should not overflow horizontally at 390px`,
+      timeout: 5000,
+    })
     .toEqual([])
 }
 
@@ -157,6 +182,38 @@ test.describe('Mobile UX baseline (390x844)', () => {
     await expectPrimaryControl(email, 'Email input')
     await expectPrimaryControl(password, 'Password input')
     await expectPrimaryControl(submit, 'Sign in button')
+  })
+})
+
+test.describe('Mobile overflow detector self-check', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', CHROMIUM_ONLY)
+
+  test('flags overflow inside vertical scroll containers and ignores clipped/intentional content', async ({
+    page,
+  }) => {
+    await page.setContent(`
+      <div data-testid="app-shell" style="width: 390px; height: 844px; overflow: hidden;">
+        <div id="vertical-scroller" style="height: 200px; overflow-y: auto; overflow-x: visible;">
+          <div style="width: 500px; height: 20px; background: red;"></div>
+        </div>
+        <div id="clipper" style="width: 200px; overflow: hidden;">
+          <div id="clipped" style="width: 500px; height: 20px; background: blue;"></div>
+        </div>
+        <div
+          id="intentional"
+          data-allows-horizontal-scroll="true"
+          style="width: 200px; overflow-x: auto;"
+        >
+          <div style="width: 500px; height: 20px; background: green;"></div>
+        </div>
+      </div>
+    `)
+
+    const issues = await page.evaluate(detectHorizontalOverflowIssues)
+    const report = issues.join('\n')
+    expect(report).toContain('#vertical-scroller')
+    expect(report).not.toContain('#clipped')
+    expect(report).not.toContain('#intentional')
   })
 })
 
@@ -204,6 +261,8 @@ test.describe('Mobile channel and composer baseline against the live backend', (
       [page.getByRole('button', { name: 'Toggle formatting toolbar' }), 'Formatting toggle'],
       [audioCall, 'Audio call'],
       [page.getByRole('button', { name: 'Bold' }), 'Bold formatting'],
+      [page.getByRole('button', { name: 'Toggle markdown preview' }), 'Markdown preview toggle'],
+      [page.getByRole('button', { name: 'Formatting help' }), 'Formatting help'],
       [page.getByTestId('send-button'), 'Send message'],
     ]
     for (const [control, label] of composerControls) {

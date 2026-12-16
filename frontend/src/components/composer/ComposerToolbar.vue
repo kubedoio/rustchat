@@ -68,7 +68,10 @@ onUnmounted(() => {
     aria-label="Message formatting"
     class="relative border-b border-border-1 bg-bg-surface-2/50"
   >
-    <div class="flex items-center gap-1 overflow-x-auto px-2 py-1 whitespace-nowrap">
+    <div
+      data-allows-horizontal-scroll="true"
+      class="flex items-center gap-1 overflow-x-auto px-2 py-1 whitespace-nowrap"
+    >
       <!-- Formatting buttons -->
       <button
         v-for="action in formatActions"
@@ -103,6 +106,7 @@ onUnmounted(() => {
       <button
         title="Formatting help"
         aria-label="Formatting help"
+        aria-controls="formatting-help"
         :aria-expanded="showHelp"
         class="flex h-11 w-11 shrink-0 items-center justify-center rounded-r-1 text-text-3 transition-standard hover:bg-bg-surface-1 hover:text-text-1 focus-ring pointer-fine:h-8 pointer-fine:w-8"
         :class="showHelp ? 'bg-bg-surface-1 text-text-1' : ''"
@@ -114,6 +118,7 @@ onUnmounted(() => {
 
     <div
       v-if="showHelp"
+      id="formatting-help"
       data-testid="formatting-help"
       class="absolute top-full right-1 z-[130] mt-2 w-[22rem] max-w-[calc(100vw-1rem)] rounded-r-2 border border-border-1 bg-bg-surface-1 p-3 shadow-2xl"
     >
