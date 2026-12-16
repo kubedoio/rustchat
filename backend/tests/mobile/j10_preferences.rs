@@ -35,12 +35,12 @@ async fn get_json(app: &TestApp, path: &str, token: &str) -> Value {
         .bearer_auth(token)
         .send()
         .await
-        .unwrap_or_else(|err| panic!("GET {path}: {err}"));
-    assert_eq!(StatusCode::OK, response.status(), "GET {path}");
+        .unwrap_or_else(|_| panic!("GET request failed"));
+    assert_eq!(StatusCode::OK, response.status());
     let body: Value = response
         .json()
         .await
-        .unwrap_or_else(|_| panic!("GET {path} JSON"));
+        .unwrap_or_else(|_| panic!("GET JSON decode failed"));
     body
 }
 async fn assert_pref(
@@ -53,7 +53,7 @@ async fn assert_pref(
 ) {
     let prefs = get_json(app, path, token).await;
     let item = find_pref(&prefs, category, name)
-        .unwrap_or_else(|| panic!("preference {category}/{name} missing on {path}"));
+        .unwrap_or_else(|| panic!("preference {category}/{name} missing"));
     assert_eq!(item["value"], value);
 }
 fn parse_custom_status(props: &Value, path: &str) -> Option<Value> {
@@ -280,12 +280,12 @@ async fn j10_custom_status_expiry_and_clear() {
     let org_id = create_org(&app, "J10 Custom Status Org").await;
     let user = register_user(&app, org_id, "j10status").await;
     let token = login_v4(&app, &user).await;
-    let uid = user.mm_id.as_str();
+    let row_id = user.mm_id.as_str();
     let tok = token.as_str();
     let status_fixture = fixture("mobile.json", "status_response");
     let update_fixture = fixture("mobile.json", "status_update_response");
     assert!(
-        custom_status_me_and_id(&app, tok, uid).await.is_none(),
+        custom_status_me_and_id(&app, tok, row_id).await.is_none(),
         "new users have no custom status"
     );
     let presence_request = filled(
@@ -333,13 +333,13 @@ async fn j10_custom_status_expiry_and_clear() {
         json!({"emoji": ":x:", "text": "bad", "duration": "", "expires_at": past_raw}),
         json!({"emoji": ":x:", "text": "bad", "duration": "", "expires_at": "not-a-timestamp"}),
     ] {
-        reject_custom(&app, tok, uid, invalid).await;
+        reject_custom(&app, tok, row_id, invalid).await;
     }
     let custom_request = filled(
         fixture("mobile.json", "custom_status_request"),
         &[("__EXPIRES_AT__", &future_raw)],
     );
-    let status = set_and_fetch(&app, tok, uid, custom_request).await;
+    let status = set_and_fetch(&app, tok, row_id, custom_request).await;
     assert_eq!(status["emoji"], ":coffee:");
     assert_eq!(status["text"], "Focus mode");
     assert_eq!(status["duration"], "date_and_time");
@@ -358,7 +358,7 @@ async fn j10_custom_status_expiry_and_clear() {
         actual_expiry > Utc::now(),
         "customStatus expiry is in future"
     );
-    let recent = fetch_recent(&app, tok, uid).await;
+    let recent = fetch_recent(&app, tok, row_id).await;
     assert_eq!(recent.len(), 1);
     assert_eq!(recent[0]["emoji"], ":coffee:");
     assert_eq!(recent[0]["text"], "Focus mode");
@@ -374,7 +374,7 @@ async fn j10_custom_status_expiry_and_clear() {
     let status = set_and_fetch(
         &app,
         tok,
-        uid,
+        row_id,
         json!({"emoji": ":wave:", "text": "Back soon", "duration": ""}),
     )
     .await;
@@ -382,7 +382,7 @@ async fn j10_custom_status_expiry_and_clear() {
     let status = set_and_fetch(
         &app,
         tok,
-        uid,
+        row_id,
         json!({"emoji": ":clock:", "text": "Canonical", "duration": "", "expires_at": future_raw.clone()}),
     )
     .await;
@@ -399,7 +399,7 @@ async fn j10_custom_status_expiry_and_clear() {
     let status = set_and_fetch(
         &app,
         tok,
-        uid,
+        row_id,
         json!({"emoji": "", "text": "Text only", "duration": ""}),
     )
     .await;
@@ -409,7 +409,7 @@ async fn j10_custom_status_expiry_and_clear() {
     let status = set_and_fetch(
         &app,
         tok,
-        uid,
+        row_id,
         json!({"emoji": ":abc:", "text": long_text, "duration": ""}),
     )
     .await;
@@ -421,18 +421,18 @@ async fn j10_custom_status_expiry_and_clear() {
     set_and_fetch(
         &app,
         tok,
-        uid,
+        row_id,
         json!({"emoji": ":one:", "text": "Dedupe", "duration": ""}),
     )
     .await;
     set_and_fetch(
         &app,
         tok,
-        uid,
+        row_id,
         json!({"emoji": ":two:", "text": "Dedupe", "duration": ""}),
     )
     .await;
-    let recent = fetch_recent(&app, tok, uid).await;
+    let recent = fetch_recent(&app, tok, row_id).await;
     let deduped: Vec<&Value> = recent
         .iter()
         .filter(|item| item["text"] == "Dedupe")
@@ -444,12 +444,12 @@ async fn j10_custom_status_expiry_and_clear() {
         set_and_fetch(
             &app,
             tok,
-            uid,
+            row_id,
             json!({"emoji": ":hash:", "text": format!("Recent {index}"), "duration": ""}),
         )
         .await;
     }
-    let recent = fetch_recent(&app, tok, uid).await;
+    let recent = fetch_recent(&app, tok, row_id).await;
     assert_eq!(recent.len(), 5, "recent custom statuses are capped at 5");
     let texts: Vec<&str> = recent
         .iter()
@@ -477,13 +477,13 @@ async fn j10_custom_status_expiry_and_clear() {
         "clear_custom_status_response",
     );
     assert!(
-        custom_status_me_and_id(&app, tok, uid).await.is_none(),
+        custom_status_me_and_id(&app, tok, row_id).await.is_none(),
         "DELETE clears customStatus from both profiles"
     );
     let active = set_and_fetch(
         &app,
         tok,
-        uid,
+        row_id,
         json!({"emoji": ":tea:", "text": "Expiring", "duration": "date_and_time", "expires_at": future_raw}),
     )
     .await;
@@ -494,7 +494,7 @@ async fn j10_custom_status_expiry_and_clear() {
         .await
         .expect("move custom status expiry into the past");
     assert!(
-        custom_status_me_and_id(&app, tok, uid).await.is_none(),
+        custom_status_me_and_id(&app, tok, row_id).await.is_none(),
         "expired customStatus is omitted and props is cleared"
     );
 }

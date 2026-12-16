@@ -21,21 +21,6 @@ async function openColdStart(page: Page, token: string, url: string): Promise<vo
 
 let liveState: LiveState
 
-async function sendLiveReply(
-  token: string,
-  channelId: string,
-  rootId: string,
-  message: string
-): Promise<{ id: string; message: string }> {
-  const response = await fetch(`${liveState.apiBase}/channels/${channelId}/posts`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channel_id: channelId, message, root_post_id: rootId }),
-  })
-  expect(response.ok).toBeTruthy()
-  return (await response.json()) as { id: string; message: string }
-}
-
 test.describe('Notification deep links against the live backend', () => {
   test.skip(!isLiveRun(), 'requires the live stack; run scripts/e2e-live-stack.sh')
 
@@ -117,7 +102,7 @@ test.describe('Notification deep links against the live backend', () => {
       uniqueMessage('thread root')
     )
     const replyMessage = uniqueMessage('thread reply target')
-    const reply = await sendLiveReply(liveState.admin.token, channel.id, root.id, replyMessage)
+    const reply = await sendLiveMessage(liveState.admin, channel.id, replyMessage, root.id)
 
     await openColdStart(page, liveState.admin.token, `/channels/${channel.id}?post=${reply.id}`)
 

@@ -167,7 +167,7 @@ describe('notification device registration', () => {
     const opts = deviceOpts(impl, fakeStorage({ [rt.WEB_DEVICE_ID_KEY]: 'web-test-device-1' }))
     eq(await rt.attachCurrentDevice(opts), true)
     eq(await rt.detachCurrentDevice(opts), true)
-    const [[post, postInit], [del, delInit]] = impl.mock.calls
+    const [[post, postInit], [, delInit]] = impl.mock.calls
     eq(post, '/api/v4/users/sessions/device')
     eq(postInit?.method, 'POST')
     eq(postInit?.headers?.Authorization, 'Bearer synthetic-unit-token')
@@ -326,8 +326,8 @@ describe('App notification lifecycle', () => {
   it('waits for a delayed sidebar fetch, re-adds the target, and selects it last', async () => {
     await signIn()
     setRoute('/channels/channel-1')
-    const events: string[] = [],
-      target = mockChannel()
+    const events: string[] = []
+    mockChannel()
     channel.addChannel.mockImplementation(ch => (events.push(`add:${ch.id}`), ch))
     channel.selectChannel.mockImplementation(
       id => ((channel.currentChannelId = id), events.push(`select:${id}`))
