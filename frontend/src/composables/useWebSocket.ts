@@ -89,14 +89,14 @@ let statusTimer: ReturnType<typeof setInterval> | null = null
 
 // E2E-only switch used by src/e2e/testHelpers.ts. It never becomes true in a
 // production build; when set it suppresses only *automatic* reconnect timers
-// so a test can observe the disconnected/failed states deterministically.
+// so a test can observe the disconnected/failed states deterministically. The
+// elapsed-time status timer still runs while suspended.
 const e2eReconnectSuspended = ref(false)
 
 function startStatusTimer() {
-  // Elapsed-time transitions are only required while the E2E helper holds the
-  // transport down. Production reconnect attempts generate their own socket
-  // events, so this keeps the runtime behaviour (and its unit tests) unchanged.
-  if (!e2eReconnectSuspended.value) return
+  // Elapsed-time transitions apply in production as well: if no socket event
+  // arrives while disconnected, the UI must still progress from reconnecting
+  // to disconnected/failed.
   if (statusTimer) return
   statusTimer = setInterval(() => updateConnectionStatus(), 1000)
 }
@@ -655,16 +655,23 @@ export function useWebSocket() {
         log.debug('WebSocket disconnected', event.code, event.reason)
         connected.value = false
         ws.value = null
-        disconnectedAt.value = new Date()
+        // Pin the outage start to the first close; failed automatic retries
+        // must not reset the 5s/30s status thresholds.
+        if (!disconnectedAt.value) {
+          disconnectedAt.value = new Date()
+        }
         reconnectAttempt.value++
-        updateConnectionStatus()
+        // Start the countdown before evaluating the status so the failed branch
+        // can stop it instead of leaving a timer behind.
         startCountdown()
+        updateConnectionStatus()
 
         if (isAuthExpiryCloseEvent(event)) {
           clearReconnectTimer()
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
+          stopStatusTimer()
           void authStore.logout('expired')
           return
         }
@@ -674,12 +681,15 @@ export function useWebSocket() {
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
+          stopStatusTimer()
           return
         }
 
         if (e2eReconnectSuspended.value) {
           // The E2E helper intentionally keeps the transport down so the
           // reconnecting -> disconnected -> failed transitions are observable.
+          // Only automatic reconnect scheduling is suppressed; the status timer
+          // still advances those transitions.
           clearReconnectTimer()
           return
         }
