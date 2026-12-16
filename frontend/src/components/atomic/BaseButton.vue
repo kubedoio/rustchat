@@ -11,7 +11,7 @@ defineProps<{
   <button
     :type="type || 'button'"
     :class="[
-      'inline-flex min-h-11 items-center justify-center rounded-md border border-transparent px-4 py-2 text-sm font-medium shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-9',
+      'inline-flex min-h-11 items-center justify-center rounded-md border border-transparent px-4 py-2 text-sm font-medium shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 pointer-fine:min-h-9',
       variant === 'secondary'
         ? 'text-gray-700 bg-white border-gray-300 hover:bg-gray-50 focus:ring-primary'
         : variant === 'danger'

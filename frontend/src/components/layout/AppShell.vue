@@ -39,7 +39,10 @@ watch(
 </script>
 
 <template>
-  <div class="flex h-screen flex-col overflow-hidden bg-bg-app text-text-1 transition-standard">
+  <div
+    data-testid="app-shell"
+    class="flex h-screen flex-col overflow-hidden bg-bg-app text-text-1 transition-standard"
+  >
     <!-- Top Header -->
     <GlobalHeader class="shrink-0" />
 

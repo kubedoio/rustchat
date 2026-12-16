@@ -38,6 +38,20 @@ describe('BaseInput', () => {
     const input = wrapper.find('input')
     expect(input.classes()).toContain('border-red-300')
     expect(input.classes()).toContain('text-red-900')
+    expect(input.attributes('aria-invalid')).toBe('true')
+    const errorId = wrapper.find('p').attributes('id')
+    expect(errorId).toBeTruthy()
+    expect(input.attributes('aria-describedby')).toBe(errorId)
+  })
+
+  it('omits invalid-state ARIA attributes when there is no error', async () => {
+    const BaseInput = (await import('./BaseInput.vue')).default
+    const wrapper = mount(BaseInput, {
+      props: { modelValue: '', label: 'Email', id: 'email-input' },
+    })
+    const input = wrapper.find('input')
+    expect(input.attributes('aria-invalid')).toBeUndefined()
+    expect(input.attributes('aria-describedby')).toBeUndefined()
   })
 
   it('sets disabled attribute and styling when disabled', async () => {

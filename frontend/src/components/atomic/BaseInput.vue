@@ -32,7 +32,7 @@ const inputId = computed(() => props.id || `input-${Math.random().toString(36).s
         :disabled="disabled"
         :aria-invalid="error ? 'true' : undefined"
         :aria-describedby="error ? `${inputId}-error` : undefined"
-        class="block min-h-11 w-full rounded-lg border border-gray-300 px-3 py-2 transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 sm:min-h-9 sm:text-sm"
+        class="block min-h-11 w-full rounded-lg border border-gray-300 px-3 py-2 text-base transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 pointer-fine:min-h-9 pointer-fine:text-sm"
         :class="[
           error
             ? 'border-red-300 text-red-900 placeholder-red-300 focus:border-red-500 focus:ring-red-500'

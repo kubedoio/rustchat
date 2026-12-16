@@ -14,22 +14,107 @@ test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true
 
 const MIN_TOUCH_TARGET = 44
 const VIEWPORT_TOLERANCE = 1
+const CHROMIUM_ONLY = 'mobile emulation requires Chromium'
 
-async function expectNoHorizontalOverflow(page: Page): Promise<void> {
-  const metrics = await page.evaluate(() => ({
-    documentScrollWidth: document.documentElement.scrollWidth,
-    bodyScrollWidth: document.body.scrollWidth,
-    innerWidth: window.innerWidth,
-  }))
+async function expectNoHorizontalOverflow(page: Page, contextLabel = 'page'): Promise<void> {
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const tolerance = 1
+          const viewportWidth = window.innerWidth
+          const issues: string[] = []
+          const root = document.querySelector('[data-testid="app-shell"]') ?? document.body
 
-  expect(
-    metrics.documentScrollWidth,
-    `document scrollWidth ${metrics.documentScrollWidth} exceeds viewport ${metrics.innerWidth}`
-  ).toBeLessThanOrEqual(metrics.innerWidth)
-  expect(
-    metrics.bodyScrollWidth,
-    `body scrollWidth ${metrics.bodyScrollWidth} exceeds viewport ${metrics.innerWidth}`
-  ).toBeLessThanOrEqual(metrics.innerWidth)
+          const describeElement = (el: Element): string => {
+            const htmlEl = el as HTMLElement
+            const testId = htmlEl.dataset?.testid
+            const id = htmlEl.id ? `#${htmlEl.id}` : ''
+            const className =
+              typeof htmlEl.className === 'string' && htmlEl.className
+                ? `.${htmlEl.className.trim().split(/\s+/).slice(0, 3).join('.')}`
+                : ''
+            const ariaLabel = htmlEl.getAttribute('aria-label')
+            return `${el.tagName.toLowerCase()}${id}${testId ? `[data-testid="${testId}"]` : ''}${className}${ariaLabel ? `[aria-label="${ariaLabel}"]` : ''}`
+          }
+
+          const documentScrollWidth = document.documentElement.scrollWidth
+          if (documentScrollWidth > viewportWidth + tolerance) {
+            issues.push(
+              `document scrollWidth ${documentScrollWidth} exceeds viewport ${viewportWidth}`
+            )
+          }
+          const bodyScrollWidth = document.body.scrollWidth
+          if (bodyScrollWidth > viewportWidth + tolerance) {
+            issues.push(`body scrollWidth ${bodyScrollWidth} exceeds viewport ${viewportWidth}`)
+          }
+
+          const hasHorizontalScrollAncestor = (el: Element): boolean => {
+            let ancestor = el.parentElement
+            while (
+              ancestor &&
+              ancestor !== document.body &&
+              ancestor !== document.documentElement
+            ) {
+              const style = getComputedStyle(ancestor)
+              if (style.overflowX === 'auto' || style.overflowX === 'scroll') {
+                return true
+              }
+              ancestor = ancestor.parentElement
+            }
+            return false
+          }
+
+          for (const el of Array.from(root.querySelectorAll('*'))) {
+            const style = getComputedStyle(el)
+            if (
+              style.display === 'none' ||
+              style.visibility === 'hidden' ||
+              style.visibility === 'collapse'
+            ) {
+              continue
+            }
+            const rect = el.getBoundingClientRect()
+            if (rect.width < 1 || rect.height < 1) continue
+            if (hasHorizontalScrollAncestor(el)) continue
+
+            if (rect.left < -tolerance || rect.right > viewportWidth + tolerance) {
+              issues.push(
+                `${describeElement(el)} bounds [${rect.left.toFixed(1)}, ${rect.right.toFixed(1)}] exceed viewport ${viewportWidth}`
+              )
+            }
+            if (
+              style.overflowX === 'visible' &&
+              el.clientWidth > 0 &&
+              el.scrollWidth > el.clientWidth + tolerance
+            ) {
+              issues.push(
+                `${describeElement(el)} scrollWidth ${el.scrollWidth} exceeds clientWidth ${el.clientWidth}`
+              )
+            }
+          }
+
+          if (root !== document.body) {
+            const rootStyle = getComputedStyle(root)
+            if (
+              rootStyle.overflowX === 'visible' &&
+              root.clientWidth > 0 &&
+              root.scrollWidth > root.clientWidth + tolerance
+            ) {
+              issues.push(
+                `${describeElement(root)} scrollWidth ${root.scrollWidth} exceeds clientWidth ${root.clientWidth}`
+              )
+            }
+          }
+
+          return issues.slice(0, 25)
+        }),
+      {
+        message: `${contextLabel} should not overflow horizontally at 390px`,
+        timeout: 5000,
+      }
+    )
+    .toEqual([])
 }
 
 async function expectPrimaryControl(locator: Locator, label: string): Promise<void> {
@@ -52,6 +137,8 @@ async function expectPrimaryControl(locator: Locator, label: string): Promise<vo
 }
 
 test.describe('Mobile UX baseline (390x844)', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', CHROMIUM_ONLY)
+
   test('login view has no horizontal scroll and accessible 44px primary controls', async ({
     page,
   }) => {
@@ -65,7 +152,7 @@ test.describe('Mobile UX baseline (390x844)', () => {
     await expect(password).toBeVisible()
     await expect(submit).toBeVisible()
 
-    await expectNoHorizontalOverflow(page)
+    await expectNoHorizontalOverflow(page, 'login view')
 
     await expectPrimaryControl(email, 'Email input')
     await expectPrimaryControl(password, 'Password input')
@@ -74,6 +161,7 @@ test.describe('Mobile UX baseline (390x844)', () => {
 })
 
 test.describe('Mobile channel and composer baseline against the live backend', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', CHROMIUM_ONLY)
   test.skip(!isLiveRun(), 'requires the live stack; run scripts/e2e-live-stack.sh')
 
   test('channel view has no horizontal scroll, accessible names and 44px primary actions', async ({
@@ -87,16 +175,18 @@ test.describe('Mobile channel and composer baseline against the live backend', (
     if (!(await channelItem.isVisible())) {
       await page.getByRole('button', { name: 'Toggle navigation menu' }).click()
     }
-    await selectLiveChannel(page, state.channels.general)
+    await expect(channelItem).toBeVisible()
+    await expectNoHorizontalOverflow(page, 'mobile navigation drawer open')
 
-    await expectNoHorizontalOverflow(page)
+    await selectLiveChannel(page, state.channels.general)
+    await expectNoHorizontalOverflow(page, 'channel view')
 
     const headerControls: Array<[Locator, string]> = [
       [page.getByRole('button', { name: 'Toggle navigation menu' }), 'Mobile menu toggle'],
       [page.getByRole('button', { name: 'Search' }), 'Mobile search toggle'],
       [page.getByRole('button', { name: 'Notifications' }), 'Notifications'],
       [page.getByRole('button', { name: 'Activity feed' }), 'Activity feed'],
-      [page.getByRole('button', { name: 'User menu' }), 'User menu'],
+      [page.getByRole('button', { name: /^User menu for / }), 'User menu'],
     ]
     for (const [control, label] of headerControls) {
       await expectPrimaryControl(control, label)
@@ -105,15 +195,39 @@ test.describe('Mobile channel and composer baseline against the live backend', (
     const composer = page.getByRole('textbox', { name: 'Message composer' })
     await expectPrimaryControl(composer, 'Message composer')
 
+    const audioCall = page.getByTestId('audio-call-button')
+    await expect(audioCall).toHaveAccessibleName(/^(Start audio call|Show active call)$/)
+
     const composerControls: Array<[Locator, string]> = [
       [page.getByRole('button', { name: 'Attach file' }), 'Attach file'],
       [page.getByRole('button', { name: 'Insert emoji' }), 'Insert emoji'],
-      [page.getByRole('button', { name: /^(Start audio call|Show active call)$/ }), 'Audio call'],
+      [page.getByRole('button', { name: 'Toggle formatting toolbar' }), 'Formatting toggle'],
+      [audioCall, 'Audio call'],
       [page.getByRole('button', { name: 'Bold' }), 'Bold formatting'],
       [page.getByTestId('send-button'), 'Send message'],
     ]
     for (const [control, label] of composerControls) {
       await expectPrimaryControl(control, label)
     }
+
+    const formattingHelp = page.getByTestId('formatting-help')
+    await page.getByRole('button', { name: 'Formatting help' }).click()
+    await expect(formattingHelp).toBeVisible()
+    await expectNoHorizontalOverflow(page, 'formatting help popover open')
+    const helpBox = await formattingHelp.boundingBox()
+    expect(helpBox, 'Formatting help should have a layout box').not.toBeNull()
+    const viewport = page.viewportSize()!
+    expect(helpBox!.x, 'Formatting help left edge').toBeGreaterThanOrEqual(-VIEWPORT_TOLERANCE)
+    expect(helpBox!.x + helpBox!.width, 'Formatting help right edge').toBeLessThanOrEqual(
+      viewport.width + VIEWPORT_TOLERANCE
+    )
+    await page.getByRole('button', { name: 'Formatting help' }).click()
+    await expect(formattingHelp).toBeHidden()
+
+    const previewToggle = page.getByRole('button', { name: 'Toggle markdown preview' })
+    await previewToggle.click()
+    await expect(previewToggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('.markdown-preview')).toBeVisible()
+    await expectNoHorizontalOverflow(page, 'markdown preview open')
   })
 })

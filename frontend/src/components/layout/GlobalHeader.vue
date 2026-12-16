@@ -325,7 +325,7 @@ function openActivityFeed() {
           data-testid="user-menu-trigger"
           class="relative flex min-h-11 min-w-11 items-center gap-2 rounded-r-2 py-1 pl-1.5 pr-2.5 transition-standard focus-ring hover:bg-bg-surface-1"
           :class="{ 'bg-bg-surface-1': showUserMenu }"
-          aria-label="User menu"
+          :aria-label="`User menu for ${auth.user?.username ?? 'user'}`"
           :aria-expanded="showUserMenu"
           @click="showUserMenu = !showUserMenu"
         >
