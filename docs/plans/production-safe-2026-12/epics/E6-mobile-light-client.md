@@ -5,6 +5,7 @@
 (reconnect), E4 (real E2E harness).
 **Exit gate:** P4.
 **Contract:** [mobile-light-client](../contracts/mobile-light-client.md).
+**Implementation plan:** [E6-implementation-plan](../plans/E6-implementation-plan.md).
 **Target:** 5 weeks after E2/E3 land.
 
 ## Status (2026-12-15)
