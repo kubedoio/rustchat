@@ -262,7 +262,10 @@ async fn upload_file(
             let path = std::mem::take(&mut temp_guard.0);
             std::mem::forget(temp_guard);
             tokio::task::spawn_blocking(move || {
-                let result = if let Ok(img) = image::open(&path) {
+                let result = if let Some(img) = std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                {
                     let (w, h) = img.dimensions();
                     let w_out = Some(w as i32);
                     let h_out = Some(h as i32);

@@ -355,3 +355,73 @@ async fn live_upload_session_count_is_capped_per_user() {
         count
     );
 }
+
+#[tokio::test]
+async fn image_upload_sets_dimensions_and_serves_preview_and_thumbnail() {
+    let ctx = setup_user().await;
+    let (_team_id, channel_id) = setup_team_channel(&ctx).await;
+
+    let image = image::RgbaImage::from_pixel(2, 3, image::Rgba([255, 0, 0, 255]));
+    let mut png_bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png_bytes, image::ImageFormat::Png)
+        .unwrap();
+    let part = reqwest::multipart::Part::bytes(png_bytes.into_inner())
+        .file_name("pixel.png")
+        .mime_str("image/png")
+        .unwrap();
+    let form = reqwest::multipart::Form::new().part("files", part);
+
+    let upload_res = ctx
+        .app
+        .api_client
+        .post(format!(
+            "{}/api/v4/files?channel_id={}",
+            ctx.app.address, channel_id
+        ))
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert!(upload_res.status().is_success());
+    let upload_body: serde_json::Value = upload_res.json().await.unwrap();
+    let file_info = &upload_body["file_infos"][0];
+    let file_id = file_info["id"].as_str().unwrap().to_string();
+    assert_eq!(file_info["width"], 2);
+    assert_eq!(file_info["height"], 3);
+    assert_eq!(file_info["has_preview_image"], true);
+
+    let info_res = ctx
+        .app
+        .api_client
+        .get(format!("{}/api/v4/files/{}/info", ctx.app.address, file_id))
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, info_res.status().as_u16());
+    let info: serde_json::Value = info_res.json().await.unwrap();
+    assert_eq!(info["width"], 2);
+    assert_eq!(info["height"], 3);
+    assert_eq!(info["has_preview_image"], true);
+
+    for suffix in ["preview", "thumbnail"] {
+        let res = ctx
+            .app
+            .api_client
+            .get(format!(
+                "{}/api/v4/files/{}/{}",
+                ctx.app.address, file_id, suffix
+            ))
+            .header("Authorization", format!("Bearer {}", ctx.token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(200, res.status().as_u16(), "{suffix} should be available");
+        assert_eq!(
+            res.headers().get("content-type").unwrap().to_str().unwrap(),
+            "image/jpeg"
+        );
+    }
+}

@@ -111,27 +111,25 @@ pub async fn get_posts(
             .list_since_including_edited(channel_id, since_time, per_page)
             .await?
     } else if let Some(before_id) = query.before {
-        let before_time = PostRepository::new(state.db.clone())
-            .get_created_at(before_id)
-            .await?;
-
-        let before_time = before_time.ok_or_else(|| AppError::BeforePostNotFound)?;
+        let (before_time, before_seq) = PostRepository::new(state.db.clone())
+            .get_post_cursor(before_id)
+            .await?
+            .ok_or_else(|| AppError::BeforePostNotFound)?;
 
         PostRepository::new(state.db.clone())
-            .list_before(channel_id, before_time, per_page)
+            .list_before(channel_id, before_time, before_seq, per_page)
             .await?
             .into_iter()
             .map(Into::into)
             .collect::<Vec<_>>()
     } else if let Some(after_id) = query.after {
-        let after_time = PostRepository::new(state.db.clone())
-            .get_created_at(after_id)
-            .await?;
-
-        let after_time = after_time.ok_or_else(|| AppError::AfterPostNotFound)?;
+        let (after_time, after_seq) = PostRepository::new(state.db.clone())
+            .get_post_cursor(after_id)
+            .await?
+            .ok_or_else(|| AppError::AfterPostNotFound)?;
 
         PostRepository::new(state.db.clone())
-            .list_after(channel_id, after_time, per_page)
+            .list_after(channel_id, after_time, after_seq, per_page)
             .await?
             .into_iter()
             .map(Into::into)

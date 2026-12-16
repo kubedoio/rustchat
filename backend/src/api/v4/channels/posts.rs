@@ -59,12 +59,12 @@ pub async fn get_posts(
             crate::error::AppError::BadRequest("Invalid before post_id".to_string())
         })?;
 
-        let before_time = repo
-            .get_post_created_at(before_id)
+        let (before_time, before_seq) = repo
+            .get_post_cursor(before_id)
             .await?
             .ok_or_else(|| crate::error::AppError::BeforePostNotFound)?;
 
-        repo.list_before(channel_id, before_time, per_page)
+        repo.list_before(channel_id, before_time, before_seq, per_page)
             .await?
             .into_iter()
             .map(Into::into)
@@ -75,12 +75,12 @@ pub async fn get_posts(
             crate::error::AppError::BadRequest("Invalid after post_id".to_string())
         })?;
 
-        let after_time = repo
-            .get_post_created_at(after_id)
+        let (after_time, after_seq) = repo
+            .get_post_cursor(after_id)
             .await?
             .ok_or_else(|| crate::error::AppError::AfterPostNotFound)?;
 
-        repo.list_after(channel_id, after_time, per_page)
+        repo.list_after(channel_id, after_time, after_seq, per_page)
             .await?
             .into_iter()
             .map(Into::into)
