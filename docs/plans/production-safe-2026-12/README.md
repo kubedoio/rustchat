@@ -3,11 +3,31 @@
 **Status:** Active
 **Started:** 2026-12-08
 **Owner:** maintainer (`@senolcolak`)
-**Baseline:** `main` @ `1d785ddf`, v0.5.1
+**Baseline:** `main` @ `1d785ddf`, v0.5.1 (program start)
 **Source assessment:** `docs/plans/2026-12-08-mattermost-parity-production-readiness.md`
 **Decision records:** [ADR-008](../../adr/ADR-008-revocable-identity-and-session-model.md),
 [ADR-009](../../adr/ADR-009-durable-realtime-delivery-and-replay.md),
 [ADR-010](../../adr/ADR-010-capability-advertisement-and-compatibility-honesty.md)
+
+
+---
+
+## Status snapshot (2026-12-15)
+
+**Repository snapshot:** `main` @ `026fb70d`, source version `0.6.1`; latest
+published release `v0.6.1` (2026-12-14, signed tag `6f9ab9f3`). Manual
+full-stack release gates tracked in
+[#259](https://github.com/kubedoio/rustchat/issues/259) remain unevidenced;
+moving-alias promotion status is tracked separately.
+
+| Epic | Issue | Status |
+|---|---|---|
+| [E1](epics/E1-honesty-and-correctness.md) | [#414](https://github.com/kubedoio/rustchat/issues/414) | **Complete** (closed 2026-12-13). P1 enforced in CI; `validate_capabilities.py --strict` passes: `600 routes, 293 overrides (233 enforced, 60 pending E1-T2)` (the 60 are `partial` routes with route-level contract tests). |
+| [E2](epics/E2-identity-and-sessions.md) | [#415](https://github.com/kubedoio/rustchat/issues/415) | **In progress.** T1–T7 merged. T8 flag documented but staging enablement and P2 evidence pending. Residuals: no `user_sessions` cleanup worker, no IP capture at issuance. |
+| [E3](epics/E3-durable-realtime.md) | [#416](https://github.com/kubedoio/rustchat/issues/416) | **In progress.** T1–T7 merged. P3 open pending 24h staging burn-in with `REALTIME_REPLAY_ENABLED=true`. |
+| [E4](epics/E4-verification-gates.md) | [#417](https://github.com/kubedoio/rustchat/issues/417) | **Complete** (closed 2026-12-13). P5 evidence in `docs/development/ci-gates.md`. |
+| [E5](epics/E5-operability-and-supply-chain.md) | [#418](https://github.com/kubedoio/rustchat/issues/418) | **Complete** (closed 2026-12-14). P6 delivered and shipped in v0.6.0. |
+| [E6](epics/E6-mobile-light-client.md) | [#419](https://github.com/kubedoio/rustchat/issues/419) | **Not started.** Depends on E2/P2 and E3/P3 staging evidence. |
 
 ---
 
@@ -144,3 +164,6 @@ A task is done only when:
 | Date | Change |
 |---|---|
 | 2026-12-08 | Program created; ADR-008/009/010 accepted; E1–E6 specified |
+| 2026-12-13 | E1 (#414) and E4 (#417) completed; P1 strict validation and P5 verification gates enforced |
+| 2026-12-14 | E5 (#418) completed; P6 shipped in v0.6.0; v0.6.1 patch release published |
+| 2026-12-15 | Status reconciled: E2/E3 await staging evidence (P2/P3), E6 pending; post-v0.6.1 revocation/authz fixes merged |
