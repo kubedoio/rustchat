@@ -347,7 +347,7 @@ async fn create_dm(app: &TestApp, token: &str, self_id: Uuid, other_id: Uuid) ->
     let status = res.status().as_u16();
     let body: Value = res.json().await.unwrap_or(Value::Null);
     assert_eq!(
-        200, status,
+        201, status,
         "direct channel creation failed with status {status}"
     );
 
