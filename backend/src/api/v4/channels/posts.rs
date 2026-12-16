@@ -60,7 +60,7 @@ pub async fn get_posts(
         })?;
 
         let (before_time, before_seq) = repo
-            .get_post_cursor(before_id)
+            .get_post_cursor(channel_id, before_id)
             .await?
             .ok_or_else(|| crate::error::AppError::BeforePostNotFound)?;
 
@@ -76,7 +76,7 @@ pub async fn get_posts(
         })?;
 
         let (after_time, after_seq) = repo
-            .get_post_cursor(after_id)
+            .get_post_cursor(channel_id, after_id)
             .await?
             .ok_or_else(|| crate::error::AppError::AfterPostNotFound)?;
 

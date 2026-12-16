@@ -1469,12 +1469,19 @@ impl PostRepository {
         Ok(created_at)
     }
 
-    /// Get the `(created_at, seq)` cursor for a post.
-    pub async fn get_post_cursor(&self, post_id: Uuid) -> ApiResult<Option<(DateTime<Utc>, i64)>> {
-        let cursor = sqlx::query_as("SELECT created_at, seq FROM posts WHERE id = $1")
-            .bind(post_id)
-            .fetch_optional(&self.db)
-            .await?;
+    /// Get the `(created_at, seq)` cursor for a visible post in a channel.
+    pub async fn get_post_cursor(
+        &self,
+        channel_id: Uuid,
+        post_id: Uuid,
+    ) -> ApiResult<Option<(DateTime<Utc>, i64)>> {
+        let cursor = sqlx::query_as(
+            "SELECT created_at, seq FROM posts WHERE id = $1 AND channel_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(post_id)
+        .bind(channel_id)
+        .fetch_optional(&self.db)
+        .await?;
         Ok(cursor)
     }
 

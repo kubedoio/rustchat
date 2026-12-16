@@ -64,16 +64,12 @@ async fn setup_context(label: &str) -> ContractContext {
         .unwrap()
         .to_string();
 
-    let me_res = app
-        .api_client
-        .get(format!("{}/api/v4/users/me", app.address))
-        .header("Authorization", format!("Bearer {token}"))
-        .send()
+    let user_uuid: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(&username)
+        .fetch_one(&app.db_pool)
         .await
-        .expect("fetch me");
-    let me: Value = me_res.json().await.unwrap();
-    let user_id = me["id"].as_str().unwrap().to_string();
-    let user_uuid = parse_mm_or_uuid(&user_id).unwrap();
+        .expect("query user id");
+    let user_id = encode_mm_id(user_uuid);
 
     let team_id = Uuid::new_v4();
     sqlx::query(
@@ -259,6 +255,30 @@ async fn create_post_dedupes_client_msg_id_and_pending_post_id() {
             .unwrap();
     assert_eq!(stored_blank, None);
 
+    // Explicit JSON null ids are tolerated like omitted/empty ids.
+    for (label, payload) in [
+        (
+            "null client",
+            json!({
+                "channel_id": ctx.channel_id.to_string(),
+                "message": "null ids",
+                "client_msg_id": null,
+            }),
+        ),
+        (
+            "both null",
+            json!({
+                "channel_id": ctx.channel_id.to_string(),
+                "message": "null ids",
+                "client_msg_id": null,
+                "pending_post_id": null,
+            }),
+        ),
+    ] {
+        let (status, body) = create_post_raw(&ctx, payload).await;
+        assert_eq!(200, status, "{label}");
+        assert_eq!(body["pending_post_id"], "", "{label}");
+    }
     for client_id in ["client-msg-1", "pending-1", "client-msg-wins"] {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM posts WHERE user_id = $1 AND client_msg_id = $2",

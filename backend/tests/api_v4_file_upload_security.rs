@@ -425,3 +425,38 @@ async fn image_upload_sets_dimensions_and_serves_preview_and_thumbnail() {
         );
     }
 }
+
+#[tokio::test]
+async fn oversized_image_dimensions_are_rejected_without_preview() {
+    let ctx = setup_user().await;
+    let (_team_id, channel_id) = setup_team_channel(&ctx).await;
+
+    let image = image::RgbaImage::from_pixel(9000, 1, image::Rgba([255, 0, 0, 255]));
+    let mut png_bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png_bytes, image::ImageFormat::Png)
+        .unwrap();
+    let part = reqwest::multipart::Part::bytes(png_bytes.into_inner())
+        .file_name("wide.png")
+        .mime_str("image/png")
+        .unwrap();
+    let form = reqwest::multipart::Form::new().part("files", part);
+    let res = ctx
+        .app
+        .api_client
+        .post(format!(
+            "{}/api/v4/files?channel_id={}",
+            ctx.app.address, channel_id
+        ))
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success());
+    let body: serde_json::Value = res.json().await.unwrap();
+    let info = &body["file_infos"][0];
+    assert_eq!(info["width"], 0);
+    assert_eq!(info["height"], 0);
+    assert_eq!(info["has_preview_image"], false);
+}

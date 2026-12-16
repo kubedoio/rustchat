@@ -404,3 +404,60 @@ async fn post_reminder_requires_post_visibility() {
         .expect("Failed to set reminder with malformed post id");
     assert_eq!(422, malformed.status().as_u16());
 }
+
+#[tokio::test]
+async fn post_pagination_cursor_must_match_channel_and_be_live() {
+    let ctx = setup_context("cursor").await;
+    let channel_a = create_channel(&ctx, "cursor-a", true).await;
+    let channel_b = create_channel(&ctx, "cursor-b", false).await;
+
+    let visible_post = insert_post(&ctx, channel_a, "visible").await;
+    let foreign_post = insert_post(&ctx, channel_b, "foreign").await;
+    let deleted_post = insert_post(&ctx, channel_a, "deleted").await;
+    sqlx::query("UPDATE posts SET deleted_at = NOW() WHERE id = $1")
+        .bind(deleted_post)
+        .execute(&ctx.app.db_pool)
+        .await
+        .expect("soft-delete cursor post");
+
+    for param in ["before", "after"] {
+        let ok = ctx
+            .app
+            .api_client
+            .get(format!(
+                "{}/api/v4/channels/{}/posts?{}={}",
+                ctx.app.address, channel_a, param, visible_post
+            ))
+            .header("Authorization", format!("Bearer {}", ctx.user.token))
+            .send()
+            .await
+            .expect("visible cursor request");
+        assert_eq!(200, ok.status().as_u16(), "own {param} cursor");
+    }
+
+    for (label, post_id) in [("foreign", foreign_post), ("deleted", deleted_post)] {
+        for (param, expected_message) in [
+            ("before", "Not found: Before post not found"),
+            ("after", "Not found: After post not found"),
+        ] {
+            let res = ctx
+                .app
+                .api_client
+                .get(format!(
+                    "{}/api/v4/channels/{}/posts?{}={}",
+                    ctx.app.address, channel_a, param, post_id
+                ))
+                .header("Authorization", format!("Bearer {}", ctx.user.token))
+                .send()
+                .await
+                .expect("scoped cursor request");
+            assert_eq!(404, res.status().as_u16(), "{label} {param}");
+            let body: Value = res.json().await.unwrap();
+            assert_eq!(body["error"]["code"], "NOT_FOUND", "{label} {param}");
+            assert_eq!(
+                body["error"]["message"], expected_message,
+                "{label} {param}"
+            );
+        }
+    }
+}

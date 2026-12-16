@@ -179,9 +179,9 @@ pub struct CreatePostRequest {
     #[serde(default)]
     pub props: serde_json::Value,
     #[serde(default)]
-    pub pending_post_id: String,
+    pub pending_post_id: Option<String>,
     #[serde(default)]
-    pub client_msg_id: String,
+    pub client_msg_id: Option<String>,
 }
 
 async fn create_post_handler(
@@ -225,11 +225,15 @@ async fn create_post_handler(
 
     // Prefer client_msg_id over the legacy pending_post_id alias. Ignore
     // whitespace-only values so retries without an id are not deduplicated.
-    let client_msg_id = [input.client_msg_id.as_str(), input.pending_post_id.as_str()]
-        .into_iter()
-        .map(str::trim)
-        .find(|id| !id.is_empty())
-        .map(str::to_string);
+    let client_msg_id = [
+        input.client_msg_id.as_deref(),
+        input.pending_post_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|id| !id.is_empty())
+    .map(str::to_string);
 
     let post_resp = posts::create_post(
         &state,
@@ -1284,7 +1288,7 @@ async fn create_ephemeral_post(
         props: crate::mattermost_compat::props::sanitize_client_props(input.post.props),
         hashtags: "".to_string(),
         file_ids: input.post.file_ids,
-        pending_post_id: input.post.pending_post_id,
+        pending_post_id: input.post.pending_post_id.unwrap_or_default(),
         metadata: None,
         is_bot: false,
         edit_history: Vec::new(),

@@ -112,7 +112,7 @@ pub async fn get_posts(
             .await?
     } else if let Some(before_id) = query.before {
         let (before_time, before_seq) = PostRepository::new(state.db.clone())
-            .get_post_cursor(before_id)
+            .get_post_cursor(channel_id, before_id)
             .await?
             .ok_or_else(|| AppError::BeforePostNotFound)?;
 
@@ -124,7 +124,7 @@ pub async fn get_posts(
             .collect::<Vec<_>>()
     } else if let Some(after_id) = query.after {
         let (after_time, after_seq) = PostRepository::new(state.db.clone())
-            .get_post_cursor(after_id)
+            .get_post_cursor(channel_id, after_id)
             .await?
             .ok_or_else(|| AppError::AfterPostNotFound)?;
 
