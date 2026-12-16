@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { log } from '@/utils/log'
-import { ref, watch, computed } from 'vue'
+import { ref, reactive, watch, computed, onMounted, onUnmounted } from 'vue'
 import { Send, MessageSquare } from 'lucide-vue-next'
 import { format } from 'date-fns'
-import { useMessageStore } from '@/features/messages/stores/messageStore'
+import { postToMessage } from '@/features/messages/stores/messageStore'
+import { useThreadStore } from '@/features/messages/stores/threadStore'
 import { useUIStore } from '../../features/ui/stores/uiStore'
 import { useAuthStore } from '../../features/auth/stores/authStore'
 import { useTeamStore } from '@/features/teams/stores/teamStore'
@@ -14,19 +14,22 @@ import FilePreview from '../atomic/FilePreview.vue'
 import ImageGallery from '../atomic/ImageGallery.vue'
 import type { FileUploadResponse } from '../../api/files'
 import { threadsApi } from '../../api/threads'
+import { normalizeThreadPost } from '@/features/messages/services/threadService'
+import { normalizeIdsDeep } from '@/utils/idCompat'
 import { useMarkdownRenderer } from '../../composables/useMarkdownRenderer'
 
-const messageStore = useMessageStore()
+const store = useThreadStore()
 const uiStore = useUIStore()
 const authStore = useAuthStore()
 const teamStore = useTeamStore()
 const channelStore = useChannelStore()
-
-const { sendMessage } = useWebSocket()
+const tid = computed(() => teamStore.currentTeamId || channelStore.currentChannel?.team_id)
+const { onEvent, offEvent } = useWebSocket()
 const { renderMarkdown } = useMarkdownRenderer()
 
-const replyContent = ref('')
-const loading = ref(false)
+const replyContent = computed({ get: () => store.draft, set: v => store.setDraft(v) })
+// prettier-ignore
+const ls = reactive({ items: [] as any[], loading: false, error: null as string | null })
 
 // Gallery state
 const showGallery = ref(false)
@@ -43,61 +46,73 @@ function openGallery(file: FileUploadResponse, allFiles: FileUploadResponse[]) {
   }
 }
 
+// prettier-ignore
+const pName = (p: any) => p.username || p.nickname || teamStore.members.find((m: any) => m.user_id === p.id)?.username || (p.id === authStore.user?.id ? authStore.user?.username || 'You' : 'Unknown')
+const label = (t: any) =>
+  `${t.post?.message || 'Thread'} — ${t.participants.map(pName).join(', ')} · ${t.reply_count}`
+
+function toDisplay(post: any) {
+  const msg = postToMessage(post)
+  const p = store.participants.find(p => p.id === msg.userId)
+  if (p) msg.username = pName(p)
+  return msg
+}
+
 const parentMessage = computed(() => {
-  if (!uiStore.rhsContextId || !channelStore.currentChannelId) return null
-  const messages = messageStore.messagesByChannel[channelStore.currentChannelId]
-  return messages?.find(m => m.id === uiStore.rhsContextId) || null
+  return store.parentPost ? toDisplay(store.parentPost) : null
+})
+const replies = computed(() => {
+  return store.replies.map(toDisplay)
 })
 
-const replies = computed(() => {
-  if (!uiStore.rhsContextId) return []
-  return messageStore.repliesByThread[uiStore.rhsContextId] || []
-})
+// prettier-ignore
+async function loadList() {
+  if (!tid.value) return
+  // Initial page only (page 0, 50 items); list pagination UI is not implemented yet.
+  ls.loading = true; ls.error = null
+  try { ls.items = (await threadsApi.list(tid.value, { page: 0, per_page: 50 })).data?.threads.map(t => normalizeIdsDeep(t)) || [] }
+  catch (e) { ls.error = (e as Error).message || 'Failed to load threads' } finally { ls.loading = false }
+}
+
+// prettier-ignore
+const openThread = (t: any) => { if (t.post?.channel_id) channelStore.selectChannel(t.post.channel_id); uiStore.openRhs('thread', t.id) }
+// prettier-ignore
+const retryLoad = () => { const id = uiStore.rhsContextId || store.parentPostId; if (id) void store.openThread(id) }
+// prettier-ignore
+const handlePosted = (data: unknown) => { const post = parseWsPost(data); if (!post || post.root_post_id !== store.parentPostId || post.channel_id !== store.parentPost?.channel_id) return; store.onNewReply(post) }
+// prettier-ignore
+const handleDeleted = (data: unknown) => { const post = parseWsPost(data); if (post) store.onPostDeleted(post.id) }
 
 watch(
-  () =>
-    [
-      uiStore.rhsContextId,
-      uiStore.rhsView,
-      channelStore.currentChannelId,
-      parentMessage.value?.id,
-    ] as const,
-  async ([newId, view]) => {
-    if (newId && view === 'thread' && parentMessage.value) {
-      loading.value = true
-      try {
-        await messageStore.fetchThread(newId)
-        // Mark thread as read when opened
-        if (teamStore.currentTeamId) {
-          try {
-            await threadsApi.markAsRead(newId, teamStore.currentTeamId)
-          } catch (e) {
-            log.error('Failed to mark thread as read:', e)
-          }
-        }
-      } catch (e) {
-        log.error('Failed to fetch thread:', e)
-      } finally {
-        loading.value = false
-      }
-    }
+  () => [uiStore.rhsContextId, uiStore.rhsView] as const,
+  ([id, view]) => {
+    if (view !== 'thread') return store.closeThread()
+    if (id) return void store.openThread(id)
+    store.closeThread()
+    void loadList()
   },
   { immediate: true }
 )
+watch(tid, () => !uiStore.rhsContextId && uiStore.rhsView === 'thread' && void loadList())
+
+// prettier-ignore
+function parseWsPost(data: any): any {
+  let raw = data?.post ?? data
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw) } catch { return null } }
+  raw = raw?.id ? raw : raw?.post_id ? { ...raw, id: raw.post_id } : raw
+  if (!raw?.id) return null
+  const post = normalizeThreadPost(raw)
+  return data?.sender_name && !post.username ? { ...post, username: data.sender_name } : post
+}
+
+// prettier-ignore
+onMounted(() => { onEvent('posted', handlePosted); onEvent('post_deleted', handleDeleted) })
+// prettier-ignore
+onUnmounted(() => { offEvent('posted', handlePosted); offEvent('post_deleted', handleDeleted); store.closeThread() })
 
 async function sendReply() {
   if (!replyContent.value.trim() || !parentMessage.value) return
-
-  const rootId = parentMessage.value.id
-  const content = replyContent.value
-  replyContent.value = ''
-
-  try {
-    await sendMessage(parentMessage.value.channelId, content, rootId)
-  } catch (e) {
-    log.error('Failed to send reply:', e)
-    replyContent.value = content
-  }
+  await store.sendReply(replyContent.value)
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -109,10 +124,18 @@ function handleKeydown(e: KeyboardEvent) {
 </script>
 
 <template>
-  <div v-if="parentMessage" class="flex-1 flex flex-col min-h-0 bg-surface">
+  <!-- prettier-ignore -->
+  <div v-if="!uiStore.rhsContextId" data-testid="thread-list-panel" :aria-busy="ls.loading" class="flex-1 min-h-0 overflow-y-auto p-3">
+    <p v-if="ls.loading" role="status">Loading threads...</p>
+    <p v-else-if="ls.error" role="alert" class="text-danger">{{ ls.error }}</p>
+    <p v-else-if="!ls.items.length">No followed threads yet.</p>
+    <button v-for="t in ls.items" v-else :key="t.id" :data-thread-id="t.id" class="min-h-11 w-full rounded-lg border border-border-dim p-3 text-left" @click="openThread(t)">{{ label(t) }}</button>
+  </div>
+  <!-- prettier-ignore -->
+  <div v-else-if="parentMessage || store.isLoading || store.error" class="flex-1 flex flex-col min-h-0 bg-surface">
     <!-- Thread Header (Simplified since RightSidebar provides the main header) -->
     <!-- Parent Message -->
-    <div class="p-5 border-b border-border-dim bg-surface-dim/30">
+    <div v-if="parentMessage" class="p-5 border-b border-border-dim bg-surface-dim/30">
       <div class="flex items-start space-x-3">
         <RcAvatar
           :user-id="parentMessage.userId"
@@ -151,6 +174,15 @@ function handleKeydown(e: KeyboardEvent) {
       </div>
     </div>
 
+    <!-- prettier-ignore -->
+    <div v-if="store.participants.length" data-testid="thread-participants" class="flex gap-2 p-2">
+      <span class="flex-1 truncate">{{ store.participants.map(pName).join(', ') }}</span>
+      <button data-testid="thread-follow-toggle" class="min-h-11 min-w-11 px-3" :aria-pressed="store.isFollowing" :disabled="store.isUpdatingFollow || !tid || !!store.detailError" :title="!tid ? 'No team available' : store.detailError ? store.detailError : undefined" @click="store.setFollow(!store.isFollowing)">{{ !tid ? 'No team' : store.detailError ? 'Unavailable' : store.isFollowing ? 'Following' : 'Follow' }}</button>
+    </div>
+    <p v-if="store.followError || store.detailError" role="alert" class="p-2 text-danger">{{ store.detailError || store.followError }} <button v-if="store.detailError" class="min-h-11 min-w-11 underline" @click="retryLoad">Retry</button></p>
+    <!-- prettier-ignore -->
+    <p v-if="store.error" role="alert" class="p-2 text-danger">{{ store.error }} <button class="min-h-11 min-w-11 underline" @click="retryLoad">Retry</button></p>
+
     <!-- Replies Count -->
     <div
       v-if="replies.length > 0"
@@ -161,14 +193,14 @@ function handleKeydown(e: KeyboardEvent) {
 
     <!-- Replies List -->
     <div class="flex-1 overflow-y-auto p-5 space-y-6 custom-scrollbar">
-      <div v-if="loading" class="text-center py-10 text-gray-500">
+      <div v-if="store.isLoading" role="status" class="text-center py-10 text-gray-500">
         <div
           class="animate-spin w-6 h-6 border-2 border-primary border-t-transparent rounded-full mx-auto mb-3"
         ></div>
         <p class="text-xs font-medium uppercase tracking-wider">Loading replies...</p>
       </div>
 
-      <div v-else-if="replies.length === 0" class="text-center py-12">
+      <div v-else-if="!store.error && replies.length === 0" class="text-center py-12">
         <div
           class="w-16 h-16 bg-surface-dim rounded-full flex items-center justify-center mx-auto mb-4 border border-border-dim"
         >
@@ -211,27 +243,30 @@ function handleKeydown(e: KeyboardEvent) {
           </div>
         </div>
       </div>
+      <!-- prettier-ignore -->
+      <button v-if="store.hasMore" type="button" data-testid="load-more-replies" class="min-h-11 w-full rounded-lg border border-border-dim p-3" :disabled="store.isLoading" :aria-busy="store.isLoading" @click="store.loadMoreReplies()">{{ store.isLoading ? 'Loading...' : 'Load more replies' }}</button>
     </div>
 
     <!-- Reply Composer -->
     <div class="p-4 border-t border-border-dim bg-surface-dim/30">
+      <!-- prettier-ignore -->
+      <p v-if="store.replyError" role="alert" class="mb-2 text-danger">{{ store.replyError }} <button class="min-h-11 min-w-11 underline" @click="sendReply">Retry</button></p>
+      <p v-if="store.isSending" aria-live="polite" class="mb-1 text-xs">Sending...</p>
       <div
         class="flex items-end space-x-2 bg-surface border border-border-dim rounded-xl focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary/50 transition-all p-1.5 shadow-sm"
       >
         <textarea
           v-model="replyContent"
           rows="2"
+          aria-label="Reply to thread"
           class="flex-1 px-3 py-2 bg-transparent text-gray-900 resize-none border-none focus:ring-0 text-[14px] scrollbar-none"
           placeholder="Reply to thread..."
           @keydown="handleKeydown"
         ></textarea>
-        <button
-          :disabled="!replyContent.trim()"
-          class="mb-1 mr-1 rounded-lg bg-primary p-2.5 text-brand-foreground shadow-lg shadow-primary/20 transition-all hover:bg-brand-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
-          @click="sendReply"
-        >
-          <Send class="w-4 h-4" />
-        </button>
+        <!-- prettier-ignore -->
+        <button type="button" aria-label="Send reply" :aria-busy="store.isSending" :disabled="!replyContent.trim() || store.isSending"
+          class="mb-1 mr-1 flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-primary p-2.5 text-brand-foreground shadow-lg shadow-primary/20 transition-all hover:bg-brand-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+          @click="sendReply"><Send class="w-4 h-4" /></button>
       </div>
     </div>
 

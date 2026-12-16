@@ -1,6 +1,7 @@
-import api from '../../../api/client'
+import { v4Api as api } from '../../../api/client'
 import { postsApi, type Post } from '../../../api/posts'
 import { AppError } from '../../../core/errors/AppError'
+import { normalizeEntityId, normalizeIdsDeep } from '../../../utils/idCompat'
 
 export interface ThreadQueryParams {
   cursor?: string
@@ -11,6 +12,14 @@ export interface ThreadResponse {
   order: string[]
   posts: Record<string, Post>
   next_cursor?: string
+}
+
+const nid = (id: string) => normalizeEntityId(id) ?? id
+// prettier-ignore
+export function normalizeThreadPost(raw: any): Post {
+  const p = normalizeIdsDeep(raw), created = new Date(p.create_at ?? p.created_at ?? Date.now()).toISOString()
+  const files = p.files ?? p.metadata?.files?.map((f: any) => ({ ...f, url: f.url || `/api/v4/files/${f.id}` }))
+  return { ...p, root_post_id: p.root_post_id || p.root_id || undefined, client_msg_id: p.client_msg_id ?? p.pending_post_id, created_at: created, updated_at: new Date(p.update_at ?? created).toISOString(), files } as Post
 }
 
 export const threadService = {
@@ -27,7 +36,10 @@ export const threadService = {
       const url = `/posts/${postId}/thread${queryString ? `?${queryString}` : ''}`
 
       const response = await api.get<ThreadResponse>(url)
-      return response.data
+      const data = response.data
+      // prettier-ignore
+      const posts = Object.fromEntries(Object.entries(data.posts || {}).map(([id, post]) => [nid(id), normalizeThreadPost(post)]))
+      return { ...data, order: (data.order || []).map(nid), posts }
     } catch (error) {
       throw new AppError(
         error instanceof Error ? error.message : 'Failed to fetch thread',
@@ -44,7 +56,8 @@ export const threadService = {
     channelId: string,
     rootId: string,
     message: string,
-    fileIds: string[] = []
+    fileIds: string[] = [],
+    pendingPostId = ''
   ): Promise<Post> {
     try {
       const response = await api.post<Post>('/posts', {
@@ -53,8 +66,9 @@ export const threadService = {
         parent_id: rootId,
         message,
         file_ids: fileIds,
+        pending_post_id: pendingPostId,
       })
-      return response.data
+      return normalizeThreadPost(response.data)
     } catch (error) {
       throw new AppError(
         error instanceof Error ? error.message : 'Failed to send reply',
