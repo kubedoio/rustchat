@@ -12,9 +12,10 @@
 
 **In progress — issue [#419](https://github.com/kubedoio/rustchat/issues/419) remains open.**
 
-The integrated E6 stack merged into `main` at `fa17c4b5` via
-[#588](https://github.com/kubedoio/rustchat/pull/588) on 2026-12-16 (the
-v0.6.2 target branch; the v0.6.2 release is still pending). Integrated so far:
+The integrated E6 stack merged into `main` at merge commit `fa17c4b5` via
+[#588](https://github.com/kubedoio/rustchat/pull/588) on 2026-12-16
+(`target-v0.6.2` was the source branch; the v0.6.2 release is still pending).
+Integrated so far:
 
 - plan: #560
 - T1a only — real-backend harness plus J1/J2/J10 journeys in
@@ -23,9 +24,9 @@ v0.6.2 target branch; the v0.6.2 release is still pending). Integrated so far:
 - T4a — messaging resilience (#569, closed and integrated through #588)
 - T5a threads (#566), T5b team-scoped paged search (#564), T5c light
   interactions (#587)
-- T6 through `be009190` (#570 stack integrated through #588); #570 remains an
-  open draft with 3 follow-up commits (`c59c4ef9`, `3597e647`, `075379c3`) not
-  in `main` — it is not superseded
+- T6 through `be009190` (#570 stack integrated through #588); #570 was closed
+  as superseded by #589, whose follow-up commits (`01e17b93`, `9b0f6a85`,
+  `7d6f4abb`, `c475ef53`) landed via #589/#593
 - T7 light mobile calls (#565)
 - T8 mobile UX baseline (#561)
 - supporting v4 contract fixes (#567, #568, #585) and CI merge-queue triggers
@@ -132,7 +133,7 @@ both of which are still awaiting staging evidence.
 - [ ] T3 channels/unread/presence — live behavior and E2E spec missing
 - [ ] T4 messaging/reconnect — partial: T4a merged (#569 via #588); T4b mobile-resilience/reconnect E2E missing
 - [x] T5 threads/search/interactions (#564, #566, #587)
-- [ ] T6 push/deep links — integrated through `be009190`; #570 open draft with 3 follow-up commits not in main; manual device checklist pending
+- [ ] T6 push/deep links — integrated through `be009190`; #570 closed as superseded by #589, follow-up commits landed via #589/#593; manual device checklist pending
 - [x] T7 voice calls (#565)
 - [x] T8 mobile UX baseline (#561) — built-in role/label smoke per D9; axe dependency gated follow-up
 - [ ] T9 mobile live-spec CI/quarantine wiring (human/infra-owned)
