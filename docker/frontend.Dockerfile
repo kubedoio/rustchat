@@ -1,5 +1,5 @@
 # Build stage
-FROM node:24-alpine@sha256:a0b9bf06e4e6193cf7a0f58816cc935ff8c2a908f81e6f1a95432d679c54fbfd AS builder
+FROM public.ecr.aws/docker/library/node:24-alpine@sha256:a0b9bf06e4e6193cf7a0f58816cc935ff8c2a908f81e6f1a95432d679c54fbfd AS builder
 RUN apk add --no-cache git
 WORKDIR /app
 COPY package.json package-lock.json .npmrc dependency-policy.json dependency-patches.json ./
@@ -12,7 +12,7 @@ COPY . .
 RUN npm run build
 
 # Production stage
-FROM openresty/openresty:alpine@sha256:99b32fe3e411c98033114dd471440fb702992d0953ce8b6e6b5c016285ac2ab9
+FROM mirror.gcr.io/openresty/openresty:alpine@sha256:99b32fe3e411c98033114dd471440fb702992d0953ce8b6e6b5c016285ac2ab9
 
 # Pick up patched Alpine packages (OpenSSL, expat, libxml2, brotli, ...) so the
 # published image stays clear of the image scan barrier in

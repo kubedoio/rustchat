@@ -1,6 +1,6 @@
 services:
   test-postgres:
-    image: pgvector/pgvector:pg16
+    image: mirror.gcr.io/pgvector/pgvector:pg16
     container_name: rustchat-e2e-postgres
     environment:
       POSTGRES_USER: rustchat
@@ -15,7 +15,7 @@ services:
       retries: 20
 
   test-redis:
-    image: redis:7-alpine
+    image: public.ecr.aws/docker/library/redis:7-alpine
     container_name: rustchat-e2e-redis
     ports:
       - "56380:6379"
@@ -26,7 +26,7 @@ services:
       retries: 20
 
   test-s3:
-    image: rustfs/rustfs@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
+    image: ghcr.io/rustfs/rustfs@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
     container_name: rustchat-e2e-s3
     environment:
       RUSTFS_ACCESS_KEY: testaccesskey

@@ -26,11 +26,20 @@ File naming: `YYYY-MM-DD-<short-description>.md`
 ## Why
 
 [2–4 sentences: context, constraints, alternatives considered]
+
+## Scope and removal condition
+
+[Optional for architectural/integration exceptions under RI-C10: exact bounded
+scope and the condition under which the exception is removed]
 ```
+
+Architectural or integration exceptions may add the optional
+`## Scope and removal condition` section after `## Why`; keep the rest concise
+and leave detailed review context in the PR body.
 
 ## Index
 
-_(No decision notes available yet — add entries here as notes are created.)_
+- [2026-12-16 — v0.6.2 integration branch and follow-up combination](./2026-12-16-v062-integration.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a

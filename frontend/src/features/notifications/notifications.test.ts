@@ -334,7 +334,8 @@ describe('App notification lifecycle', () => {
     )
     channel.loading = true
     await mountApp()
-    await vi.waitFor(() => eq(events, ['add:channel-1']))
+    await flushPromises()
+    eq(events, [])
     channel.currentChannelId = 'channel-2'
     channel.loading = false
     await vi.waitFor(() => eq(channel.selectChannel.mock.lastCall?.[0], 'channel-1'))
@@ -361,7 +362,7 @@ describe('App notification lifecycle', () => {
       if (stage === 'logout') {
         window.history.replaceState(null, '', '/login')
         await store.logout()
-      } else setRoute(stage === 'channel' ? '/admin' : '/channels/channel-2')
+      } else setRoute('/admin')
       await nextTick()
       eq(store.isAuthenticated, stage !== 'logout')
       const data = stage === 'post' ? { id: 'post-1', channel_id: 'channel-1' } : channelTarget()
@@ -407,6 +408,7 @@ describe('App notification lifecycle', () => {
     setRoute('/channels/channel-1', { post: 'post-1' })
     mockChannel()
     msg.messagesByChannel = { 'channel-1': [] }
+    channel.selectChannel.mockImplementation(id => void (channel.currentChannelId = id))
     pApi.get.mockResolvedValue({ data: { id: 'post-1', channel_id: 'channel-1' } })
     document.body.innerHTML = '<div data-message-id="post-1">target</div>'
     replace.mockImplementation(async to => setRoute(to.path, to.query as Record<string, string>))
@@ -482,8 +484,8 @@ describe('logout device detachment', () => {
     })
     const store = await signIn('synthetic-logout-token')
     const loggingOut = store.logout()
-    await Promise.resolve()
-    eq([...order, calls(postClient)], ['detach', 0])
+    await vi.waitFor(() => eq(order, ['detach']))
+    eq(calls(postClient), 0)
     releaseDetach(fakeResponse())
     await loggingOut
     eq([...order, replaceLocation.mock.lastCall?.[0]], ['detach', 'revoke', '/login'])

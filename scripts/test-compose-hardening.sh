@@ -83,7 +83,7 @@ mutate_version_drift() {
 mutate_missing_digest() {
   local file
   file="$(compose_file "$1")"
-  sed -i 's|^    image: pgvector/pgvector:pg16@sha256:[0-9a-f]*$|    image: pgvector/pgvector:pg16|' "${file}"
+  sed -i 's|^    image: mirror.gcr.io/pgvector/pgvector:pg16@sha256:[0-9a-f]*$|    image: mirror.gcr.io/pgvector/pgvector:pg16|' "${file}"
 }
 
 mutate_missing_frontend_healthcheck() {
@@ -132,7 +132,7 @@ mutate_floating_base_tag() {
   local file digest
   file="$(compose_file "$1")"
   digest="$(grep -oE '@sha256:[0-9a-f]{64}' "${file}" | head -1)"
-  sed -i "s|^    image: pgvector/pgvector:pg16@sha256:[0-9a-f]*$|    image: pgvector/pgvector:latest${digest}|" "${file}"
+  sed -i "s|^    image: mirror.gcr.io/pgvector/pgvector:pg16@sha256:[0-9a-f]*$|    image: mirror.gcr.io/pgvector/pgvector:latest${digest}|" "${file}"
 }
 
 mutate_missing_required_compose_var() {

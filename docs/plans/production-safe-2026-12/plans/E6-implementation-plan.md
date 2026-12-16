@@ -186,8 +186,8 @@ across modules under the target if needed); maintainer review.
 **Files:** `frontend/src/features/auth/**`, `frontend/src/api/client.ts`,
 `frontend/src/api/users.ts`, `frontend/src/composables/useWebSocket.ts` and
 tests, `frontend/src/router/index.ts`, `frontend/src/views/auth/LoginView.vue`,
-`frontend/e2e/auth.spec.ts` (existing CI live spec), new session E2E
-helper/spec (`frontend/e2e/session.spec.ts`).
+`frontend/e2e/auth.spec.ts` (existing CI live spec; mobile session journeys
+were folded into this spec, with no separate `session.spec.ts`).
 
 **Changes:** classify WS close codes 4001/4002/4003 and 1008 token expiry as
 terminal auth failure; stop reconnect; propagate logout reason through the HTTP
@@ -199,8 +199,8 @@ Playwright coverage for login/logout/expiry/revoked/logout-all.
 **Acceptance:** unit tests for close codes/reason/modal/API; live E2E mobile
 flow (or recorded as live-stack-dependent if services unavailable locally, but
 spec included); any test-count delta in already-wired `auth.spec.ts` updates
-`frontend/e2e/quarantine.json` `expectedTests` in the T2 PR; new
-`session.spec.ts` is reported with its test count for E6-T9 wiring and makes no
+`frontend/e2e/quarantine.json` `expectedTests` in the T2 PR; the `auth.spec.ts`
+count and quarantine state are verified for E6-T9 wiring, with no
 `.github/workflows/**` edit (D12); no token leakage assertions.
 
 **Validation:** `npm run test:unit -- auth` (or targeted vitest paths),
@@ -501,7 +501,7 @@ the exact total for the expanded list in the same PR:
 
 | Task/PR | Spec(s) | CI wiring state after task PR |
 |---|---|---|
-| T2 | `e2e/auth.spec.ts` (existing, wired) + new `e2e/session.spec.ts` | any `auth.spec.ts` count delta updates `expectedTests` in the T2 PR; `session.spec.ts` wired by T9 |
+| T2 | `e2e/auth.spec.ts` (existing, wired); mobile session journeys landed in `auth.spec.ts` | `expectedTests` updated for the `auth.spec.ts` count delta; no separate `session.spec.ts` exists |
 | T5a | new `e2e/threads.spec.ts` | wired by T9 |
 | T5b | `e2e/search.spec.ts` (exists, currently not in live list) | wired by T9 |
 | T7 | new `e2e/calls-mobile.spec.ts` | wired by T9 |

@@ -143,16 +143,16 @@ for svc in "${BASE_SERVICES[@]}"; do
   actual="$(service_image "${svc}")"
   case "${svc}" in
     postgres)
-      expected_pattern='^pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$'
-      expected_desc='pgvector/pgvector:pg16@sha256:<64 hex>'
+      expected_pattern='^mirror\.gcr\.io/pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$'
+      expected_desc='mirror.gcr.io/pgvector/pgvector:pg16@sha256:<64 hex>'
       ;;
     redis)
-      expected_pattern='^redis:7-alpine@sha256:[0-9a-f]{64}$'
-      expected_desc='redis:7-alpine@sha256:<64 hex>'
+      expected_pattern='^public\.ecr\.aws/docker/library/redis:7-alpine@sha256:[0-9a-f]{64}$'
+      expected_desc='public.ecr.aws/docker/library/redis:7-alpine@sha256:<64 hex>'
       ;;
     rustfs)
-      expected_pattern='^rustfs/rustfs:[0-9A-Za-z._-]+@sha256:[0-9a-f]{64}$'
-      expected_desc='rustfs/rustfs:<version>@sha256:<64 hex>'
+      expected_pattern='^ghcr\.io/rustfs/rustfs:[0-9A-Za-z._-]+@sha256:[0-9a-f]{64}$'
+      expected_desc='ghcr.io/rustfs/rustfs:<version>@sha256:<64 hex>'
       ;;
   esac
   if [[ "${actual}" =~ ${expected_pattern} ]]     && [[ "${actual%@*}" != *:latest ]]; then

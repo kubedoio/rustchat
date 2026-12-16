@@ -12,13 +12,16 @@
 
 ---
 
-## Status snapshot (2026-12-15)
+## Status snapshot (2026-12-16)
 
-**Repository snapshot:** `main` @ `026fb70d`, source version `0.6.1`; latest
-published release `v0.6.1` (2026-12-14, signed tag `6f9ab9f3`). Manual
+**Repository snapshot:** `main` @ `fa17c4b5` (2026-12-16), source version
+`0.6.1`; latest published release `v0.6.1` (2026-12-14, signed tag `6f9ab9f3`).
+`main` includes the integrated E6 mobile light-client stack from #588 and is
+awaiting the `v0.6.2` release; see the
+[v0.6.2 release evidence checklist](releases/v0.6.2-evidence.md). Manual
 full-stack release gates tracked in
 [#259](https://github.com/kubedoio/rustchat/issues/259) remain unevidenced;
-moving-alias promotion status is tracked separately.
+moving-alias registry evidence is tracked separately.
 
 | Epic | Issue | Status |
 |---|---|---|
@@ -27,7 +30,8 @@ moving-alias promotion status is tracked separately.
 | [E3](epics/E3-durable-realtime.md) | [#416](https://github.com/kubedoio/rustchat/issues/416) | **In progress.** T1–T7 merged. P3 open pending 24h staging burn-in with `REALTIME_REPLAY_ENABLED=true`. |
 | [E4](epics/E4-verification-gates.md) | [#417](https://github.com/kubedoio/rustchat/issues/417) | **Complete** (closed 2026-12-13). P5 evidence in `docs/development/ci-gates.md`. |
 | [E5](epics/E5-operability-and-supply-chain.md) | [#418](https://github.com/kubedoio/rustchat/issues/418) | **Complete** (closed 2026-12-14). P6 delivered and shipped in v0.6.0. |
-| [E6](epics/E6-mobile-light-client.md) | [#419](https://github.com/kubedoio/rustchat/issues/419) | **Not started.** Depends on E2/P2 and E3/P3 staging evidence. |
+| [E6](epics/E6-mobile-light-client.md) | [#419](https://github.com/kubedoio/rustchat/issues/419) | **In progress.** E6 stack integrated on `main` @ `fa17c4b5` via **#588**: T1a harness only (J1/J2/J10), T2, T4a, T5a/b/c, T6 through `be009190`, T7, T8. #570 was closed as superseded by #589; its follow-up commits (`01e17b93`, `9b0f6a85`, `7d6f4abb`, `c475ef53`) are included in integration PR #593 and are not on the `fa17c4b5` baseline. Remaining: T1b/T1c (J3–J9), T3, T4b, T9 live CI/quarantine wiring, and P4. Depends on E2/P2 and E3/P3 staging evidence. |
+| E7 — RustChat Lite ([#572](https://github.com/kubedoio/rustchat/issues/572)) | [#572](https://github.com/kubedoio/rustchat/issues/572) | **Proposed / tracked separately.** Follow-on native Android/iOS program tracked in #572–#584 (#573 proposed). Not part of the Production-safe E1–E6 milestone and does not block #419/P4 or #259. |
 
 ---
 
@@ -168,3 +172,4 @@ A task is done only when:
 | 2026-12-14 | E5 (#418) completed; P6 shipped in v0.6.0; v0.6.1 patch release published |
 | 2026-12-15 | Status reconciled: E2/E3 await staging evidence (P2/P3), E6 pending; post-v0.6.1 revocation/authz fixes merged |
 | 2026-12-16 | E6 mobile light-client implementation plan recorded (baseline `8d65a5c5`) |
+| 2026-12-16 | E6 stack integrated into `main` @ `fa17c4b5` (#588); v0.6.2 release evidence checklist added; E6/E7/release status reconciled |

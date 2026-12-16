@@ -18,16 +18,19 @@
   "devDependencies": {
     "esbuild": "0.27.0",
     "postcss": "8.5.28",
-    "vite": "7.3.6",
+    "vite": "7.3.8",
     "vitepress": "^1.6.4"
   },
   "engines": {
     "node": ">=20"
   },
   "overrides": {
-    "vite": "7.3.6",
+    "vite": "7.3.8",
     "esbuild": "0.27.0",
     "postcss": "8.5.28",
-    "nanoid": "3.3.19"
+    "nanoid": "3.3.19",
+    "@vue/server-renderer": "3.5.42",
+    "source-map-js": "1.2.2",
+    "vue": "3.5.42"
   }
 }

@@ -16,6 +16,10 @@ const closeLhs = vi.fn()
 const resetCalls = vi.fn()
 const syncTheme = vi.fn()
 const replaceLocation = vi.fn()
+const detachCurrentDevice = vi.fn()
+const revokePost = vi.fn()
+
+vi.mock('@/features/notifications/notificationRuntime', () => ({ detachCurrentDevice }))
 
 vi.mock('@vueuse/core', () => ({
   useSessionStorage: (_key: string, initialValue: string) => ref(initialValue),
@@ -88,12 +92,16 @@ vi.mock('../../../api/client', () => ({
     get: vi.fn(),
     put: vi.fn(),
   },
+  sessionRevokeApi: { post: revokePost },
 }))
 
 describe('auth logout session cleanup', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    detachCurrentDevice.mockReset()
+    detachCurrentDevice.mockResolvedValue(true)
+    revokePost.mockReset()
     ;(globalThis as any).localStorage = {
       setItem: vi.fn(),
     }
@@ -123,6 +131,40 @@ describe('auth logout session cleanup', () => {
     expect(clearTeams).toHaveBeenCalledTimes(1)
     expect(clearPreferences).toHaveBeenCalledTimes(1)
     expect(resetCalls).toHaveBeenCalledTimes(1)
+    expect(replaceLocation).toHaveBeenCalledWith('/login')
+  })
+
+  it('still clears session state when device detach rejects during logout', async () => {
+    detachCurrentDevice.mockRejectedValueOnce(new Error('detach failed'))
+    const { useAuthStore } = await import('./authStore')
+    const store = useAuthStore()
+    store.token = 'token-value'
+    store.user = { id: 'user-1', username: 'alice' } as never
+
+    await expect(store.logout()).resolves.toBeUndefined()
+
+    expect(detachCurrentDevice).toHaveBeenCalledWith({ token: 'token-value' })
+    expect(store.token).toBe('')
+    expect(store.user).toBeNull()
+    expect(clearPresence).toHaveBeenCalledTimes(1)
+    expect(replaceLocation).toHaveBeenCalledWith('/login')
+  })
+
+  it('still revokes sessions and clears state when detach rejects during logout-all', async () => {
+    detachCurrentDevice.mockRejectedValueOnce(new Error('detach failed'))
+    revokePost.mockResolvedValueOnce({ data: { status: 'OK' } })
+    const { useAuthStore } = await import('./authStore')
+    const store = useAuthStore()
+    store.token = 'token-value'
+    store.user = { id: 'user-1', username: 'alice' } as never
+
+    await expect(store.logoutAllDevices()).resolves.toBeUndefined()
+
+    expect(detachCurrentDevice).toHaveBeenCalledTimes(1)
+    expect(revokePost).toHaveBeenCalledWith('/users/sessions/revoke/all')
+    expect(store.token).toBe('')
+    expect(store.user).toBeNull()
+    expect(store.logoutReason).toBe('logout_all')
     expect(replaceLocation).toHaveBeenCalledWith('/login')
   })
 })

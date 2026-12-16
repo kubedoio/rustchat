@@ -125,7 +125,7 @@ note() { echo "backup-restore-check: $*"; }
 # ---------------------------------------------------------------------------
 # Pinned object-storage client (only used with --with-objects).
 # ---------------------------------------------------------------------------
-# The check runs inside the pgvector/pgvector:pg16 client container, which has
+# The check runs inside the mirror.gcr.io/pgvector/pgvector:pg16 client container, which has
 # no mc on PATH, so the client is downloaded into this run's temp directory and
 # verified against a hard-coded sha256 before use. The minio/mc project is
 # archived (dl.min.io returns 410); the last community release is still
