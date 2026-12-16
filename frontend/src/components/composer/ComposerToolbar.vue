@@ -64,51 +64,63 @@ onUnmounted(() => {
 <template>
   <div
     ref="rootRef"
-    class="relative flex items-center gap-1 overflow-x-auto border-b border-border-1 bg-bg-surface-2/50 px-2 py-1 whitespace-nowrap"
+    role="group"
+    aria-label="Message formatting"
+    class="relative border-b border-border-1 bg-bg-surface-2/50"
   >
-    <!-- Formatting buttons -->
-    <button
-      v-for="action in formatActions"
-      :key="action.type"
-      :title="action.title"
-      :aria-label="action.label"
-      class="flex h-8 w-8 shrink-0 items-center justify-center rounded-r-1 text-text-3 transition-standard hover:bg-bg-surface-1 hover:text-text-1 focus-ring"
-      @click="$emit('format', action.type)"
+    <div
+      data-allows-horizontal-scroll="true"
+      class="flex items-center gap-1 overflow-x-auto px-2 py-1 whitespace-nowrap"
     >
-      <component :is="action.icon" class="w-3.5 h-3.5" />
-    </button>
+      <!-- Formatting buttons -->
+      <button
+        v-for="action in formatActions"
+        :key="action.type"
+        :title="action.title"
+        :aria-label="action.label"
+        class="flex h-11 w-11 shrink-0 items-center justify-center rounded-r-1 text-text-3 transition-standard hover:bg-bg-surface-1 hover:text-text-1 focus-ring pointer-fine:h-8 pointer-fine:w-8"
+        @click="$emit('format', action.type)"
+      >
+        <component :is="action.icon" class="w-3.5 h-3.5" />
+      </button>
 
-    <!-- Divider -->
-    <div class="mx-1 h-5 w-px shrink-0 bg-border-1"></div>
+      <!-- Divider -->
+      <div class="mx-1 h-5 w-px shrink-0 bg-border-1"></div>
 
-    <!-- Preview toggle -->
-    <button
-      :title="showPreview ? 'Hide preview' : 'Show preview'"
-      aria-label="Toggle markdown preview"
-      class="flex h-8 w-8 shrink-0 items-center justify-center rounded-r-1 transition-standard focus-ring"
-      :class="
-        showPreview
-          ? 'bg-brand/10 text-brand'
-          : 'text-text-3 hover:bg-bg-surface-1 hover:text-text-1'
-      "
-      @click="$emit('togglePreview')"
-    >
-      <component :is="showPreview ? EyeOff : Eye" class="w-3.5 h-3.5" />
-    </button>
+      <!-- Preview toggle -->
+      <button
+        :title="showPreview ? 'Hide preview' : 'Show preview'"
+        aria-label="Toggle markdown preview"
+        :aria-pressed="showPreview"
+        class="flex h-11 w-11 shrink-0 items-center justify-center rounded-r-1 transition-standard focus-ring pointer-fine:h-8 pointer-fine:w-8"
+        :class="
+          showPreview
+            ? 'bg-brand/10 text-brand'
+            : 'text-text-3 hover:bg-bg-surface-1 hover:text-text-1'
+        "
+        @click="$emit('togglePreview')"
+      >
+        <component :is="showPreview ? EyeOff : Eye" class="w-3.5 h-3.5" />
+      </button>
 
-    <button
-      title="Formatting help"
-      aria-label="Formatting help"
-      class="flex h-8 w-8 shrink-0 items-center justify-center rounded-r-1 text-text-3 transition-standard hover:bg-bg-surface-1 hover:text-text-1 focus-ring"
-      :class="showHelp ? 'bg-bg-surface-1 text-text-1' : ''"
-      @click="showHelp = !showHelp"
-    >
-      <HelpCircle class="w-3.5 h-3.5" />
-    </button>
+      <button
+        title="Formatting help"
+        aria-label="Formatting help"
+        :aria-controls="showHelp ? 'formatting-help' : undefined"
+        :aria-expanded="showHelp"
+        class="flex h-11 w-11 shrink-0 items-center justify-center rounded-r-1 text-text-3 transition-standard hover:bg-bg-surface-1 hover:text-text-1 focus-ring pointer-fine:h-8 pointer-fine:w-8"
+        :class="showHelp ? 'bg-bg-surface-1 text-text-1' : ''"
+        @click="showHelp = !showHelp"
+      >
+        <HelpCircle class="w-3.5 h-3.5" />
+      </button>
+    </div>
 
     <div
       v-if="showHelp"
-      class="absolute right-1 top-full mt-2 z-[130] w-[22rem] rounded-r-2 border border-border-1 bg-bg-surface-1 p-3 shadow-2xl"
+      id="formatting-help"
+      data-testid="formatting-help"
+      class="absolute top-full right-1 z-[130] mt-2 w-[22rem] max-w-[calc(100vw-1rem)] rounded-r-2 border border-border-1 bg-bg-surface-1 p-3 shadow-2xl"
     >
       <p class="text-[11px] font-semibold text-text-1">Formatting shortcuts</p>
       <div class="mt-2 space-y-1 text-[11px] text-text-2">
