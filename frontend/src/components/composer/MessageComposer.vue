@@ -308,7 +308,7 @@ onUnmounted(() => {
     <!-- Editor Container with Side-by-Side Layout -->
     <div class="flex gap-3">
       <!-- Textarea Container -->
-      <div :class="showPreview ? 'flex-1' : 'w-full'">
+      <div class="min-w-0" :class="showPreview ? 'flex-1' : 'w-full'">
         <div class="relative">
           <ComposerAutocomplete
             ref="composerAutocompleteRef"
@@ -325,7 +325,7 @@ onUnmounted(() => {
             v-model="content"
             data-testid="message-input"
             rows="1"
-            class="max-h-80 min-h-[40px] w-full resize-none border-0 bg-transparent px-3 py-2 text-xs leading-relaxed text-text-1 placeholder:text-text-3 focus:ring-0"
+            class="max-h-80 min-h-11 w-full resize-none border-0 bg-transparent px-3 py-2 text-xs leading-relaxed text-text-1 placeholder:text-text-3 focus:ring-0 sm:min-h-[40px]"
             :placeholder="placeholderText"
             aria-label="Message composer"
             @keydown="handleKeydown"
@@ -336,7 +336,7 @@ onUnmounted(() => {
       </div>
 
       <!-- Preview Panel (Side-by-Side) -->
-      <div v-if="showPreview" class="flex-1 border-l border-border-1 pl-3">
+      <div v-if="showPreview" class="min-w-0 flex-1 border-l border-border-1 pl-3">
         <MarkdownPreview :content="content" />
       </div>
     </div>

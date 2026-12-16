@@ -34,6 +34,7 @@ function getInitials(name: string): string {
 <template>
   <aside
     class="z-20 flex w-[var(--team-rail-width)] shrink-0 flex-col items-center border-r border-border-1 bg-bg-surface-2/95 py-3"
+    aria-label="Teams"
   >
     <div class="mb-3 text-[10px] font-semibold uppercase tracking-[0.22em] text-text-3">Teams</div>
 
@@ -59,6 +60,7 @@ function getInitials(name: string): string {
               teamStore.currentTeamId !== team.id,
           }"
           :title="team.display_name || team.name"
+          :aria-label="team.display_name || team.name"
           @click="selectTeam(team.id)"
         >
           {{ getInitials(team.display_name || team.name) }}
@@ -85,6 +87,7 @@ function getInitials(name: string): string {
       <button
         class="mx-auto flex h-11 w-11 items-center justify-center rounded-r-2 border border-dashed border-border-2 bg-bg-surface-1 text-text-3 transition-standard hover:border-brand hover:bg-brand/10 hover:text-brand"
         title="Create Team"
+        aria-label="Create team"
         @click="showCreateModal = true"
       >
         <Plus class="w-5 h-5" />

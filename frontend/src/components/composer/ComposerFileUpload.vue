@@ -114,7 +114,7 @@ defineExpose({ openFilePicker })
         <div
           v-for="(attachment, index) in modelValue"
           :key="attachment.file.name"
-          class="relative flex min-w-[200px] max-w-[300px] items-center gap-2 rounded-r-1 border border-border-1 bg-bg-surface-1 px-3 py-2"
+          class="relative flex min-w-0 max-w-full items-center gap-2 rounded-r-1 border border-border-1 bg-bg-surface-1 px-3 py-2 sm:min-w-[200px] sm:max-w-[300px]"
         >
           <FileIcon class="h-4 w-4 shrink-0 text-text-3" />
           <div class="min-w-0 flex-1">
@@ -122,7 +122,7 @@ defineExpose({ openFilePicker })
             <p class="text-[10px] text-text-3">{{ formatFileSize(attachment.file.size) }}</p>
           </div>
           <button
-            class="rounded p-1 text-text-3 transition-standard hover:bg-danger/10 hover:text-danger focus-ring disabled:cursor-not-allowed disabled:opacity-40"
+            class="flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-3 transition-standard hover:bg-danger/10 hover:text-danger focus-ring disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:w-8"
             aria-label="Remove attachment"
             :disabled="attachment.uploading"
             @click="removeAttachment(index)"
