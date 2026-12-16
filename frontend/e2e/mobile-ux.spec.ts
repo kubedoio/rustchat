@@ -144,6 +144,13 @@ async function expectNoHorizontalOverflow(page: Page, contextLabel = 'page'): Pr
 
 async function expectPrimaryControl(locator: Locator, label: string): Promise<void> {
   await expect(locator, `${label} should be visible`).toBeVisible()
+  // Controls in the intentional horizontal scroller may start off-screen; scroll
+  // them into view first and verify reachability within both viewport and scroller.
+  const scroller = await locator.evaluate(el => {
+    const rect = el.closest('[data-allows-horizontal-scroll="true"]')?.getBoundingClientRect()
+    return rect ? { left: rect.left, right: rect.right } : null
+  })
+  if (scroller) await locator.scrollIntoViewIfNeeded()
   const box = await locator.boundingBox()
   expect(box, `${label} should have a layout box`).not.toBeNull()
   expect(box!.width, `${label} width`).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET)
@@ -151,14 +158,21 @@ async function expectPrimaryControl(locator: Locator, label: string): Promise<vo
 
   const viewport = locator.page().viewportSize()
   expect(viewport).not.toBeNull()
-  expect(box!.x, `${label} left edge`).toBeGreaterThanOrEqual(-VIEWPORT_TOLERANCE)
-  expect(box!.y, `${label} top edge`).toBeGreaterThanOrEqual(-VIEWPORT_TOLERANCE)
-  expect(box!.x + box!.width, `${label} right edge`).toBeLessThanOrEqual(
-    viewport!.width + VIEWPORT_TOLERANCE
-  )
-  expect(box!.y + box!.height, `${label} bottom edge`).toBeLessThanOrEqual(
+  const { x, y, width, height } = box!
+  expect(x, `${label} left edge`).toBeGreaterThanOrEqual(-VIEWPORT_TOLERANCE)
+  expect(y, `${label} top edge`).toBeGreaterThanOrEqual(-VIEWPORT_TOLERANCE)
+  expect(x + width, `${label} right edge`).toBeLessThanOrEqual(viewport!.width + VIEWPORT_TOLERANCE)
+  expect(y + height, `${label} bottom edge`).toBeLessThanOrEqual(
     viewport!.height + VIEWPORT_TOLERANCE
   )
+  if (scroller) {
+    expect(x, `${label} left edge in scroller`).toBeGreaterThanOrEqual(
+      scroller.left - VIEWPORT_TOLERANCE
+    )
+    expect(x + width, `${label} right edge in scroller`).toBeLessThanOrEqual(
+      scroller.right + VIEWPORT_TOLERANCE
+    )
+  }
 }
 
 test.describe('Mobile UX baseline (390x844)', () => {
@@ -192,6 +206,8 @@ test.describe('Mobile overflow detector self-check', () => {
     page,
   }) => {
     await page.setContent(`
+      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <style>body { margin: 0; }</style>
       <div data-testid="app-shell" style="width: 390px; height: 844px; overflow: hidden;">
         <div id="vertical-scroller" style="height: 200px; overflow-y: auto; overflow-x: visible;">
           <div style="width: 500px; height: 20px; background: red;"></div>
@@ -209,8 +225,10 @@ test.describe('Mobile overflow detector self-check', () => {
       </div>
     `)
 
+    expect(await page.evaluate(() => window.innerWidth)).toBe(390)
     const issues = await page.evaluate(detectHorizontalOverflowIssues)
     const report = issues.join('\n')
+    expect(issues).toHaveLength(1)
     expect(report).toContain('#vertical-scroller')
     expect(report).not.toContain('#clipped')
     expect(report).not.toContain('#intentional')
@@ -255,6 +273,7 @@ test.describe('Mobile channel and composer baseline against the live backend', (
     const audioCall = page.getByTestId('audio-call-button')
     await expect(audioCall).toHaveAccessibleName(/^(Start audio call|Show active call)$/)
 
+    const helpButton = page.getByRole('button', { name: 'Formatting help' })
     const composerControls: Array<[Locator, string]> = [
       [page.getByRole('button', { name: 'Attach file' }), 'Attach file'],
       [page.getByRole('button', { name: 'Insert emoji' }), 'Insert emoji'],
@@ -262,7 +281,7 @@ test.describe('Mobile channel and composer baseline against the live backend', (
       [audioCall, 'Audio call'],
       [page.getByRole('button', { name: 'Bold' }), 'Bold formatting'],
       [page.getByRole('button', { name: 'Toggle markdown preview' }), 'Markdown preview toggle'],
-      [page.getByRole('button', { name: 'Formatting help' }), 'Formatting help'],
+      [helpButton, 'Formatting help'],
       [page.getByTestId('send-button'), 'Send message'],
     ]
     for (const [control, label] of composerControls) {
@@ -270,7 +289,9 @@ test.describe('Mobile channel and composer baseline against the live backend', (
     }
 
     const formattingHelp = page.getByTestId('formatting-help')
-    await page.getByRole('button', { name: 'Formatting help' }).click()
+    await expect(helpButton).not.toHaveAttribute('aria-controls')
+    await helpButton.click()
+    await expect(helpButton).toHaveAttribute('aria-controls', 'formatting-help')
     await expect(formattingHelp).toBeVisible()
     await expectNoHorizontalOverflow(page, 'formatting help popover open')
     const helpBox = await formattingHelp.boundingBox()
@@ -280,8 +301,9 @@ test.describe('Mobile channel and composer baseline against the live backend', (
     expect(helpBox!.x + helpBox!.width, 'Formatting help right edge').toBeLessThanOrEqual(
       viewport.width + VIEWPORT_TOLERANCE
     )
-    await page.getByRole('button', { name: 'Formatting help' }).click()
+    await helpButton.click()
     await expect(formattingHelp).toBeHidden()
+    await expect(helpButton).not.toHaveAttribute('aria-controls')
 
     const previewToggle = page.getByRole('button', { name: 'Toggle markdown preview' })
     await previewToggle.click()

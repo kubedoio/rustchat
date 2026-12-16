@@ -106,7 +106,7 @@ onUnmounted(() => {
       <button
         title="Formatting help"
         aria-label="Formatting help"
-        aria-controls="formatting-help"
+        :aria-controls="showHelp ? 'formatting-help' : undefined"
         :aria-expanded="showHelp"
         class="flex h-11 w-11 shrink-0 items-center justify-center rounded-r-1 text-text-3 transition-standard hover:bg-bg-surface-1 hover:text-text-1 focus-ring pointer-fine:h-8 pointer-fine:w-8"
         :class="showHelp ? 'bg-bg-surface-1 text-text-1' : ''"
