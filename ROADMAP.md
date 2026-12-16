@@ -12,9 +12,11 @@ be updated as priorities evolve.
 
 **Theme**: Make RustChat safe to run as a real team's communication system and
 make the production-safe gates demonstrable on the published `v0.6.1` baseline
-(latest release, 2026-12-14). Manual full-stack release gates tracked in
+(latest release, 2026-12-14). `main` @ `fa17c4b5` includes the integrated E6
+mobile light-client stack awaiting the `v0.6.2` release. Manual full-stack
+release gates tracked in
 [#259](https://github.com/kubedoio/rustchat/issues/259) remain unevidenced;
-moving-alias promotion is tracked separately.
+moving-alias registry evidence is tracked separately.
 
 Priorities:
 
@@ -46,8 +48,16 @@ Priorities:
       writer/resume, `resync_required`, compaction, fan-out scoping and
       failure-injection suite. P3 remains open pending the 24-hour staging
       burn-in with replay enabled.
-- [ ] **E6 — Mobile light client** (issue #419 open) — next; not started.
-      Depends on E2/P2 and E3/P3 staging evidence; P4 pending.
+- [~] **E6 — Mobile light client** (issue #419 open) — integrated into `main`
+      @ `fa17c4b5` via #588: T1a harness only (J1/J2/J10), T2, T4a, T5a/b/c,
+      T6 through `be009190` (#570 remains an open draft with 3 follow-up
+      commits not in main), T7, T8. Remaining: T1b/T1c (J3–J9 real-backend
+      journeys), T3 channels/unread/presence live behavior + E2E, T4b
+      mobile-resilience/reconnect E2E, T9 live CI/quarantine wiring, E2/P2 and
+      E3/P3 staging evidence, and P4. `v0.6.2` is pending.
+- [ ] **E7 — RustChat Lite (native Android/iOS)** (proposed, tracked separately
+      in #572–#584; #573 proposed) — follow-on program separate from
+      Production-safe E1–E6; does not block #419/P4 or #259.
 - [~] **Repository integrity hardening** — Implement
       [ADR-006](docs/adr/ADR-006-repository-integrity-and-maintainability.md):
       P001–P005 (green-main gates, verified protection, persistence-boundary
@@ -59,9 +69,12 @@ Priorities:
 - [ ] **Manual release validation (#259)** — clean Docker Compose install, smoke
       flow (user, team, channel, message, file, thread, reaction), OIDC/Keycloak
       login, WebSocket reconnect/resync, and backup/restore smoke remain
-      unevidenced for `v0.6.1`; moving-alias promotion is checked separately.
+      unevidenced for `v0.6.1` (and pending `v0.6.2`); moving-alias registry
+      evidence is checked separately.
 - [x] **v0.6.x releases** — `v0.6.0` and `v0.6.1` published 2026-12-14 with
       signed tags, digest records, and SPDX SBOMs (`v0.6.1` is latest).
+      `main` @ `fa17c4b5` includes the integrated E6 stack awaiting `v0.6.2`;
+      see `docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md`.
 - [x] **Rate limiting coverage** — File upload and search endpoints (wired: `upload_ip_rate_limit` and `websocket_ip_rate_limit` in `backend/src/api/v4/mod.rs`, `search_ip_rate_limit` in `backend/src/api/search.rs`; the Redis-backed service tests in `backend/tests/test_rate_limiting.rs` cover the limiting service — endpoint-level middleware tests are not yet present).
 - [x] **Defects** — Resolve the open compliance-export and audit-dashboard
       bugs honestly (working behavior or explicitly unsupported).
@@ -87,8 +100,9 @@ Priorities:
       decompose only the highest-value oversized modules. (RI-C05 active;
       pilot: `backend/src/services/posts.rs`.)
 - [~] **Test coverage** — E4 made backend integration, compatibility contract
-      and live-backend E2E checks merge-required; E6 will add mobile journey
-      coverage.
+      and live-backend E2E checks merge-required; E6 mobile journey coverage is
+      partially integrated (T1a J1/J2/J10) with T1b/T1c, T3, T4b and T9
+      pending.
 - [x] **Migration upgrade matrix** — CI proves empty→HEAD and
       latest-published-stable→HEAD convergence with readiness checks
       (`Migration Matrix` / `scripts/migration-matrix.sh`); release
