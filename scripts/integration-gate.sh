@@ -22,7 +22,7 @@ Usage: integration-gate.sh --result <result> --required <true|false> [--detect-r
   --required       Whether the suite is required (true|false, required)
   --detect-result  Detect Changes job result (optional)
   --event          GitHub event name (optional: pull_request, push, schedule,
-                   workflow_dispatch)
+                   workflow_dispatch, merge_group)
 
 Exit 0 only when the suite succeeded, or was skipped while not required.
 Missing/unknown input fails.
@@ -97,7 +97,7 @@ fi
 
 if [[ -n "${event}" ]]; then
   case "${event}" in
-    pull_request|push|schedule|workflow_dispatch) ;;
+    pull_request|push|schedule|workflow_dispatch|merge_group) ;;
     *) die "unknown event '${event}'" ;;
   esac
 fi

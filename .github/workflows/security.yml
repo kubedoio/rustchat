@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
   schedule:
     - cron: "0 6 * * 1"  # Weekly Monday 6am
 
@@ -14,6 +15,9 @@ permissions:
 jobs:
   codeql:
     name: CodeQL Analysis
+    # CodeQL already ran on the PR head before enqueue; SARIF upload is
+    # unsupported on ephemeral merge_group refs.
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -289,8 +293,9 @@ jobs:
 
   # In-repo secret scan (E5-T2a). Complements GitGuardian (which also scans
   # commit history server-side) with a deterministic, fail-closed tree scan on
-  # every push/PR/schedule. The job is unconditional: it has no `if:` gate, so
-  # a skip can only mean a wiring change, not an intentional opt-out.
+  # every push/PR/merge_group/schedule. The job is unconditional: it has no
+  # `if:` gate, so a skip can only mean a wiring change, not an intentional
+  # opt-out.
   secret-scan:
     name: Secret Scan
     runs-on: ubuntu-latest

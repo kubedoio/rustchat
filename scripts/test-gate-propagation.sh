@@ -277,6 +277,15 @@ integration_expect 1 "integration: push with suite skipped -> gate fails" \
 integration_expect 1 "integration: schedule with suite skipped -> gate fails" \
   --result skipped --required false --detect-result success --event schedule
 
+integration_expect 0 "integration: merge_group with suite success -> gate passes" \
+  --result success --required true --detect-result success --event merge_group
+
+integration_expect 1 "integration: merge_group with suite skipped -> gate fails" \
+  --result skipped --required false --detect-result success --event merge_group
+
+integration_expect 1 "integration: unknown event -> gate fails" \
+  --result success --required true --detect-result success --event unknown_event
+
 integration_expect 1 "integration: unknown suite result -> gate fails" \
   --result bogus --required true --detect-result success --event pull_request
 
