@@ -83,6 +83,19 @@ The repository ruleset **"Protect release tags"** (active, id 14126218) targets
 for ordinary contributors. Release versions are protected as **tags**, not
 version-looking branches.
 
+### Temporary merge-queue ruleset (verified 2026-12-16)
+
+Live repository rulesets also include **"E6 temporary merge queue"** (active,
+id `29695399`, target branch `refs/heads/main`) with a `merge_queue` rule:
+merge strategy `MERGE`, max 5 entries to build/merge, min 1 entry to merge,
+5-minute minimum wait, `ALLGREEN` grouping, and 60-minute check response
+timeout. PR #571 added `merge_group` triggers to the five required-context
+workflows (`ci.yml`, `security.yml`, `dco.yml`, `integration.yml`, `compat.yml`).
+`scripts/verify-protection.sh` currently verifies classic `main` branch
+protection and the "Protect release tags" ruleset, but **does not yet check
+this ruleset**. It is temporary for E6: decide whether to keep (and add to the
+verifier), document, or remove it after E6.
+
 ## Branch Protection
 
 For the `main` branch, enable:

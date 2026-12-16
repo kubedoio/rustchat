@@ -1,8 +1,8 @@
 # Repo Current State
 
-**Last updated:** 2026-12-15<br>
-**Snapshot revision:** `026fb70d` (2026-12-15, after tag `v0.6.1`)<br>
-**Version:** v0.6.1 (latest published release `v0.6.1`, 2026-12-14)
+**Last updated:** 2026-12-16<br>
+**Snapshot revision:** `fa17c4b5` (2026-12-16, after tag `v0.6.1` / E6 integration)<br>
+**Version:** v0.6.1 (latest published release `v0.6.1`, 2026-12-14; `main` awaits `v0.6.2`)
 
 > This is a point-in-time snapshot, not a live status page. Statements below
 > describe the repository at the snapshot revision unless they explicitly
@@ -23,6 +23,10 @@
 > smoke test, OIDC/Keycloak login, WebSocket reconnect/resync, backup/restore
 > smoke) remain unevidenced for `v0.6.1`. Moving-alias promotion status
 > (`main`/`nightly`) is tracked separately and is not asserted by this snapshot.
+> `main` @ `fa17c4b5` now includes the integrated E6 mobile light-client stack
+> (#588); `v0.6.2` is not yet tagged or published. See
+> `docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md` for the
+> pending evidence checklist.
 
 Version is synchronized across these release surfaces:
 - `VERSION`
@@ -103,14 +107,15 @@ For details see `docs/compatibility-scope.md`.
 
 | Gap | Area | Priority |
 |---|---|---|
-| Manual full-stack release gates for v0.6.1 (clean Compose install, smoke test, OIDC/Keycloak, WebSocket reconnect/resync, backup/restore smoke) are not yet evidenced — tracked in [#259](https://github.com/kubedoio/rustchat/issues/259) | release validation | Hardening |
-| Moving-alias promotion (`main`/`nightly`) is tracked separately from release publication and is not verified in this snapshot | release promotion | Hardening |
+| Manual full-stack release gates for v0.6.1 (and pending v0.6.2) (clean Compose install, smoke test, OIDC/Keycloak, WebSocket reconnect/resync, backup/restore smoke) are not yet evidenced — tracked in [#259](https://github.com/kubedoio/rustchat/issues/259) | release validation | Hardening |
+| Moving-alias promotion (`main`/`nightly`) is tracked separately from release publication: the `Promote Moving Aliases` workflow succeeded on `fa17c4b5` (2026-12-16), but registry alias-digest evidence is not recorded in this snapshot | release promotion | Hardening |
 | ~~Required/authoritative CI and live repository protections need convergence and evidence~~ — resolved (RI-C01/C02). Note: the merge gate was found missing on 2026-09-28 re-verification and re-applied the same day; the verifier passed at that time. The required-check set (`Backend Integration Tests`, `Compatibility Complete` added) was applied on 2026-12-13 and `scripts/verify-protection.sh` passes against the live repository | governance/release | P0 |
 | ~~Promoted artifact publication must be tied to complete release/security gates~~ — resolved (RI-C03 promotion gate) | release | P0 |
 | Repository integrity: P001–P005 are merged; P006 migration/restore evidence is wired into CI and the release gate (`Migration Matrix`, `Restore Evidence (P006)` with DB+object round trip); P007 Buzz deterministic compatibility is planned and not yet enforced; P008 final convergence report is not recorded. | governance/release | Incremental hardening |
 | Production-safe E2: T8 `AUTH_SESSION_ENFORCEMENT` staging enablement and P2 evidence pending; strict enforcement is off by default. Documented residuals: no `user_sessions` cleanup worker and no IP capture at issuance | identity/sessions | Hardening |
 | Production-safe E3: durable replay is merged behind `REALTIME_REPLAY_ENABLED` (default `false`); the 24-hour staging burn-in with replay enabled (P3) is not evidenced | realtime | Hardening |
-| Production-safe E6: mobile light client has not started; depends on E2/P2 and E3/P3 staging evidence | mobile/compat | Program next |
+| Production-safe E6: stack integrated on `main` @ `fa17c4b5` via #588 (T1a J1/J2/J10 harness only, T2, T4a, T5a/b/c, T6 through `be009190`, T7, T8). Remaining: T1b/T1c (J3–J9), T3, T4b, T9 live CI/quarantine wiring, #570 follow-up (open draft with 3 commits not in main), E2/P2 and E3/P3 staging evidence, P4, and the pending `v0.6.2` release | mobile/compat | Program next |
+| E7 RustChat Lite (native Android/iOS) is a proposed follow-on program tracked separately in #572–#584 (#573 proposed); not part of Production-safe E1–E6 and does not block #419/P4 or #259 | mobile/native | Proposed (separate) |
 | Compliance export is not implemented and is now explicitly labeled as such in the admin UI (no phantom export button); audit-dashboard JSON export fixed (two defects: the download was `{}` because a Blob was passed to `JSON.stringify`, and the request 400'd because raw filter values — empty-string params, bare `yyyy-MM-dd` dates — violated the backend `AuditLogQuery` contract; both fixed via a shared param builder with a wire-format regression test); audit dashboard relabeled honestly as "Membership Policy Audit" (its summary/failure widgets and log table all read `auto_membership_policy_audit` — membership-policy sync runs; the system audit log has its own view). A system-wide audit summary would be a new feature | admin | compliance export feature is Phase 2 |
 | Direct SQL persistence in API handlers: baselined and guarded (RI-C04); bounded migration ongoing | backend architecture | Incremental hardening |
 | Large backend modules: baselined and guarded (RI-C05); targeted decomposition ongoing | maintainability | Incremental hardening |
@@ -127,6 +132,7 @@ The repository-integrity work is specified in
 
 | Phase | Description | Date |
 |---|---|---|
+| Production-safe E6 integration (partial) | Integrated E6 stack merged to `main` @ `fa17c4b5` via #588: T1a J1/J2/J10 mobile journey harness, T2 session UX, T4a messaging resilience, T5a/b/c threads/search/interactions, T6 through `be009190`, T7 light calls, T8 mobile UX baseline, plus supporting v4 contract fixes (#567/#568/#585); T1b/T1c, T3, T4b, T9, #570 follow-up and P4 remain open | 2026-12 |
 | Post-v0.6.1 security hardening | Revocation and authorization fixes: soft-delete session revocation, derived tombstone TTL, close-before-eviction retries, v4 password-policy enforcement, role/team/group/OIDC-sync revocation including WebSocket unsubscribe, v1/v4 webhook and slash-command token-exposure/authz fixes | 2026-12 |
 | v0.6.0 / v0.6.1 releases | v0.6.0 production-readiness release (sessions/PATs, feature-flagged durable replay, capability manifest, verification gates, operability/supply chain); v0.6.1 patch with Compose env-forwarding, 45-minute gate wait budget, configuration-doc and executable-docs fixes; signed tags, digest records, SPDX SBOMs | 2026-12 |
 | Production-safe E1 + E4 | Honest 501s and manifest-derived `/config/client`, push preferences/email, member pinning, WS event mapping, posted/thread fidelity; required integration/contract/E2E gates, release migration matrix, backup/restore and P5 evidence (#414, #417 closed 2026-12-13) | 2026-12 |

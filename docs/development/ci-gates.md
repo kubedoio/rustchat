@@ -38,8 +38,13 @@ The required set is `CI Complete`, `Security Complete`,
 applied to live `main` protection on 2026-12-13 (RI-C06) and
 `scripts/verify-protection.sh` passes against the live repository; see
 [`docs/github-protection.md`](../github-protection.md) for the verification
-record. `Upgrade Rehearsal` is path-filtered/scheduled evidence and is **not** a
-member of `CI Complete` or any required context
+record. The five required-context workflows also accept `merge_group` events
+(added in #571). Live `main` currently has an active temporary ruleset **"E6
+temporary merge queue"** (id `29695399`, `MERGE` strategy); see
+[`docs/github-protection.md`](../github-protection.md) for its settings.
+`scripts/verify-protection.sh` does not yet verify that ruleset. `Upgrade
+Rehearsal` is path-filtered/scheduled evidence and is **not** a member of
+`CI Complete` or any required context
 ([details](#upgrade-rehearsal-not-a-ci-complete-member)).
 
 `Backend Integration Tests` is the stable merge context from `integration.yml`
