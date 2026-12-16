@@ -807,6 +807,7 @@ export function useWebSocket() {
           const title = `#${channelName} - ${senderName}`
           const target = { channelId: post.channel_id, postId: post.id }
 
+          if (typeof Notification === 'undefined') break
           if (Notification.permission === 'granted') {
             showDesktopNotification(title, post.message, target)
           } else if (Notification.permission !== 'denied') {

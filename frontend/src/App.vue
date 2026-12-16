@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch, computed, defineAsyncComponent } from 'vue'
-import { useRoute } from 'vue-router'
+import { ref, nextTick, onMounted, onUnmounted, watch, computed, defineAsyncComponent } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import ToastManager from './components/ui/ToastManager.vue'
 import ConnectionStatusBar from './components/ui/ConnectionStatusBar.vue'
 import ConnectionLostModal from './components/ui/ConnectionLostModal.vue'
@@ -41,6 +41,7 @@ const preferencesStore = usePreferencesStore()
 const unreadStore = useUnreadStore()
 const configStore = useConfigStore()
 const route = useRoute()
+const router = useRouter()
 const { connect, disconnect, connectionStatus, nextRetryIn } = useWebSocket()
 const singleTabEnabled = computed(() => authStore.isAuthenticated)
 const { isActiveTab, takeOver } = useSingleActiveTab(singleTabEnabled)
@@ -61,104 +62,124 @@ function handleRefreshPage() {
   window.location.reload()
 }
 
-let pendingDeepLink: dl.NotificationTarget | null = null,
+let pending: dl.NotificationTarget | null = null,
   applying: dl.NotificationTarget | null = null,
-  permissionStatus: PermissionStatus | false | null = null
-async function syncNotificationDevice() {
+  permStatus: PermissionStatus | false | null = null,
+  epoch = 0,
+  clearing = false,
+  authed = false
+const AUTH = /^\/(login|register|forgot|reset|set)(\/|-|$)/
+const wait = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms))
+const skey = () => `${authStore.token}|${epoch}|${route.fullPath}`
+const perm = () => globalThis.Notification?.permission ?? 'denied'
+const sync = async () => {
   if (!authStore.token || !authStore.isAuthenticated) return
-  const preferences = preferencesStore.preferences
-  if (!preferences) return void preferencesStore.fetchPreferences()
-  const permission = typeof Notification === 'undefined' ? 'denied' : Notification.permission
-  await dl.syncCurrentDevice({ token: authStore.token, preferences, permission })
+  const p = preferencesStore.preferences
+  if (!p) return void preferencesStore.fetchPreferences()
+  await dl.syncCurrentDevice({ token: authStore.token, preferences: p, permission: perm() })
 }
-async function applyPendingDeepLink() {
-  const raw = pendingDeepLink
-  const target = raw && dl.normalizeNotificationTarget(raw)
+const cancelDL = () => (epoch++, (pending = applying = null), dl.consumePendingTarget())
+const startStored = () => {
+  if (!authStore.isAuthenticated || pending || applying || AUTH.test(route.path)) return
+  if ((pending = dl.takePendingTarget(true))) void applyDL()
+}
+const applyDL = async () => {
+  const raw = pending,
+    target = raw && dl.normalizeNotificationTarget(raw)
   if (!target || !authStore.isAuthenticated || applying === raw) return
+  const key = skey()
   applying = raw
+  const active = () => pending === raw && authStore.isAuthenticated && skey() === key
   const done = () => void (applying === raw && (applying = null))
-  const retry = () => (done(), pendingDeepLink === raw && dl.storePendingTarget(target))
-  const finish = () => (done(), (pendingDeepLink = null), dl.consumePendingTarget())
-  const channel =
-    channelStore.getChannelById(target.channelId) ??
-    (await channelsApi.get(target.channelId).catch(() => null))?.data
-  if (!channel) return retry()
+  const retry = () => (done(), active() && dl.storePendingTarget(target))
+  const until = async (ok: () => boolean) => {
+    for (const end = Date.now() + 10000; active() && !ok() && Date.now() < end;) await wait()
+    return active() && ok()
+  }
+  const addRoot = (post: Parameters<typeof messageStore.handleNewMessage>[0]) => {
+    messageStore.handleNewMessage(post)
+    messageStore.messagesByChannel[target.channelId]?.sort(
+      (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)
+    )
+  }
+  const finish = async () => {
+    done()
+    pending = null
+    dl.consumePendingTarget()
+    const { post, post_id, ...query } = route.query
+    if (!post && !post_id) return
+    clearing = true
+    await router.replace({ path: route.path, query }).catch(() => {})
+    await nextTick()
+    clearing = false
+  }
+  let channel = channelStore.getChannelById(target.channelId)
+  if (!channel) channel = (await channelsApi.get(target.channelId).catch(() => null))?.data
+  if (!channel || !active()) return retry()
   channelStore.addChannel(channel)
   if (!teamStore.teams.length) await teamStore.fetchTeams()
-  if ((!teamStore.teams.length && teamStore.error) || pendingDeepLink !== raw) return retry()
+  if (!active() || (!teamStore.teams.length && teamStore.error)) return retry()
   if (channel.team_id) teamStore.selectTeam(channel.team_id)
+  await nextTick()
+  if (!(await until(() => !channelStore.loading)) || !active()) return retry()
+  channelStore.addChannel(channel)
   channelStore.selectChannel(target.channelId)
   if (!target.postId) return finish()
   const postId = normalizeId(target.postId) ?? target.postId
   const msgs = () => messageStore.messagesByChannel[target.channelId]
-  const ready = () => !messageStore.loading && !!msgs()
-  for (let end = Date.now() + 10000; !ready() && Date.now() < end;)
-    await new Promise(resolve => setTimeout(resolve, 50))
-  if (!ready() || pendingDeepLink !== raw) return retry()
-  const hasPost = msgs()?.some(m => normalizeId(m.id) === postId)
-  if (!hasPost) {
+  if (!(await until(() => !messageStore.loading && !!msgs())) || !active()) return retry()
+  if (!msgs()?.some(m => normalizeId(m.id) === postId)) {
     const post = (await postsApi.get(postId).catch(() => null))?.data
-    if (pendingDeepLink !== raw || !post) return retry()
+    if (!post || !active()) return retry()
     const rootId = normalizeId(post.root_post_id ?? (post as { root_id?: string }).root_id)
-    if (rootId) {
+    if (!rootId) addRoot(post)
+    else {
       const root = (await postsApi.get(rootId).catch(() => null))?.data
-      if (pendingDeepLink !== raw || !root) return retry()
-      messageStore.handleNewMessage(root)
+      if (!root || !active()) return retry()
+      addRoot(root)
       await messageStore.fetchThread(rootId)
-      if (pendingDeepLink !== raw || messageStore.error) return retry()
+      if (!active() || messageStore.error) return retry()
       ui.openRhs('thread', rootId)
-    } else messageStore.handleNewMessage(post)
+    }
   }
-  if (pendingDeepLink !== raw || !(await dl.focusDeepLinkPost(postId))) return retry()
-  finish()
+  if (!active() || !(await dl.focusDeepLinkPost(postId)) || !active()) return retry()
+  return finish()
 }
-function ingestDeepLinkTarget() {
-  const fromRoute = dl.resolveNotificationTarget(route.fullPath)
-  if (fromRoute) {
-    if (!authStore.isAuthenticated)
-      return ((pendingDeepLink = null), dl.storePendingTarget(fromRoute))
-    const same =
-      pendingDeepLink?.channelId === fromRoute.channelId &&
-      pendingDeepLink?.postId === fromRoute.postId
-    if (same) return void applyPendingDeepLink()
-    dl.consumePendingTarget()
-    pendingDeepLink = fromRoute
-    void applyPendingDeepLink()
-    return
-  }
-  const stored = dl.takePendingTarget(authStore.isAuthenticated)
-  if (!stored) return
-  pendingDeepLink = stored
-  void applyPendingDeepLink()
+const ingestRoute = () => {
+  const target = dl.resolveNotificationTarget(route.fullPath)
+  if (!target) return authStore.isAuthenticated && (pending ? cancelDL() : startStored())
+  if (!authStore.isAuthenticated) return void ((pending = null), dl.storePendingTarget(target))
+  if (!pending) return void ((dl.consumePendingTarget(), (pending = target)), applyDL())
+  const same = pending.channelId === target.channelId && pending.postId === target.postId
+  return same ? applyDL() : cancelDL()
 }
-watch(() => route.fullPath, ingestDeepLinkTarget, { immediate: true })
-watch(
-  [() => authStore.isAuthenticated, () => preferencesStore.preferences],
-  ([isAuth]) => void (isAuth && (syncNotificationDevice(), ingestDeepLinkTarget())),
-  { immediate: true }
-)
-watch(connectionStatus, status => status === 'connected' && void applyPendingDeepLink())
-const onWindowFocus = () => void (applyPendingDeepLink(), syncNotificationDevice())
+const routePath = () => route.fullPath
+const onRoute = () => !clearing && ingestRoute()
+watch(routePath, onRoute, { immediate: true })
+const onPrefs = ([isAuth]: [boolean, unknown]) => void (isAuth && sync())
+const syncSources = [() => authStore.isAuthenticated, () => preferencesStore.preferences] as const
+watch(syncSources, onPrefs, { immediate: true })
+const onAuth = (isAuth: boolean) =>
+  isAuth ? ((authed = true), startStored()) : authed && ((authed = false), cancelDL())
+watch(() => authStore.isAuthenticated, onAuth, { immediate: true })
+watch(connectionStatus, status => status === 'connected' && void applyDL())
+const onFocus = () => void (applyDL(), sync())
+const onPerm = (s: PermissionStatus) => permStatus !== false && ((permStatus = s).onchange = sync)
 onMounted(async () => {
   if (toastManagerRef.value) {
     register(toastManagerRef.value)
   }
-  window.addEventListener('focus', onWindowFocus)
-  window.addEventListener(dl.PERMISSION_EVENT, syncNotificationDevice)
-  void navigator.permissions
-    ?.query({ name: 'notifications' })
-    .then(status => {
-      if (permissionStatus !== false) (permissionStatus = status).onchange = syncNotificationDevice
-    })
-    .catch(() => {})
+  window.addEventListener('focus', onFocus)
+  window.addEventListener(dl.PERMISSION_EVENT, sync)
+  void navigator.permissions?.query({ name: 'notifications' }).then(onPerm, () => {})
   await configStore.fetchPublicConfig()
   configStore.initSync()
 })
 onUnmounted(() => {
-  if (permissionStatus) permissionStatus.onchange = null
-  permissionStatus = false
-  window.removeEventListener('focus', onWindowFocus)
-  window.removeEventListener(dl.PERMISSION_EVENT, syncNotificationDevice)
+  if (permStatus) permStatus.onchange = null
+  permStatus = false
+  window.removeEventListener('focus', onFocus)
+  window.removeEventListener(dl.PERMISSION_EVENT, sync)
 })
 
 // Connect realtime only when this tab is the active tab for the session.
