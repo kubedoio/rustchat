@@ -36,6 +36,10 @@ const mmUser = 'c3ugc3ugc3dgpbugc3ugc3ugca'
 const userId = '66666666-6666-4666-8666-666666666666'
 const baseTime = 1700000000000
 
+// Fixtures mirror the expected v4 shapes, not live backend gaps: thread detail
+// metadata currently omits files for the parent, and delete_post broadcasts
+// {post_id, channel_id} which map_envelope_to_mm drops until PostResponse
+// deserialization succeeds (backend coordination required).
 function rawPost(id: string, message: string, extra: Record<string, unknown> = {}) {
   return {
     id,
@@ -91,8 +95,12 @@ function detailResponse(overrides: Record<string, unknown> = {}) {
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(r => (resolve = r))
-  return { promise, resolve }
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
 }
 
 function setupApi() {
@@ -225,6 +233,80 @@ describe('threadStore', () => {
     expect(store.parentPost?.message).toBe('Current B')
     expect(markReadCalls()).toHaveLength(1)
     expect(String(markReadCalls()[0]![0])).toContain(`/threads/${otherRootId}/read/`)
+  })
+
+  it('ignores stale follow and reply mutations after switching threads', async () => {
+    const store = useThreadStore()
+    await store.openThread(rootId)
+    const follow = deferred<any>()
+    v4Api.put.mockImplementation((url: string) => {
+      if (url.endsWith('/following')) return follow.promise
+      if (url.includes('/read/')) return Promise.resolve({ data: {} })
+      return Promise.reject(new Error(`unexpected PUT ${url}`))
+    })
+    const updating = store.setFollow(true)
+    const reply = deferred<any>()
+    v4Api.post.mockImplementationOnce(() => reply.promise)
+    const sending = store.sendReply('stale reply')
+    expect(store.isUpdatingFollow).toBe(true)
+    expect(store.isSending).toBe(true)
+
+    await store.openThread(otherRootId)
+    follow.resolve(detailResponse({ is_following: true }))
+    reply.reject(new Error('stale send failure'))
+    await Promise.all([updating, sending])
+
+    expect(store.parentPostId).toBe(otherRootId)
+    expect(store.isFollowing).toBe(false)
+    expect(store.followError).toBeNull()
+    expect(store.replyError).toBeNull()
+    expect(store.draft).toBe('')
+    expect(store.isUpdatingFollow).toBe(false)
+    expect(store.isSending).toBe(false)
+
+    await store.openThread(rootId)
+    const failedFollow = deferred<any>()
+    v4Api.put.mockImplementationOnce(() => failedFollow.promise)
+    const followAgain = store.setFollow(true)
+    await store.openThread(otherRootId)
+    failedFollow.reject(new Error('stale follow failure'))
+    await followAgain
+    expect(store.parentPostId).toBe(otherRootId)
+    expect(store.followError).toBeNull()
+    expect(store.isFollowing).toBe(false)
+  })
+
+  it('ignores stale loadMoreReplies responses after switching threads', async () => {
+    const store = useThreadStore()
+    const baseGet = v4Api.get.getMockImplementation()!
+    v4Api.get.mockImplementation((url: string) => {
+      if (url === `/posts/${rootId}/thread?limit=50`) {
+        return Promise.resolve({
+          data: {
+            order: [rootId],
+            posts: { [rootId]: rawPost(rootId, 'Root', { reply_count: 0 }) },
+            next_cursor: 'cursor-1',
+          },
+        })
+      }
+      return baseGet(url)
+    })
+    await store.openThread(rootId)
+    expect(store.hasMore).toBe(true)
+    const more = deferred<any>()
+    v4Api.get.mockImplementation((url: string) => {
+      if (url.includes('cursor=cursor-1')) return more.promise
+      return baseGet(url)
+    })
+    const loadingMore = store.loadMoreReplies()
+    await store.openThread(otherRootId)
+    more.resolve(postsResponse(rootId, 'Stale root', true))
+    await loadingMore
+
+    expect(store.parentPostId).toBe(otherRootId)
+    expect(store.replies).toEqual([])
+    expect(store.hasMore).toBe(false)
+    expect(store.isLoading).toBe(false)
   })
 
   it('isolates drafts between threads and restores saved drafts', async () => {

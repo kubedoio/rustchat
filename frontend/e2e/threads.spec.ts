@@ -52,10 +52,12 @@ test.describe('Threads mobile UX against the live backend', () => {
     await sendRootMessage(page, root)
 
     const row = page.locator('[data-message-id]').filter({ hasText: root }).first()
-    // MessageItem's reply action is hover-only; touch-only devices cannot reveal
-    // it until MessageItem exposes that action without hover.
+    // T4a dependency: MessageItem exposes its reply action only on hover, so
+    // touch-only devices cannot open an empty root thread here. This pointer
+    // hover setup is not touch coverage; the header -> thread list path below
+    // is the touch-safe path exercised at the mobile viewport.
     await row.hover()
-    await row.getByTitle('Reply in thread').click({ force: true })
+    await row.getByTitle('Reply in thread').click()
 
     const participants = page.getByTestId('thread-participants')
     await expect(participants).toBeVisible({ timeout: 15000 })

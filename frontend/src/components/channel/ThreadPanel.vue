@@ -106,6 +106,7 @@ watch(tid, () => !uiStore.rhsContextId && uiStore.rhsView === 'thread' && void l
 function parseWsPost(data: any): any {
   let raw = data?.post ?? data
   if (typeof raw === 'string') { try { raw = JSON.parse(raw) } catch { return null } }
+  raw = raw?.id ? raw : raw?.post_id ? { ...raw, id: raw.post_id } : raw
   if (!raw?.id) return null
   const post = normalizeThreadPost(raw)
   return data?.sender_name && !post.username ? { ...post, username: data.sender_name } : post

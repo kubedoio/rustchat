@@ -461,9 +461,7 @@ describe('ThreadPanel mobile UX', () => {
     expect(wrapper.text()).not.toContain('Wrong root')
     expect(wrapper.text()).not.toContain('Wrong channel')
 
-    deleted({
-      post: JSON.stringify(rawPost(mmNew, 'WS reply', { root_id: mmRoot, user_id: mmUser })),
-    })
+    deleted({ post_id: mmNew })
     await flushPromises()
     expect(wrapper.text()).not.toContain('WS reply')
 

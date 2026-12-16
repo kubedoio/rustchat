@@ -112,12 +112,14 @@ export const useThreadStore = defineStore('thread', () => {
 
   async function loadMoreReplies(): Promise<void> {
     if (!parentPostId.value || !cursor.value || isLoading.value) return
+    const rootId = parentPostId.value
     isLoading.value = true
     try {
       const response = await threadService.getThread(parentPostId.value, {
         cursor: cursor.value,
         limit: 50,
       })
+      if (parentPostId.value !== rootId) return
       const newReplies = response.order
         .filter(id => id !== parentPostId.value)
         .map(id => response.posts[id])
@@ -128,7 +130,7 @@ export const useThreadStore = defineStore('thread', () => {
     } catch (error) {
       log.error('Failed to load more replies:', error)
     } finally {
-      isLoading.value = false
+      if (parentPostId.value === rootId) isLoading.value = false
     }
   }
 
@@ -155,7 +157,8 @@ export const useThreadStore = defineStore('thread', () => {
       localStorage.removeItem(`thread_draft_${parentPostId.value}`)
     } catch (error) {
       log.error('Failed to send reply:', error)
-      replyError.value = getApiErrorMessage(error) || 'Failed to send reply'
+      if (parentPostId.value === rootId)
+        replyError.value = getApiErrorMessage(error) || 'Failed to send reply'
     } finally {
       isSending.value = false
     }
@@ -166,8 +169,8 @@ export const useThreadStore = defineStore('thread', () => {
     const rootId = parentPostId.value, team = teamId()
     if (!rootId || !team || isUpdatingFollow.value) return
     isUpdatingFollow.value = true; followError.value = null
-    try { const res = following ? await threadsApi.follow(rootId, team) : await threadsApi.unfollow(rootId, team); isFollowing.value = res?.data?.is_following ?? following }
-    catch (error) { followError.value = getApiErrorMessage(error) || 'Failed to update follow state' } finally { isUpdatingFollow.value = false }
+    try { const res = following ? await threadsApi.follow(rootId, team) : await threadsApi.unfollow(rootId, team); if (parentPostId.value === rootId) isFollowing.value = res?.data?.is_following ?? following }
+    catch (error) { if (parentPostId.value === rootId) followError.value = getApiErrorMessage(error) || 'Failed to update follow state' } finally { isUpdatingFollow.value = false }
   }
 
   function setDraft(value: string): void {
