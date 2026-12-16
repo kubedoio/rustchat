@@ -37,9 +37,7 @@ const callsStore = reactive({
   setIncomingCall: vi.fn(),
 })
 
-const authStore = reactive({
-  user: { id: 'user-1', username: 'alice' } as Record<string, any> | null,
-})
+const authStore = reactive({ user: { id: 'user-1', username: 'alice' } as any })
 
 const channelStore = reactive({
   channels: [{ id: 'ch-1', name: 'general' }] as Array<{ id: string; name: string }>,
@@ -48,48 +46,26 @@ const channelStore = reactive({
   clearChannels: vi.fn(),
 })
 
-const uiStore = reactive({
-  rhsView: null as string | null,
-  toggleRhs: vi.fn(),
-  toggleLhs: vi.fn(),
-})
+const uiStore = reactive({ rhsView: null as string | null, toggleRhs: vi.fn(), toggleLhs: vi.fn() })
 
 vi.mock('@/utils/log', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }))
-vi.mock('@/features/calls', () => ({
-  useCallsStore: () => callsStore,
-}))
-vi.mock('@/features/auth/stores/authStore', () => ({
-  useAuthStore: () => authStore,
-}))
-vi.mock('@/features/channels/stores/channelStore', () => ({
-  useChannelStore: () => channelStore,
-}))
-vi.mock('@/features/ui/stores/uiStore', () => ({
-  useUIStore: () => uiStore,
-}))
-vi.mock('@/composables/useBreakpoints', () => ({
-  useBreakpoints: () => breakpointState,
-}))
+vi.mock('@/features/calls', () => ({ useCallsStore: () => callsStore }))
+vi.mock('@/features/auth/stores/authStore', () => ({ useAuthStore: () => authStore }))
+vi.mock('@/features/channels/stores/channelStore', () => ({ useChannelStore: () => channelStore }))
+vi.mock('@/features/ui/stores/uiStore', () => ({ useUIStore: () => uiStore }))
+vi.mock('@/composables/useBreakpoints', () => ({ useBreakpoints: () => breakpointState }))
 
 function buildCurrentCall() {
   return {
     channelId: 'ch-1',
     call: {
-      id: 'call-1',
-      channel_id: 'ch-1',
       start_at: Date.now(),
       owner_id: 'user-1',
       host_id: 'user-1',
-      sessions: {},
       screen_sharing_session_id: 'session-1',
     },
-    mySessionId: 'session-1',
-    peerConnection: null,
-    screenSender: null,
-    localStream: null,
-    screenStream: null,
     remoteStreams: new Map(),
   } as any
 }
@@ -123,9 +99,7 @@ beforeEach(() => {
   callsStore.joinCall.mockResolvedValue(undefined)
   callsStore.retryCall.mockResolvedValue(undefined)
   callsStore.leaveCall.mockResolvedValue(undefined)
-  callsStore.setIncomingCall.mockImplementation((call: any) => {
-    callsStore.incomingCall = call
-  })
+  callsStore.setIncomingCall.mockImplementation((call: any) => (callsStore.incomingCall = call))
   callsStore.currentChannelCall.mockReturnValue(undefined)
   channelStore.channels = [{ id: 'ch-1', name: 'general' }]
   uiStore.rhsView = null
@@ -159,9 +133,7 @@ describe('ActiveCall mobile light-call gating', () => {
       '[title="Leave call"]',
     ]) {
       const button = wrapper.find(selector)
-      expect(button.exists()).toBe(true)
-      expect(button.classes()).toContain('min-h-11')
-      expect(button.classes()).toContain('min-w-11')
+      expect(button.classes()).toEqual(expect.arrayContaining(['min-h-11', 'min-w-11']))
     }
 
     await wrapper.find('[title="Unmute"]').trigger('click')
@@ -171,7 +143,6 @@ describe('ActiveCall mobile light-call gating', () => {
   })
 
   it('keeps screen share control available on desktop', async () => {
-    breakpointState.isMobileOrTablet.value = false
     callsStore.currentCall = buildCurrentCall()
     callsStore.currentCallParticipants = [buildParticipant()]
     const ActiveCall = (await import('./ActiveCall.vue')).default
@@ -184,11 +155,7 @@ describe('ActiveCall mobile light-call gating', () => {
   })
 
   it('shows explicit failure reason with retry and dismiss actions', async () => {
-    callsStore.callFailure = {
-      action: 'start',
-      channelId: 'ch-1',
-      reason: 'Calls are disabled in this channel',
-    }
+    callsStore.callFailure = { action: 'start', channelId: 'ch-1', reason: 'Calls disabled' }
     const ActiveCall = (await import('./ActiveCall.vue')).default
     const wrapper = mount(ActiveCall)
 
@@ -196,7 +163,7 @@ describe('ActiveCall mobile light-call gating', () => {
     expect(alert.exists()).toBe(true)
     expect(alert.attributes('role')).toBe('alert')
     expect(alert.text()).toContain('Failed to start call')
-    expect(alert.text()).toContain('Calls are disabled in this channel')
+    expect(alert.text()).toContain('Calls disabled')
 
     const buttons = alert.findAll('button')
     const retry = buttons.find(button => button.text() === 'Retry')!
@@ -225,31 +192,16 @@ describe('ActiveCall mobile light-call gating', () => {
 
   it('keeps host participant actions visible on touch and focusable', async () => {
     callsStore.currentCall = buildCurrentCall()
-    callsStore.currentCallParticipants = [
-      buildParticipant(),
-      {
-        ...buildParticipant(),
-        session_id: 'session-2',
-        user_id: 'user-2',
-        user_id_raw: 'user-2',
-        display_name: 'Bob',
-      },
-    ]
+    const bob = { ...buildParticipant(), session_id: 'session-2', user_id: 'user-2' }
+    callsStore.currentCallParticipants = [buildParticipant(), bob]
     const ActiveCall = (await import('./ActiveCall.vue')).default
     const wrapper = mount(ActiveCall)
 
     await wrapper.find('[title="Show participants"]').trigger('click')
     const actions = wrapper.find('[aria-label="Participant actions"]')
     expect(actions.exists()).toBe(true)
-    expect(actions.classes()).toEqual(
-      expect.arrayContaining([
-        'opacity-100',
-        'sm:opacity-0',
-        'focus:opacity-100',
-        'min-h-11',
-        'min-w-11',
-      ])
-    )
+    for (const name of ['opacity-100', 'sm:opacity-0', 'focus:opacity-100', 'min-h-11', 'min-w-11'])
+      expect(actions.classes()).toContain(name)
     await actions.trigger('click')
     const moderation = wrapper.find('.absolute.right-0')
     expect(moderation.classes()).toContain('[&_button]:min-h-11')
@@ -289,11 +241,7 @@ describe('IncomingCallModal', () => {
   it('keeps the dialog open with failure reason and retry when accept fails', async () => {
     callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
     callsStore.joinCall.mockImplementationOnce(async () => {
-      callsStore.callFailure = {
-        action: 'accept',
-        channelId: 'ch-1',
-        reason: 'No active call in this channel',
-      }
+      callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'No active call' }
       throw new Error('No active call in this channel')
     })
     const IncomingCallModal = (await import('./IncomingCallModal.vue')).default
@@ -306,7 +254,7 @@ describe('IncomingCallModal', () => {
     const error = wrapper.find('[data-testid="incoming-call-error"]')
     expect(error.exists()).toBe(true)
     expect(error.attributes('role')).toBe('alert')
-    expect(error.text()).toContain('No active call in this channel')
+    expect(error.text()).toContain('No active call')
 
     const retry = wrapper.find('[aria-label="Retry accepting call"]')
     expect(retry.exists()).toBe(true)
@@ -332,9 +280,7 @@ describe('IncomingCallModal', () => {
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     expect(document.activeElement).toBe(wrapper.find('[aria-label="Decline call"]').element)
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })
-    )
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true }))
     expect(document.activeElement).toBe(wrapper.find('[aria-label="Accept call"]').element)
 
     callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'failed' }
@@ -394,6 +340,31 @@ describe('IncomingCallModal', () => {
     expect(callsStore.clearCallFailure).toHaveBeenCalled()
   })
 
+  it('does not clear a newer accept failure when an older stale request rejects', async () => {
+    const IncomingCallModal = (await import('./IncomingCallModal.vue')).default
+    callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
+    let rejectOld!: (error: Error) => void
+    let rejectNew!: (error: Error) => void
+    callsStore.joinCall
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => (rejectOld = reject)))
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => (rejectNew = reject)))
+    const wrapper = mount(IncomingCallModal)
+    await wrapper.find('[aria-label="Accept call"]').trigger('click')
+    await wrapper.find('[aria-label="Decline call"]').trigger('click')
+    callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
+    await wrapper.vm.$nextTick()
+    await wrapper.find('[aria-label="Accept call"]').trigger('click')
+    callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'newer failure' }
+    rejectNew(new Error('newer failure'))
+    await flushPromises()
+    callsStore.clearCallFailure.mockClear()
+    rejectOld(new Error('old failure'))
+    await flushPromises()
+    expect(callsStore.clearCallFailure).not.toHaveBeenCalled()
+    expect(callsStore.callFailure?.reason).toBe('newer failure')
+    wrapper.unmount()
+  })
+
   it('clears a late accept failure only for the matching channel', async () => {
     const IncomingCallModal = (await import('./IncomingCallModal.vue')).default
     const acceptAndReject = async (failChannel: string) => {
@@ -440,7 +411,8 @@ describe('VideoCallModal mobile gating', () => {
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
-  it('focuses the close button, traps Tab, closes on Escape, and restores focus', async () => {
+  it('traps single-focusable Tab and closes on document Escape', async () => {
+    breakpointState.isMobileOrTablet.value = true
     const trigger = document.createElement('button')
     document.body.appendChild(trigger)
     trigger.focus()
@@ -452,9 +424,11 @@ describe('VideoCallModal mobile gating', () => {
     await flushPromises()
     const close = wrapper.find('[aria-label="Close video call"]')
     expect(document.activeElement).toBe(close.element)
-    await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Tab' })
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(close.element)
-    await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Escape' })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(wrapper.emitted('close')).toHaveLength(1)
     await wrapper.setProps({ isOpen: false })
     await flushPromises()
@@ -464,7 +438,6 @@ describe('VideoCallModal mobile gating', () => {
   })
 
   it('keeps the embedded iframe available on desktop', async () => {
-    breakpointState.isMobileOrTablet.value = false
     const VideoCallModal = (await import('../modals/VideoCallModal.vue')).default
     const wrapper = mount(VideoCallModal, {
       props: { isOpen: true, url: 'https://meet.example.com/room' },

@@ -375,7 +375,7 @@ const formatDuration = (startAt: number | string | Date) => {
         <Hand class="w-4 h-4" />
       </button>
 
-      <!-- Screen Share (desktop only) -->
+      <!-- Screen Share -->
       <button
         v-if="allowVideoScreenShare"
         :class="[

@@ -5,7 +5,6 @@
     aria-labelledby="video-call-title"
     role="dialog"
     aria-modal="true"
-    @keydown.esc.stop="close"
     @keydown.tab="cycleFocus"
   >
     <div
@@ -92,9 +91,12 @@ const emit = defineEmits<{
 const closeButton = ref<HTMLButtonElement | null>(null)
 let restoreTarget: HTMLElement | null = null
 const restoreFocus = () => (restoreTarget?.focus(), (restoreTarget = null))
+const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && props.isOpen && emit('close')
 
-watchEffect(async () => {
+watchEffect(async onCleanup => {
   if (!props.isOpen) return restoreFocus()
+  document.addEventListener('keydown', onEscape)
+  onCleanup(() => document.removeEventListener('keydown', onEscape))
   restoreTarget ??= document.activeElement as HTMLElement | null
   await nextTick()
   closeButton.value?.focus()
@@ -102,10 +104,9 @@ watchEffect(async () => {
 onBeforeUnmount(restoreFocus)
 
 const cycleFocus = (event: KeyboardEvent) => {
+  event.preventDefault()
   const root = event.currentTarget as HTMLElement
   const items = Array.from(root.querySelectorAll<HTMLElement>('button, iframe'))
-  if (items.length < 2) return
-  event.preventDefault()
   const i = items.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1)
   items[(i + items.length) % items.length]?.focus()
 }

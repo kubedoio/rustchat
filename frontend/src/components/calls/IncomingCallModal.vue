@@ -7,6 +7,7 @@ const callsStore = useCallsStore()
 const isJoining = ref(false)
 const dialog = ref<HTMLElement | null>(null)
 let acceptToken = 0
+let latestAcceptToken = 0
 let restoreTarget: HTMLElement | null = null
 
 const incomingCall = computed(() => callsStore.incomingCall)
@@ -24,11 +25,9 @@ const onKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') return decline()
   if (event.key !== 'Tab' || !dialog.value) return
   const items = Array.from(dialog.value.querySelectorAll<HTMLElement>('button:not([disabled])'))
-  if (!items.length) return
   event.preventDefault()
-  const step = event.shiftKey ? -1 : 1
-  const index = items.indexOf(document.activeElement as HTMLElement)
-  items[(index + step + items.length) % items.length]?.focus()
+  const i = items.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1)
+  items[(i + items.length) % items.length]?.focus()
 }
 document.addEventListener('keydown', onKeydown)
 watchEffect(async () => {
@@ -43,6 +42,7 @@ const accept = async () => {
   if (!incomingCall.value || isJoining.value) return
   const channelId = incomingCall.value.channelId
   const token = ++acceptToken
+  latestAcceptToken = token
   isJoining.value = true
   try {
     await callsStore.joinCall(channelId, 'accept')
@@ -50,7 +50,7 @@ const accept = async () => {
       return callsStore.currentCall?.channelId === channelId ? callsStore.leaveCall() : undefined
     if (incomingCall.value?.channelId === channelId) callsStore.setIncomingCall(null)
   } catch {
-    if (token !== acceptToken) clearFailure(channelId)
+    if (token !== acceptToken && token === latestAcceptToken) clearFailure(channelId)
   }
   if (token === acceptToken) isJoining.value = false
 }
