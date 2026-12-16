@@ -235,7 +235,7 @@ available.
 **Files:** `frontend/src/features/calls/stores/callsStore.ts`,
 `frontend/src/components/calls/ActiveCall.vue`,
 `frontend/src/components/calls/IncomingCallModal.vue`,
-`frontend/src/components/calls/VideoCallModal.vue` if present,
+`frontend/src/components/modals/VideoCallModal.vue` if present,
 `frontend/src/components/channel/ChannelHeader.vue` (call controls only),
 call unit tests, `frontend/e2e/calls-mobile.spec.ts`.
 
