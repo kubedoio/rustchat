@@ -143,6 +143,38 @@ describe('SearchPanel team-scoped v4 search', () => {
     expect(wrapper.find('[role="status"]').text()).toBe('End of results')
   })
 
+  it('keeps Load more available to retry after a load-more error', async () => {
+    mocks.searchTeam
+      .mockResolvedValueOnce(page([post('p1', 'channel-1', 'first result')], true))
+      .mockRejectedValueOnce(new Error('HTTP 500 error'))
+      .mockResolvedValueOnce(page([post('p2', 'channel-1', 'retry result')], false, 1))
+
+    wrapper = await mountPanel()
+    await wrapper.find(inputSelector).setValue('needle')
+    await waitForSearch()
+    expect(wrapper.text()).toContain('first result')
+
+    await buttonByText(wrapper, 'Load more')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('first result')
+    expect(wrapper.find('[role="alert"]').text()).toContain('HTTP 500 error')
+    expect(buttonByText(wrapper, 'Load more')).toBeDefined()
+
+    await buttonByText(wrapper, 'Load more')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.searchTeam).toHaveBeenLastCalledWith('team-1', {
+      terms: 'needle',
+      page: 1,
+      per_page: 20,
+    })
+    expect(wrapper.text()).toContain('retry result')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.find('[role="status"]').text()).toBe('End of results')
+    expect(buttonByText(wrapper, 'Load more')).toBeUndefined()
+  })
+
   it('does not show a false empty state during debounce', async () => {
     mocks.searchTeam.mockResolvedValueOnce(page([], false))
 

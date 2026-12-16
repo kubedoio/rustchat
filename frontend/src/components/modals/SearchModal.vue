@@ -154,7 +154,7 @@ function getChannelName(channelId: string): string {
           class="px-4 py-2 border-t border-gray-200 bg-gray-50 text-xs text-gray-500 flex items-center justify-between"
         >
           <span>Team-scoped search · {{ results.length }} loaded</span>
-          <span v-if="error" role="alert" class="text-red-500">{{ error }}</span>
+          <span v-if="error && results.length" role="alert" class="text-red-500">{{ error }}</span>
           <button v-if="hasMore" class="p-2 text-primary" @click="loadMore">
             {{ loadingMore ? 'Loading...' : 'Load more' }}
           </button>

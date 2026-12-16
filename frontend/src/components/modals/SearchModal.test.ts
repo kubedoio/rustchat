@@ -264,6 +264,7 @@ describe('SearchModal team-scoped v4 search', () => {
     await wrapper.find(inputSelector).setValue('needle')
     await waitForSearch()
 
+    expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
     expect(wrapper.find('[role="alert"]').text()).toContain('Not a team member')
     expect(wrapper.text()).not.toContain('No results found')
   })

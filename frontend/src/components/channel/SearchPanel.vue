@@ -119,10 +119,10 @@ function authorName(post: TeamSearchPost): string {
 
       <div v-if="activeTerms && (searchResults.length || hasMore)" class="py-sp-4 text-center">
         <p v-if="error" role="alert" class="text-xs text-red-500">{{ error }}</p>
-        <button v-else-if="hasMore" class="p-2 text-brand" @click="loadMore">
+        <button v-if="hasMore" class="p-2 text-brand" @click="loadMore">
           {{ loadingMore ? 'Loading...' : 'Load more' }}
         </button>
-        <p v-else role="status" class="text-xs text-text-3">End of results</p>
+        <p v-else-if="!error" role="status" class="text-xs text-text-3">End of results</p>
       </div>
     </div>
   </div>
