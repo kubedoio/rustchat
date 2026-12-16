@@ -377,7 +377,7 @@ const formatDuration = (startAt: number | string | Date) => {
 
       <!-- Screen Share -->
       <button
-        v-if="allowVideoScreenShare"
+        v-if="allowVideoScreenShare || isScreenSharing"
         :class="[
           'min-h-11 min-w-11 rounded-full flex items-center justify-center transition-all',
           isScreenSharing
@@ -385,6 +385,7 @@ const formatDuration = (startAt: number | string | Date) => {
             : 'bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1',
         ]"
         :title="isScreenSharing ? 'Stop sharing' : 'Share screen'"
+        :aria-label="isScreenSharing ? 'Stop sharing' : 'Share screen'"
         @click="toggleScreenShare"
       >
         <Monitor class="w-4 h-4" />
@@ -463,7 +464,6 @@ const formatDuration = (startAt: number | string | Date) => {
       </button>
     </div>
   </div>
-
   <div
     v-if="!activeCall && callsStore.callFailure && callsStore.callFailure.action !== 'accept'"
     role="alert"

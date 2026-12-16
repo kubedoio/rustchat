@@ -154,6 +154,20 @@ describe('ActiveCall mobile light-call gating', () => {
     expect(callsStore.toggleScreenShare).toHaveBeenCalledTimes(1)
   })
 
+  it('lets mobile stop an active screen share', async () => {
+    breakpointState.isMobileOrTablet.value = true
+    callsStore.currentCall = buildCurrentCall()
+    callsStore.isScreenSharing = true
+    const ActiveCall = (await import('./ActiveCall.vue')).default
+    const wrapper = mount(ActiveCall)
+
+    const stop = wrapper.find('[title="Stop sharing"]')
+    expect(stop.exists()).toBe(true)
+    expect(stop.attributes('aria-label')).toBe('Stop sharing')
+    await stop.trigger('click')
+    expect(callsStore.toggleScreenShare).toHaveBeenCalledTimes(1)
+  })
+
   it('shows explicit failure reason with retry and dismiss actions', async () => {
     callsStore.callFailure = { action: 'start', channelId: 'ch-1', reason: 'Calls disabled' }
     const ActiveCall = (await import('./ActiveCall.vue')).default
@@ -459,6 +473,9 @@ describe('ChannelHeader call controls on mobile', () => {
       props: { name: 'general', channelId: 'ch-1' },
     })
 
+    expect(wrapper.find('[aria-label="Open channels"]').classes()).toEqual(
+      expect.arrayContaining(['w-11', 'h-11'])
+    )
     const callButton = wrapper.find('[aria-label="Start audio call"]')
     expect(callButton.exists()).toBe(true)
     expect(callButton.classes()).toContain('w-11')

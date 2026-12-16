@@ -119,7 +119,7 @@ const mobileSearch = () => {
       <!-- Mobile Menu Toggle -->
       <button
         v-if="isMobile"
-        class="flex items-center justify-center w-8 h-8 rounded-r-2 hover:bg-bg-surface-2 text-text-2 transition-standard focus-ring"
+        class="flex items-center justify-center w-11 h-11 rounded-r-2 hover:bg-bg-surface-2 text-text-2 transition-standard focus-ring"
         aria-label="Open channels"
         @click="toggleSidebar"
       >
@@ -269,7 +269,7 @@ const mobileSearch = () => {
         >
           <div
             v-if="showMenu"
-            class="absolute right-0 top-full mt-2 w-48 bg-bg-surface-1 border border-border-1 rounded-r-2 shadow-2xl py-1 z-20 origin-top-right"
+            class="absolute right-0 top-full mt-2 w-48 bg-bg-surface-1 border border-border-1 rounded-r-2 shadow-2xl py-1 z-20 origin-top-right [&_button]:min-h-11"
           >
             <button
               data-testid="channel-details-button"

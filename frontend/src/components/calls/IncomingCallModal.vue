@@ -61,7 +61,6 @@ const decline = () => {
   clearFailure()
   callsStore.setIncomingCall(null)
 }
-
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)
   acceptToken++
@@ -97,7 +96,6 @@ onBeforeUnmount(() => {
       >
         {{ acceptFailure }}
       </div>
-
       <button
         v-if="acceptFailure"
         class="mb-3 min-h-11 w-full flex items-center justify-center px-4 py-2 rounded-md shadow-sm text-sm font-medium text-white bg-brand hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand"
@@ -107,7 +105,6 @@ onBeforeUnmount(() => {
       >
         Retry
       </button>
-
       <div class="flex space-x-3">
         <button
           class="min-h-11 flex-1 flex items-center justify-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-danger hover:bg-danger/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger"
