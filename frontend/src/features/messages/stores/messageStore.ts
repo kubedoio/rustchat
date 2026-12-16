@@ -832,6 +832,16 @@ export const useMessageStore = defineStore('messageStore', () => {
     })
   }
 
+  function replaceReactions(postId: string, reactions: MessageReaction[]) {
+    visitLoadedMessages(message => {
+      if (message.id !== postId) return
+      message.reactions = reactions.map(reaction => ({
+        ...reaction,
+        users: [...reaction.users],
+      }))
+    })
+  }
+
   // Feature store compatibility actions
   function setMessages(channelId: string, messages: Message[]) {
     messagesByChannel.value[channelId] = messages
@@ -1021,6 +1031,7 @@ export const useMessageStore = defineStore('messageStore', () => {
     handleMessageDelete,
     handleReactionAdded,
     handleReactionRemoved,
+    replaceReactions,
     clearMessages,
     resetSessionState,
     pinMessage,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { log } from '@/utils/log'
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, reactive } from 'vue'
 import { format, formatDistanceToNow } from 'date-fns'
 import {
   Smile,
@@ -75,6 +75,7 @@ const editContent = ref('')
 const editInputRef = ref<HTMLTextAreaElement | null>(null)
 const emojiButtonRef = ref<HTMLElement | null>(null)
 const saving = ref(false)
+const pendingReactionKeys = reactive(new Set<string>())
 const { renderMarkdown } = useMarkdownRenderer()
 
 // Feedback state for bot messages
@@ -213,10 +214,11 @@ async function handleMarkAsUnread() {
 }
 
 async function performDelete() {
+  if (deleting.value) return
   deleting.value = true
-  deleteError.value = null
   try {
     await postsApi.delete(props.message.id)
+    deleteError.value = null
     emit('delete', props.message.id)
   } catch (e) {
     deleteError.value = 'Failed to delete message. Please try again.'
@@ -228,6 +230,7 @@ async function performDelete() {
 }
 
 async function handleDelete() {
+  if (deleting.value) return
   if (!confirm('Delete this message?')) return
   await performDelete()
 }
@@ -235,6 +238,8 @@ async function handleDelete() {
 function startEditing() {
   editContent.value = props.message.content
   editError.value = null
+  deleteError.value = null
+  reactionError.value = null
   isEditing.value = true
   showMenu.value = false
   nextTick(() => {
@@ -244,19 +249,22 @@ function startEditing() {
 }
 
 function cancelEditing() {
+  if (saving.value) return
   isEditing.value = false
   editContent.value = ''
   editError.value = null
+  deleteError.value = null
+  reactionError.value = null
 }
 
 async function saveEdit() {
+  if (saving.value) return
   if (!editContent.value.trim() || editContent.value === props.message.content) {
     cancelEditing()
     return
   }
 
   saving.value = true
-  editError.value = null
   try {
     const { data: updatedPost } = await postsApi.update(props.message.id, editContent.value)
     messageStore.handleMessageUpdate(updatedPost as unknown as Record<string, unknown>)
@@ -267,6 +275,7 @@ async function saveEdit() {
         edited_at: new Date().toISOString(),
       })
     }
+    editError.value = null
     emit('update', props.message.id, editContent.value)
     isEditing.value = false
   } catch (e) {
@@ -279,10 +288,13 @@ async function saveEdit() {
 
 function handleEditKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    cancelEditing()
+    if (!saving.value) {
+      e.preventDefault()
+      cancelEditing()
+    }
   } else if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
-    saveEdit()
+    if (!saving.value) saveEdit()
   }
 }
 
@@ -338,12 +350,30 @@ function handleEmojiPickerClose() {
   showActions.value = false
 }
 
+function reactionPendingKey(emoji: string) {
+  return `${props.message.id}:${getReactionEmojiKey(emoji)}`
+}
+
+function isReactionPending(emoji: string) {
+  return pendingReactionKeys.has(reactionPendingKey(emoji))
+}
+
+function snapshotReactions() {
+  return (props.message.reactions || []).map(reaction => ({
+    ...reaction,
+    users: [...reaction.users],
+  }))
+}
+
 async function toggleReaction(emoji: string) {
-  const reactionKey = getReactionEmojiKey(emoji)
-  const reaction = props.message.reactions?.find(r => getReactionEmojiKey(r.emoji) === reactionKey)
   const me = authStore.user?.id
   if (!me) return
 
+  const pendingKey = reactionPendingKey(emoji)
+  if (pendingReactionKeys.has(pendingKey)) return
+
+  const reactionKey = getReactionEmojiKey(emoji)
+  const reaction = props.message.reactions?.find(r => getReactionEmojiKey(r.emoji) === reactionKey)
   const hasReacted = reaction?.users.includes(me)
   const emojiKey = reaction?.apiKey || getPreferredEmojiName(emoji)
   const payload = {
@@ -351,28 +381,26 @@ async function toggleReaction(emoji: string) {
     user_id: me,
     emoji_name: emojiKey,
   }
+  const reactionsSnapshot = snapshotReactions()
 
+  pendingReactionKeys.add(pendingKey)
   reactionError.value = null
-  if (hasReacted) {
-    // Optimistically remove before the request settles; roll back on failure.
-    messageStore.handleReactionRemoved(payload)
-    try {
-      await postsApi.removeReaction(props.message.id, emojiKey)
-    } catch (e) {
-      messageStore.handleReactionAdded(payload)
-      reactionError.value = 'Failed to remove reaction. Please try again.'
-      log.error('Failed to remove reaction', e)
-    }
-  } else {
-    // Optimistically add before the request settles; roll back on failure.
-    messageStore.handleReactionAdded(payload)
-    try {
-      await postsApi.addReaction(props.message.id, emojiKey)
-    } catch (e) {
+  try {
+    if (hasReacted) {
       messageStore.handleReactionRemoved(payload)
-      reactionError.value = 'Failed to add reaction. Please try again.'
-      log.error('Failed to add reaction', e)
+      await postsApi.removeReaction(props.message.id, emojiKey)
+    } else {
+      messageStore.handleReactionAdded(payload)
+      await postsApi.addReaction(props.message.id, emojiKey)
     }
+  } catch (e) {
+    messageStore.replaceReactions(props.message.id, reactionsSnapshot)
+    reactionError.value = hasReacted
+      ? 'Failed to remove reaction. Please try again.'
+      : 'Failed to add reaction. Please try again.'
+    log.error(hasReacted ? 'Failed to remove reaction' : 'Failed to add reaction', e)
+  } finally {
+    pendingReactionKeys.delete(pendingKey)
   }
 }
 </script>
@@ -479,6 +507,7 @@ async function toggleReaction(emoji: string) {
   <!-- Regular Message -->
   <div
     v-else
+    :data-message-id="message.id"
     class="flex items-start group transition-standard relative px-2 sm:px-3 py-1 hover:bg-bg-app/30"
     :class="[
       uiStore.density === 'compact' ? 'py-0.5' : 'py-1',
@@ -568,8 +597,9 @@ async function toggleReaction(emoji: string) {
         <textarea
           ref="editInputRef"
           v-model="editContent"
+          :disabled="saving"
           rows="2"
-          class="w-full px-3 py-2 border border-brand rounded-r-2 bg-bg-surface-1 text-text-1 resize-none focus:ring-2 focus:ring-brand/20 focus:outline-none text-sm"
+          class="w-full px-3 py-2 border border-brand rounded-r-2 bg-bg-surface-1 text-text-1 resize-none focus:ring-2 focus:ring-brand/20 focus:outline-none text-sm disabled:opacity-60"
           @keydown="handleEditKeydown"
         ></textarea>
         <div class="flex items-center gap-2 mt-1.5">
@@ -597,10 +627,11 @@ async function toggleReaction(emoji: string) {
           }}</span>
           <button
             :disabled="saving"
-            class="text-xs font-medium text-brand hover:underline disabled:opacity-50"
+            aria-label="Retry editing message"
+            class="inline-flex min-h-8 items-center rounded-r-1 px-2 py-1 text-xs font-medium text-brand hover:bg-brand/5 disabled:opacity-50"
             @click="saveEdit"
           >
-            Retry
+            {{ saving ? 'Retrying...' : 'Retry' }}
           </button>
         </div>
       </div>
@@ -625,7 +656,8 @@ async function toggleReaction(emoji: string) {
         }}</span>
         <button
           :disabled="deleting"
-          class="text-xs font-medium text-brand hover:underline disabled:opacity-50"
+          aria-label="Retry deleting message"
+          class="inline-flex min-h-8 items-center rounded-r-1 px-2 py-1 text-xs font-medium text-brand hover:bg-brand/5 disabled:opacity-50"
           @click="performDelete"
         >
           {{ deleting ? 'Retrying...' : 'Retry' }}
@@ -702,7 +734,9 @@ async function toggleReaction(emoji: string) {
         <button
           v-for="reaction in message.reactions"
           :key="reaction.emoji"
-          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-all hover:scale-105"
+          :disabled="isReactionPending(reaction.emoji)"
+          :aria-busy="isReactionPending(reaction.emoji) ? 'true' : undefined"
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-all hover:scale-105 disabled:cursor-wait disabled:opacity-60 disabled:hover:scale-100"
           :class="
             reaction.users.includes(authStore.user?.id || '')
               ? 'bg-brand/10 border-brand/30 text-brand'
@@ -736,7 +770,9 @@ async function toggleReaction(emoji: string) {
         <button
           v-for="emoji in quickEmojis"
           :key="emoji"
-          class="p-1.5 hover:bg-bg-surface-2 rounded transition-colors text-base leading-none"
+          :disabled="isReactionPending(emoji)"
+          :aria-busy="isReactionPending(emoji) ? 'true' : undefined"
+          class="p-1.5 hover:bg-bg-surface-2 rounded transition-colors text-base leading-none disabled:cursor-wait disabled:opacity-60"
           :title="`React with ${emoji}`"
           @click="toggleReaction(emoji)"
         >

@@ -18,8 +18,12 @@ const ONE_PIXEL_PNG = Buffer.from(
 
 let liveState: LiveState
 
-function messageRow(page: Page, text: string): Locator {
-  return page.locator('div.flex.items-start.group').filter({ hasText: text }).last()
+function uniqueSuffix() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function postRow(page: Page, postId: string): Locator {
+  return page.locator(`[data-message-id="${postId}"]`).last()
 }
 
 async function sendMessageFromComposer(page: Page, text: string) {
@@ -37,7 +41,7 @@ async function sendMessageFromComposer(page: Page, text: string) {
   const response = await created
   expect(response.ok(), `create-post failed with HTTP ${response.status()}`).toBe(true)
   const post = (await response.json()) as { id: string }
-  await expect(messageRow(page, text)).toBeVisible({ timeout: 15000 })
+  await expect(postRow(page, post.id)).toBeVisible({ timeout: 15000 })
   return post.id
 }
 
@@ -65,7 +69,7 @@ test.describe('Light member interactions against the live backend', () => {
   test('member reacts and unreacts on a message', async ({ page }) => {
     const message = uniqueMessage('light react')
     const postId = await sendMessageFromComposer(page, message)
-    const row = messageRow(page, message)
+    const row = postRow(page, postId)
 
     await row.hover()
     const addReaction = page.waitForResponse(
@@ -83,7 +87,7 @@ test.describe('Light member interactions against the live backend', () => {
     await expect(reactionButton).toHaveClass(/bg-brand\/10/)
 
     await reloadGeneral(page)
-    const reloadedRow = messageRow(page, message)
+    const reloadedRow = postRow(page, postId)
     const reloadedReaction = reloadedRow.locator('button.rounded-full').filter({ hasText: '👍' })
     await expect(reloadedReaction).toContainText('1')
 
@@ -107,11 +111,11 @@ test.describe('Light member interactions against the live backend', () => {
     const original = uniqueMessage('light edit before')
     const updated = uniqueMessage('light edit after')
     const postId = await sendMessageFromComposer(page, original)
-    const row = messageRow(page, original)
+    const row = postRow(page, postId)
 
     await openActions(page, row)
     await row.getByRole('button', { name: 'Edit message' }).click()
-    const editor = page.locator('div.flex.items-start.group textarea')
+    const editor = row.locator('textarea')
     await expect(editor).toHaveValue(original)
     await editor.fill(updated)
 
@@ -124,10 +128,9 @@ test.describe('Light member interactions against the live backend', () => {
     const updateResponse = await updateRequest
     expect(updateResponse.ok()).toBe(true)
 
-    await expect(page.locator('div.flex.items-start.group textarea')).toHaveCount(0)
-    await expect(page.getByText(updated, { exact: true })).toBeVisible({ timeout: 15000 })
-    const updatedRow = messageRow(page, updated)
-    await expect(updatedRow.getByText('(edited)', { exact: true })).toBeVisible()
+    await expect(row.locator('textarea')).toHaveCount(0)
+    await expect(row.getByText(updated, { exact: true })).toBeVisible({ timeout: 15000 })
+    await expect(row.getByText('(edited)', { exact: true })).toBeVisible()
 
     await reloadGeneral(page)
     await expect(page.getByText(updated, { exact: true })).toBeVisible({ timeout: 15000 })
@@ -136,7 +139,7 @@ test.describe('Light member interactions against the live backend', () => {
   test('member deletes their own message', async ({ page }) => {
     const message = uniqueMessage('light delete')
     const postId = await sendMessageFromComposer(page, message)
-    const row = messageRow(page, message)
+    const row = postRow(page, postId)
 
     await openActions(page, row)
     page.once('dialog', dialog => dialog.accept())
@@ -149,15 +152,15 @@ test.describe('Light member interactions against the live backend', () => {
     const deleteResponse = await deleteRequest
     expect(deleteResponse.ok()).toBe(true)
 
-    await expect(page.getByText(message, { exact: true })).toHaveCount(0, { timeout: 15000 })
+    await expect(postRow(page, postId)).toHaveCount(0, { timeout: 15000 })
     await reloadGeneral(page)
-    await expect(page.getByText(message, { exact: true })).toHaveCount(0)
+    await expect(postRow(page, postId)).toHaveCount(0)
   })
 
   test('member pins and unpins a message', async ({ page }) => {
     const message = uniqueMessage('light pin')
     const postId = await sendMessageFromComposer(page, message)
-    const row = messageRow(page, message)
+    const row = postRow(page, postId)
 
     await openActions(page, row)
     const pinRequest = page.waitForResponse(
@@ -184,7 +187,7 @@ test.describe('Light member interactions against the live backend', () => {
 
   test('member uploads an image and opens the image preview', async ({ page }) => {
     const marker = uniqueMessage('light image')
-    const fileName = `light-preview-${Date.now()}.png`
+    const fileName = `light-preview-${uniqueSuffix()}.png`
     const channelId = liveState.channels.general.id
 
     const uploadRequest = page.waitForResponse(
@@ -223,8 +226,8 @@ test.describe('Light member interactions against the live backend', () => {
       message: marker,
       file_ids: [uploaded.id],
     })
-
-    const row = messageRow(page, marker)
+    const createdPost = (await createResponse.json()) as { id: string }
+    const row = postRow(page, createdPost.id)
     await expect(row).toBeVisible({ timeout: 15000 })
     await expect(row.getByAltText(fileName)).toBeVisible({ timeout: 15000 })
     await row.getByText(fileName, { exact: true }).click()
@@ -235,46 +238,39 @@ test.describe('Light member interactions against the live backend', () => {
 
   test('denies pin and unpin to a non-member at the API boundary', async ({ request }) => {
     const adminHeaders = { Authorization: `Bearer ${liveState.admin.token}` }
-    const channelsResponse = await request.get(
-      `${liveState.apiBase}/channels?team_id=${liveState.team.id}`,
-      { headers: adminHeaders }
-    )
-    expect(channelsResponse.ok()).toBe(true)
-    const channels = (await channelsResponse.json()) as Array<{ id: string; name: string }>
-    const channelName = 'light-pin-boundary'
-    let channel = channels.find(item => item.name === channelName)
-    if (!channel) {
-      const createChannel = await request.post(`${liveState.apiBase}/channels`, {
-        headers: adminHeaders,
-        data: {
-          team_id: liveState.team.id,
-          name: channelName,
-          display_name: 'Light Pin Boundary',
-          channel_type: 'public',
-        },
-      })
-      expect(createChannel.ok()).toBe(true)
-      channel = (await createChannel.json()) as { id: string; name: string }
-    }
-
-    const post = await sendLiveMessage(
-      liveState.admin,
-      channel.id,
-      uniqueMessage('light pin boundary')
-    )
-    const nonMemberHeaders = { Authorization: `Bearer ${liveState.secondUser.token}` }
-    const pinResponse = await request.post(`${liveState.apiBase}/posts/${post.id}/pin`, {
-      headers: nonMemberHeaders,
-    })
-    expect(pinResponse.status()).toBe(403)
-    const unpinResponse = await request.delete(`${liveState.apiBase}/posts/${post.id}/pin`, {
-      headers: nonMemberHeaders,
-    })
-    expect(unpinResponse.status()).toBe(403)
-
-    const cleanup = await request.delete(`${liveState.apiBase}/posts/${post.id}`, {
+    const channelName = `light-pin-boundary-${uniqueSuffix()}`
+    const createChannel = await request.post(`${liveState.apiBase}/channels`, {
       headers: adminHeaders,
+      data: {
+        team_id: liveState.team.id,
+        name: channelName,
+        display_name: 'Light Pin Boundary',
+        channel_type: 'public',
+      },
     })
-    expect(cleanup.ok()).toBe(true)
+    expect(createChannel.ok()).toBe(true)
+    const channel = (await createChannel.json()) as { id: string; name: string }
+    let postId: string | undefined
+    try {
+      const post = await sendLiveMessage(
+        liveState.admin,
+        channel.id,
+        uniqueMessage('light pin boundary')
+      )
+      postId = post.id
+      const nonMemberHeaders = { Authorization: `Bearer ${liveState.secondUser.token}` }
+      const pinResponse = await request.post(`${liveState.apiBase}/posts/${post.id}/pin`, {
+        headers: nonMemberHeaders,
+      })
+      expect(pinResponse.status()).toBe(403)
+      const unpinResponse = await request.delete(`${liveState.apiBase}/posts/${post.id}/pin`, {
+        headers: nonMemberHeaders,
+      })
+      expect(unpinResponse.status()).toBe(403)
+    } finally {
+      if (postId)
+        await request.delete(`${liveState.apiBase}/posts/${postId}`, { headers: adminHeaders })
+      await request.delete(`${liveState.apiBase}/channels/${channel.id}`, { headers: adminHeaders })
+    }
   })
 })
