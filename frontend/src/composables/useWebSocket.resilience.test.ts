@@ -23,6 +23,9 @@ const mocks = vi.hoisted(() => ({
     addOptimisticMessage: vi.fn(),
     updateOptimisticMessage: vi.fn(),
     retryPendingMessages: vi.fn(),
+    offline: false,
+    setNetworkOffline: vi.fn(),
+    isClientOffline: vi.fn(),
     messagesByChannel: {} as Record<string, Array<Record<string, unknown>>>,
     repliesByThread: {} as Record<string, Array<Record<string, unknown>>>,
   },
@@ -121,9 +124,12 @@ function setOnLine(value: boolean) {
   Object.defineProperty(window.navigator, 'onLine', { configurable: true, value })
 }
 
+let activeWebSocket: { disconnect: () => void } | null = null
+
 async function freshWebSocket() {
   const mod = await import('./useWebSocket')
-  return mod.useWebSocket()
+  activeWebSocket = mod.useWebSocket()
+  return activeWebSocket as ReturnType<typeof mod.useWebSocket>
 }
 
 describe('useWebSocket browser network resilience', () => {
@@ -138,6 +144,13 @@ describe('useWebSocket browser network resilience', () => {
     mocks.authStore.token = 'test-token'
     mocks.channelStore.currentChannelId = null
     mocks.messageStore.messagesByChannel = {}
+    mocks.messageStore.offline = false
+    mocks.messageStore.setNetworkOffline.mockImplementation((value: boolean) => {
+      mocks.messageStore.offline = value
+    })
+    mocks.messageStore.isClientOffline.mockImplementation(
+      () => mocks.messageStore.offline || window.navigator.onLine === false
+    )
     mocks.messageStore.addOptimisticMessage.mockImplementation(msg => {
       const channelId = msg.channelId as string
       const list = (mocks.messageStore.messagesByChannel[channelId] ??= [])
@@ -146,6 +159,8 @@ describe('useWebSocket browser network resilience', () => {
   })
 
   afterEach(() => {
+    activeWebSocket?.disconnect()
+    activeWebSocket = null
     vi.unstubAllGlobals()
     vi.useRealTimers()
     vi.restoreAllMocks()
@@ -254,5 +269,19 @@ describe('useWebSocket browser network resilience', () => {
       id: 'client-msg-1',
       status: 'queued',
     })
+  })
+
+  it('removes browser network listeners on disconnect', async () => {
+    const ws = await freshWebSocket()
+    ws.connect()
+    lastSocket().open()
+    ws.disconnect()
+    const statusAfterDisconnect = ws.connectionStatus.value
+    mocks.messageStore.setNetworkOffline.mockClear()
+
+    window.dispatchEvent(new Event('offline'))
+
+    expect(ws.connectionStatus.value).toBe(statusAfterDisconnect)
+    expect(mocks.messageStore.setNetworkOffline).not.toHaveBeenCalled()
   })
 })

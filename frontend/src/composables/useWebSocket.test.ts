@@ -28,7 +28,6 @@ const mocks = vi.hoisted(() => {
     handleAgentError: vi.fn(),
     addOptimisticMessage: vi.fn(),
     updateOptimisticMessage: vi.fn(),
-    retryPendingMessages: vi.fn(),
     messagesByChannel: {} as Record<string, Array<Record<string, unknown>>>,
   }
   const presenceStore = {

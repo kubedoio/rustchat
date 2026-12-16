@@ -234,7 +234,7 @@ export function postToMessage(post: Post): Message {
   }
 }
 
-function isLocalPendingMessage(message: Message): boolean {
+function isPending(message: Message): boolean {
   return message.status === 'sending' || message.status === 'queued' || message.status === 'failed'
 }
 
@@ -246,21 +246,22 @@ export const useMessageStore = defineStore('messageStore', () => {
   const loading = ref(false)
   const isLoadingOlder = ref(false)
   const error = ref<string | null>(null)
+  const networkOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
+  const setNetworkOffline = (value: boolean) => (networkOffline.value = value)
+  const isClientOffline = () =>
+    networkOffline.value || (typeof navigator !== 'undefined' && navigator.onLine === false)
 
   // Cache computed refs per channelId so Vue can cache reactivity across callers
   const messagesCache = new Map<string, ComputedRef<Message[]>>()
   const retryingClientIds = new Set<string>()
+  let retryDrainPromise: Promise<void> | null = null
 
-  function mergeFetchedMessages(channelId: string, serverMessages: Message[]): Message[] {
-    const serverIds = new Set(serverMessages.map(m => m.id))
-    const serverClientIds = new Set(serverMessages.map(m => m.clientMsgId).filter(Boolean))
-    const pending = (messagesByChannel.value[channelId] || []).filter(
-      m =>
-        isLocalPendingMessage(m) &&
-        !serverIds.has(m.id) &&
-        !(m.clientMsgId && serverClientIds.has(m.clientMsgId))
-    )
-    return [...serverMessages, ...pending]
+  function mergePending(existing: Message[] = [], serverMessages: Message[]): Message[] {
+    const ids = new Set(serverMessages.flatMap(m => [m.id, m.clientMsgId ?? '']))
+    return [
+      ...serverMessages,
+      ...existing.filter(m => isPending(m) && !ids.has(m.id) && !ids.has(m.clientMsgId ?? '')),
+    ]
   }
 
   function getMessages(channelId: string) {
@@ -309,7 +310,10 @@ export const useMessageStore = defineStore('messageStore', () => {
         .filter(p => !p.root_post_id)
         .map(postToMessage)
         .reverse()
-      messagesByChannel.value[channelId] = mergeFetchedMessages(channelId, messages)
+      messagesByChannel.value[channelId] = mergePending(
+        messagesByChannel.value[channelId],
+        messages
+      )
 
       // Update read state in unread store
       if (response.data.read_state) {
@@ -372,7 +376,7 @@ export const useMessageStore = defineStore('messageStore', () => {
         .map(id => response.data.posts[id])
         .filter((post): post is Post => post !== undefined)
         .map(postToMessage)
-      repliesByThread.value[rootId] = replies
+      repliesByThread.value[rootId] = mergePending(repliesByThread.value[rootId], replies)
     } catch (e: unknown) {
       log.error(`Failed to fetch thread ${rootId}:`, e)
       error.value = getApiErrorMessage(e) || getErrorMessage(e) || 'Failed to fetch thread'
@@ -862,7 +866,7 @@ export const useMessageStore = defineStore('messageStore', () => {
 
   // Feature store compatibility actions
   function setMessages(channelId: string, messages: Message[]) {
-    messagesByChannel.value[channelId] = mergeFetchedMessages(channelId, messages)
+    messagesByChannel.value[channelId] = mergePending(messagesByChannel.value[channelId], messages)
   }
 
   function prependMessages(channelId: string, messages: Message[]) {
@@ -916,7 +920,7 @@ export const useMessageStore = defineStore('messageStore', () => {
   }
 
   function setThreadReplies(rootId: string, replies: Message[]) {
-    repliesByThread.value[rootId] = replies
+    repliesByThread.value[rootId] = mergePending(repliesByThread.value[rootId], replies)
   }
 
   function addThreadReply(rootId: string, reply: Message) {
@@ -1006,7 +1010,7 @@ export const useMessageStore = defineStore('messageStore', () => {
   }
 
   function clearChannel(channelId: string) {
-    const pending = (messagesByChannel.value[channelId] || []).filter(isLocalPendingMessage)
+    const pending = (messagesByChannel.value[channelId] || []).filter(isPending)
     if (pending.length > 0) {
       messagesByChannel.value[channelId] = pending
     } else {
@@ -1016,19 +1020,22 @@ export const useMessageStore = defineStore('messageStore', () => {
     delete hasMoreOlderByChannel.value[channelId]
   }
 
-  function findLoadedMessage(clientMsgId: string): Message | undefined {
+  function findLoadedMessage(clientMsgId: string) {
     let found: Message | undefined
     visitLoadedMessages(message => {
-      if (!found && (message.clientMsgId === clientMsgId || message.id === clientMsgId)) {
+      if (!found && (message.clientMsgId === clientMsgId || message.id === clientMsgId))
         found = message
-      }
     })
     return found
   }
 
-  async function retryMessage(clientMsgId: string): Promise<void> {
+  async function retryMessage(clientMsgId: string) {
     const message = findLoadedMessage(clientMsgId)
     if (!message || message.status === 'delivered' || message.status === 'sending') return
+    if (isClientOffline()) {
+      if (message.status === 'failed') message.status = 'queued'
+      return
+    }
     if (retryingClientIds.has(clientMsgId)) return
     retryingClientIds.add(clientMsgId)
     message.status = 'sending'
@@ -1046,23 +1053,26 @@ export const useMessageStore = defineStore('messageStore', () => {
       log.error('Failed to retry message via REST:', e)
       const current = findLoadedMessage(clientMsgId)
       if (current && current.status !== 'delivered') {
-        current.status =
-          typeof navigator !== 'undefined' && navigator.onLine === false ? 'queued' : 'failed'
+        current.status = isClientOffline() ? 'queued' : 'failed'
       }
     } finally {
       retryingClientIds.delete(clientMsgId)
     }
   }
 
-  async function retryPendingMessages(): Promise<void> {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
-    const clientIds = new Set<string>()
-    visitLoadedMessages(message => {
-      if ((message.status === 'queued' || message.status === 'failed') && message.clientMsgId) {
-        clientIds.add(message.clientMsgId)
-      }
+  function retryPendingMessages(): Promise<void> {
+    if (isClientOffline()) return Promise.resolve()
+    if (retryDrainPromise) return retryDrainPromise
+    retryDrainPromise = (async () => {
+      const clientIds = new Set<string>()
+      visitLoadedMessages(message => {
+        if (message.status === 'queued' && message.clientMsgId) clientIds.add(message.clientMsgId)
+      })
+      for (const id of clientIds) await retryMessage(id)
+    })().finally(() => {
+      retryDrainPromise = null
     })
-    await Promise.all([...clientIds].map(id => retryMessage(id)))
+    return retryDrainPromise
   }
 
   function updateMessage(message: Message) {
@@ -1140,5 +1150,7 @@ export const useMessageStore = defineStore('messageStore', () => {
     getMessageById,
     retryMessage,
     retryPendingMessages,
+    setNetworkOffline,
+    isClientOffline,
   }
 })

@@ -209,6 +209,28 @@ function handleKeydown(e: KeyboardEvent) {
               <FilePreview :file="file" @preview="f => openGallery(f, reply.files || [])" />
             </template>
           </div>
+
+          <!-- Reply Delivery Status -->
+          <div
+            v-if="reply.status === 'queued' || reply.status === 'failed'"
+            class="mt-1 flex items-center gap-2"
+          >
+            <span
+              :data-testid="`thread-reply-status-${reply.status}`"
+              class="text-[10px] font-medium"
+              :class="reply.status === 'queued' ? 'text-warning' : 'text-danger'"
+              >{{ reply.status === 'queued' ? 'Queued' : 'Failed' }}</span
+            >
+            <button
+              v-if="reply.status === 'failed' && reply.clientMsgId"
+              data-testid="thread-reply-retry-button"
+              aria-label="Retry sending reply"
+              class="min-h-8 px-2 text-[11px] font-semibold text-danger underline"
+              @click.stop="messageStore.retryMessage(reply.clientMsgId || reply.id)"
+            >
+              Retry
+            </button>
+          </div>
         </div>
       </div>
     </div>

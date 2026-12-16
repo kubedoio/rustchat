@@ -72,7 +72,6 @@ const editContent = ref('')
 const editInputRef = ref<HTMLTextAreaElement | null>(null)
 const emojiButtonRef = ref<HTMLElement | null>(null)
 const saving = ref(false)
-const retrying = ref(false)
 const { renderMarkdown } = useMarkdownRenderer()
 
 // Feedback state for bot messages
@@ -279,15 +278,9 @@ function handleReply() {
   emit('reply', props.message.id)
 }
 
-async function handleRetry() {
-  const clientMsgId = props.message.clientMsgId
-  if (!clientMsgId || retrying.value) return
-  retrying.value = true
-  try {
-    await messageStore.retryMessage(clientMsgId)
-  } finally {
-    retrying.value = false
-  }
+function handleRetry() {
+  const id = props.message.clientMsgId
+  if (id) void messageStore.retryMessage(id)
 }
 
 const formattedContent = computed(() => {
@@ -546,11 +539,10 @@ async function toggleReaction(emoji: string) {
         <button
           v-if="message.status === 'failed' && message.clientMsgId"
           data-testid="message-retry-button"
-          class="text-[10px] font-semibold text-danger underline disabled:opacity-50"
-          :disabled="retrying"
+          class="text-[10px] font-semibold text-danger underline"
           @click.stop="handleRetry"
         >
-          {{ retrying ? 'Retrying...' : 'Retry' }}
+          Retry
         </button>
         <span v-if="message.isStreaming" class="text-[10px] text-text-3 italic animate-pulse"
           >thinking...</span

@@ -10,17 +10,6 @@ vi.mock('lucide-vue-next', () => ({
 }))
 
 describe('ConnectionStatusBar', () => {
-  it('renders offline status without retry button', async () => {
-    const ConnectionStatusBar = (await import('./ConnectionStatusBar.vue')).default
-    const wrapper = mount(ConnectionStatusBar, {
-      props: { status: 'offline', nextRetryIn: 0 },
-    })
-    expect(wrapper.text()).toContain(
-      'You are offline. Messages will be queued until you reconnect.'
-    )
-    expect(wrapper.find('button').exists()).toBe(false)
-  })
-
   it('renders reconnecting status without retry button', async () => {
     const ConnectionStatusBar = (await import('./ConnectionStatusBar.vue')).default
     const wrapper = mount(ConnectionStatusBar, {

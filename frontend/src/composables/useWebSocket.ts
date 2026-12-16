@@ -68,50 +68,27 @@ const RESYNC_COALESCE_MS = 1000
 let lastResyncRequestAt: number | null = null
 
 // Connection state management
-const connectionStatus = ref<'connected' | 'reconnecting' | 'disconnected' | 'failed' | 'offline'>(
-  'connected'
-)
+type ConnectionStatus = 'connected' | 'reconnecting' | 'disconnected' | 'failed' | 'offline'
+const connectionStatus = ref<ConnectionStatus>('connected')
 const disconnectedAt = ref<Date | null>(null)
 const reconnectAttempt = ref(0)
 const nextRetryIn = ref(0)
 const connectionError = ref<string | null>(null)
 const networkOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine !== false)
 
-let onlineHandler: (() => void) | null = null
-let offlineHandler: (() => void) | null = null
-let visibilityHandler: (() => void) | null = null
-let networkListenersBound = false
-
-function notifyOnline() {
-  onlineHandler?.()
+let networkEventHandler: ((type: string) => void) | null = null
+function onNetworkEvent(event: Event) {
+  networkEventHandler?.(event.type)
 }
-
-function notifyOffline() {
-  offlineHandler?.()
-}
-
-function notifyVisibilityChange() {
-  visibilityHandler?.()
-}
-
-function bindNetworkListeners() {
-  if (networkListenersBound || typeof window === 'undefined') return
-  window.addEventListener('online', notifyOnline)
-  window.addEventListener('offline', notifyOffline)
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', notifyVisibilityChange)
-  }
-  networkListenersBound = true
-}
-
-function unbindNetworkListeners() {
-  if (!networkListenersBound || typeof window === 'undefined') return
-  window.removeEventListener('online', notifyOnline)
-  window.removeEventListener('offline', notifyOffline)
-  if (typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', notifyVisibilityChange)
-  }
-  networkListenersBound = false
+function toggleNetworkListeners(add: boolean) {
+  if (typeof window === 'undefined') return
+  const toggle = (target: EventTarget, type: string) =>
+    add
+      ? target.addEventListener(type, onNetworkEvent)
+      : target.removeEventListener(type, onNetworkEvent)
+  toggle(window, 'online')
+  toggle(window, 'offline')
+  if (typeof document !== 'undefined') toggle(document, 'visibilitychange')
 }
 
 // Constants
@@ -516,51 +493,14 @@ export function useWebSocket() {
   const activityStore = useActivityStore()
   const toast = useToast()
 
-  function handleBrowserOffline() {
-    networkOnline.value = false
-    clearReconnectTimer()
-    stopCountdown()
-    updateConnectionStatus()
+  const refetchCurrent = () => {
+    if (channelStore.currentChannelId) {
+      void messageStore.fetchMessages(channelStore.currentChannelId)
+    }
   }
-
-  function handleBrowserOnline() {
-    networkOnline.value = true
-    const wasConnected = connected.value
-    if (wasConnected) {
-      updateConnectionStatus()
-    } else {
-      connectionStatus.value = 'reconnecting'
-      stopCountdown()
-    }
-    if (!authStore.token) {
-      updateConnectionStatus()
-      return
-    }
-    if (wasConnected) {
-      if (channelStore.currentChannelId) {
-        void messageStore.fetchMessages(channelStore.currentChannelId)
-      }
-    } else {
-      const socket = ws.value
-      const connecting = socket?.readyState === WebSocket.CONNECTING
-      if (!e2eReconnectSuspended.value && !connecting) {
-        clearReconnectTimer()
-        if (!socket || socket.readyState !== WebSocket.OPEN) connect()
-      }
-    }
-    void messageStore.retryPendingMessages()
-  }
-
-  function handleVisibilityChange() {
-    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
-    if (!networkOnline.value || !authStore.token) return
-    if (connected.value) {
-      if (channelStore.currentChannelId) {
-        void messageStore.fetchMessages(channelStore.currentChannelId)
-      }
-      void messageStore.retryPendingMessages()
-      return
-    }
+  const clientOffline = () => messageStore.isClientOffline?.() ?? !networkOnline.value
+  const retryPending = () => void messageStore.retryPendingMessages?.()
+  const reconnectNow = () => {
     if (e2eReconnectSuspended.value) return
     const socket = ws.value
     if (
@@ -570,12 +510,46 @@ export function useWebSocket() {
       clearReconnectTimer()
       connect()
     }
-    void messageStore.retryPendingMessages()
   }
 
-  onlineHandler = handleBrowserOnline
-  offlineHandler = handleBrowserOffline
-  visibilityHandler = handleVisibilityChange
+  networkEventHandler = type => {
+    if (type === 'offline') {
+      networkOnline.value = false
+      messageStore.setNetworkOffline?.(true)
+      clearReconnectTimer()
+      stopCountdown()
+      updateConnectionStatus()
+      return
+    }
+    if (type === 'visibilitychange') {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
+      if (clientOffline() || !authStore.token) return
+      if (connected.value) {
+        refetchCurrent()
+        retryPending()
+      } else {
+        reconnectNow()
+        retryPending()
+      }
+      return
+    }
+    networkOnline.value = true
+    messageStore.setNetworkOffline?.(false)
+    if (connected.value) updateConnectionStatus()
+    else {
+      connectionStatus.value = 'reconnecting'
+      stopCountdown()
+    }
+    if (!authStore.token) return updateConnectionStatus()
+    if (connected.value) refetchCurrent()
+    else {
+      if (!e2eReconnectSuspended.value && ws.value?.readyState !== WebSocket.CONNECTING) {
+        clearReconnectTimer()
+        if (!ws.value || ws.value.readyState !== WebSocket.OPEN) connect()
+      }
+    }
+    retryPending()
+  }
 
   function applyInitialLoadSnapshot(data: unknown) {
     if (!data || typeof data !== 'object') {
@@ -687,7 +661,7 @@ export function useWebSocket() {
       return
     }
 
-    bindNetworkListeners()
+    toggleNetworkListeners(true)
     if (!networkOnline.value) {
       updateConnectionStatus()
       return
@@ -761,9 +735,7 @@ export function useWebSocket() {
           messageStore.fetchMessages(channelStore.currentChannelId)
         }
 
-        if (networkOnline.value) {
-          void messageStore.retryPendingMessages()
-        }
+        if (!clientOffline()) retryPending()
 
         if (openedAfterReconnect) {
           // Non-reliable WS clients must explicitly request a reconnect snapshot.
@@ -795,7 +767,7 @@ export function useWebSocket() {
         const terminalAuthReason = classifyTerminalAuthClose(event)
         if (terminalAuthReason) {
           clearReconnectTimer()
-          unbindNetworkListeners()
+          toggleNetworkListeners(false)
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
@@ -810,7 +782,7 @@ export function useWebSocket() {
 
         if (!authStore.token) {
           clearReconnectTimer()
-          unbindNetworkListeners()
+          toggleNetworkListeners(false)
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
@@ -1187,7 +1159,7 @@ export function useWebSocket() {
   }
 
   function disconnect() {
-    unbindNetworkListeners()
+    toggleNetworkListeners(false)
     clearReconnectTimer()
     stopCountdown()
     stopStatusTimer()
@@ -1282,8 +1254,7 @@ export function useWebSocket() {
     const clientMsgId = crypto.randomUUID()
     const authStore = useAuthStore()
     const messageStore = useMessageStore()
-    const offline =
-      !networkOnline.value || (typeof navigator !== 'undefined' && navigator.onLine === false)
+    const offline = clientOffline()
 
     // Create temp message for optimistic UI
     const tempMsg: Message = {
@@ -1330,9 +1301,7 @@ export function useWebSocket() {
         : messageStore.messagesByChannel[channelId]
       const msg = (list || []).find(m => m.clientMsgId === clientMsgId || m.id === clientMsgId)
       if (msg && msg.status !== 'delivered') {
-        const nowOffline =
-          !networkOnline.value || (typeof navigator !== 'undefined' && navigator.onLine === false)
-        msg.status = nowOffline ? 'queued' : 'failed'
+        msg.status = clientOffline() ? 'queued' : 'failed'
       }
     }
   }

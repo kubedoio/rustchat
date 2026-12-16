@@ -7,6 +7,7 @@ import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
 const postsApiMock = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
+  getThread: vi.fn(),
 }))
 
 vi.mock('../../../api/posts', () => ({ postsApi: postsApiMock }))
@@ -105,7 +106,7 @@ describe('message reaction normalization', () => {
 
 describe('message send resilience', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     setActivePinia(createPinia())
   })
 
@@ -272,34 +273,170 @@ describe('message send resilience', () => {
     }
   })
 
-  it('auto-retries queued and failed messages when online and records retry failure state', async () => {
+  it('auto-retries only queued messages sequentially and records retry failure state', async () => {
     const store = useMessageStore()
     store.messagesByChannel['channel-1'] = [
       buildMessage({
-        id: 'client-queued',
-        clientMsgId: 'client-queued',
+        id: 'client-q1',
+        clientMsgId: 'client-q1',
         status: 'queued',
-        content: 'queued',
+        content: 'first',
+      }),
+      buildMessage({
+        id: 'client-q2',
+        clientMsgId: 'client-q2',
+        status: 'queued',
+        content: 'second',
       }),
       buildMessage({
         id: 'client-failed',
         clientMsgId: 'client-failed',
         status: 'failed',
-        content: 'failed',
+        content: 'manual only',
       }),
       buildMessage({ id: 'delivered', status: 'delivered' }),
     ]
+    let resolveFirst!: (value: { data: unknown }) => void
     postsApiMock.create
-      .mockResolvedValueOnce({
-        data: buildPost({ id: 'server-queued', client_msg_id: 'client-queued', message: 'queued' }),
-      })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveFirst = resolve
+          })
+      )
       .mockRejectedValueOnce(new Error('still offline'))
 
-    await store.retryPendingMessages()
+    const drain = store.retryPendingMessages()
+    await Promise.resolve()
+    expect(postsApiMock.create).toHaveBeenCalledTimes(1)
+    expect(postsApiMock.create.mock.calls[0]?.[0]).toMatchObject({ client_msg_id: 'client-q1' })
+
+    resolveFirst({
+      data: buildPost({ id: 'server-q1', client_msg_id: 'client-q1', message: 'first' }),
+    })
+    await drain
 
     expect(postsApiMock.create).toHaveBeenCalledTimes(2)
+    expect(postsApiMock.create.mock.calls[1]?.[0]).toMatchObject({ client_msg_id: 'client-q2' })
     const byId = new Map((store.messagesByChannel['channel-1'] || []).map(m => [m.id, m]))
-    expect(byId.get('server-queued')?.status).toBe('delivered')
+    expect(byId.get('server-q1')?.status).toBe('delivered')
+    expect(byId.get('client-q2')?.status).toBe('failed')
     expect(byId.get('client-failed')?.status).toBe('failed')
+  })
+
+  it('queues manual retry while offline without issuing REST, then drains it online', async () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({
+        id: 'client-1',
+        clientMsgId: 'client-1',
+        status: 'failed',
+        content: 'manual',
+      }),
+    ]
+    const originalOnLine = navigator.onLine
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+    try {
+      await store.retryMessage('client-1')
+      expect(postsApiMock.create).not.toHaveBeenCalled()
+      expect(store.messagesByChannel['channel-1']?.[0]?.status).toBe('queued')
+    } finally {
+      Object.defineProperty(window.navigator, 'onLine', {
+        configurable: true,
+        value: originalOnLine,
+      })
+    }
+
+    postsApiMock.create.mockResolvedValue({
+      data: buildPost({ id: 'server-1', client_msg_id: 'client-1', message: 'manual' }),
+    })
+    await store.retryPendingMessages()
+
+    expect(postsApiMock.create).toHaveBeenCalledWith(
+      expect.objectContaining({ client_msg_id: 'client-1' })
+    )
+    expect(store.messagesByChannel['channel-1']?.[0]).toMatchObject({
+      id: 'server-1',
+      status: 'delivered',
+    })
+  })
+
+  it('preserves pending replies across thread refetch and setThreadReplies with echo dedupe', async () => {
+    const store = useMessageStore()
+    store.repliesByThread['root-1'] = [
+      buildMessage({ id: 'reply-old', rootId: 'root-1', status: 'delivered' }),
+      buildMessage({
+        id: 'client-echo',
+        clientMsgId: 'client-echo',
+        rootId: 'root-1',
+        status: 'sending',
+        content: 'echo',
+      }),
+      buildMessage({
+        id: 'client-fail',
+        clientMsgId: 'client-fail',
+        rootId: 'root-1',
+        status: 'failed',
+        content: 'failed',
+      }),
+      buildMessage({
+        id: 'client-queue',
+        clientMsgId: 'client-queue',
+        rootId: 'root-1',
+        status: 'queued',
+        content: 'queued',
+      }),
+    ]
+    postsApiMock.getThread.mockResolvedValue({
+      data: {
+        order: ['root-1', 'server-echo', 'server-new'],
+        posts: {
+          'root-1': buildPost({ id: 'root-1' }),
+          'server-echo': buildPost({
+            id: 'server-echo',
+            root_post_id: 'root-1',
+            pending_post_id: 'client-echo',
+            message: 'echo',
+            seq: 2,
+          }),
+          'server-new': buildPost({
+            id: 'server-new',
+            root_post_id: 'root-1',
+            message: 'new',
+            seq: 3,
+          }),
+        },
+      },
+    })
+
+    await store.fetchThread('root-1')
+
+    const fetched = store.repliesByThread['root-1'] || []
+    expect(fetched.map(reply => reply.id)).toEqual([
+      'server-echo',
+      'server-new',
+      'client-fail',
+      'client-queue',
+    ])
+    expect(fetched.find(reply => reply.clientMsgId === 'client-echo')).toMatchObject({
+      id: 'server-echo',
+    })
+
+    store.setThreadReplies('root-1', [
+      buildMessage({ id: 'server-new', rootId: 'root-1', status: 'delivered', seq: 3 }),
+      buildMessage({
+        id: 'server-queue-echo',
+        rootId: 'root-1',
+        status: 'delivered',
+        clientMsgId: 'client-queue',
+        seq: 4,
+      }),
+    ])
+
+    expect(store.repliesByThread['root-1']?.map(reply => reply.id)).toEqual([
+      'server-new',
+      'server-queue-echo',
+      'client-fail',
+    ])
   })
 })
