@@ -24,7 +24,7 @@ const channelStore = useChannelStore()
 const preferencesStore = usePreferencesStore()
 
 const { connectionStatus } = useWebSocket()
-const isConnected = computed(() => connectionStatus.value === 'connected')
+const isConnected = computed(() => ['connected', 'offline'].includes(connectionStatus.value))
 
 const content = ref('')
 const showPreview = useStorage('composer-show-preview', false)

@@ -278,6 +278,11 @@ function handleReply() {
   emit('reply', props.message.id)
 }
 
+function handleRetry() {
+  const id = props.message.clientMsgId
+  if (id) void messageStore.retryMessage(id)
+}
+
 const formattedContent = computed(() => {
   return renderMarkdown(props.message.content, authStore.user?.username || undefined)
 })
@@ -465,6 +470,7 @@ async function toggleReaction(emoji: string) {
       isMentioned ? 'bg-brand/5' : '',
       {
         'opacity-70': message.status === 'sending',
+        'bg-warning/5': message.status === 'queued',
         'bg-danger/5': message.status === 'failed',
         'border-l-2 border-danger': message.isError,
       },
@@ -517,9 +523,28 @@ async function toggleReaction(emoji: string) {
           class="text-[10px] text-text-3 italic animate-pulse"
           >Sending...</span
         >
-        <span v-if="message.status === 'failed'" class="text-[10px] text-danger font-medium"
+        <span
+          v-if="message.status === 'queued'"
+          data-testid="message-status-queued"
+          class="text-[10px] text-warning font-medium"
+          title="Will send when you're back online"
+          >Queued</span
+        >
+        <span
+          v-if="message.status === 'failed'"
+          data-testid="message-status-failed"
+          class="text-[10px] text-danger font-medium"
           >Failed</span
         >
+        <button
+          v-if="message.status === 'failed' && message.clientMsgId"
+          data-testid="message-retry-button"
+          aria-label="Retry sending message"
+          class="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-[10px] font-semibold text-danger underline"
+          @click.stop="handleRetry"
+        >
+          Retry
+        </button>
         <span v-if="message.isStreaming" class="text-[10px] text-text-3 italic animate-pulse"
           >thinking...</span
         >
