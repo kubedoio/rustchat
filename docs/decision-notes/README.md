@@ -30,7 +30,7 @@ File naming: `YYYY-MM-DD-<short-description>.md`
 
 ## Index
 
-_(No decision notes available yet — add entries here as notes are created.)_
+- [2026-12-16 — v0.6.2 integration branch and follow-up combination](./2026-12-16-v062-integration.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a
