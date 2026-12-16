@@ -358,13 +358,6 @@ function isReactionPending(emoji: string) {
   return pendingReactionKeys.has(reactionPendingKey(emoji))
 }
 
-function snapshotReactions() {
-  return (props.message.reactions || []).map(reaction => ({
-    ...reaction,
-    users: [...reaction.users],
-  }))
-}
-
 async function toggleReaction(emoji: string) {
   const me = authStore.user?.id
   if (!me) return
@@ -373,7 +366,11 @@ async function toggleReaction(emoji: string) {
   if (pendingReactionKeys.has(pendingKey)) return
 
   const reactionKey = getReactionEmojiKey(emoji)
-  const reaction = props.message.reactions?.find(r => getReactionEmojiKey(r.emoji) === reactionKey)
+  const reactions = props.message.reactions || []
+  const reactionIndex = reactions.findIndex(
+    reaction => getReactionEmojiKey(reaction.emoji) === reactionKey
+  )
+  const reaction = reactionIndex >= 0 ? reactions[reactionIndex] : undefined
   const hasReacted = reaction?.users.includes(me)
   const emojiKey = reaction?.apiKey || getPreferredEmojiName(emoji)
   const payload = {
@@ -381,7 +378,7 @@ async function toggleReaction(emoji: string) {
     user_id: me,
     emoji_name: emojiKey,
   }
-  const reactionsSnapshot = snapshotReactions()
+  const reactionSnapshot = reaction ? { ...reaction, users: [...reaction.users] } : null
 
   pendingReactionKeys.add(pendingKey)
   reactionError.value = null
@@ -394,7 +391,7 @@ async function toggleReaction(emoji: string) {
       await postsApi.addReaction(props.message.id, emojiKey)
     }
   } catch (e) {
-    messageStore.replaceReactions(props.message.id, reactionsSnapshot)
+    messageStore.restoreReaction(props.message.id, reactionKey, reactionSnapshot, reactionIndex, me)
     reactionError.value = hasReacted
       ? 'Failed to remove reaction. Please try again.'
       : 'Failed to add reaction. Please try again.'

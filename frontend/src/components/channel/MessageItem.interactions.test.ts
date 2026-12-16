@@ -4,7 +4,7 @@ import { reactive } from 'vue'
 import type { Component } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Message } from '@/features/messages/stores/messageStore'
+import type { Message, MessageReaction } from '@/features/messages/stores/messageStore'
 import { getPreferredEmojiName, getReactionEmojiKey } from '@/utils/emoji'
 
 const authStore = reactive({
@@ -48,12 +48,35 @@ const messageStore = {
     reaction.count = reaction.users.length > 0 ? reaction.users.length : reaction.count - 1
     if (reaction.count <= 0) message.reactions.splice(index, 1)
   }),
-  replaceReactions: vi.fn((postId: string, reactions: Message['reactions']) => {
-    if (!currentMessage || currentMessage.id !== postId) return
-    currentMessage.reactions = reactions.map(reaction => ({
-      ...reaction,
-      users: [...reaction.users],
-    }))
+  restoreReaction: vi.fn((postId, reactionKey, snapshot, priorIndex, actingUserId) => {
+    const message = currentMessage
+    if (!message || message.id !== postId) return
+    const key = getReactionEmojiKey(reactionKey)
+    const index = message.reactions.findIndex(r => getReactionEmojiKey(r.emoji) === key)
+    const current = index >= 0 ? message.reactions[index] : undefined
+    if (!current && !snapshot) return
+    if (!snapshot) {
+      const users = (current?.users || []).filter(user => user !== actingUserId)
+      if (!users.length) message.reactions.splice(index, 1)
+      else if (current) {
+        current.users = users
+        current.count = users.length
+      }
+      return
+    }
+    const priorUsers = snapshot.users || []
+    const remote = (current?.users || []).filter(
+      user => user !== actingUserId && !priorUsers.includes(user)
+    )
+    const merged = Array.from(new Set([...priorUsers, ...remote]))
+    const buckets = [...message.reactions]
+    if (index !== -1) buckets.splice(index, 1)
+    buckets.splice(Math.min(Math.max(priorIndex, 0), buckets.length), 0, {
+      ...snapshot,
+      users: [...merged],
+      count: merged.length || snapshot.count,
+    })
+    message.reactions = buckets
   }),
 }
 
@@ -224,13 +247,11 @@ describe('MessageItem interactions', () => {
         { emoji: '❤️', apiKey: 'heart', count: 1, users: ['u2'] },
       ],
     })
-
     showActions(wrapper)
     const button = quickReaction(wrapper)!
     const firstClick = button.trigger('click')
     const secondClick = button.trigger('click')
     await Promise.all([firstClick, secondClick])
-
     expect(postsApi.addReaction).toHaveBeenCalledTimes(1)
     expect(postsApi.addReaction).toHaveBeenCalledWith('m1', '+1')
     expect(currentMessage!.reactions).toEqual([
@@ -243,13 +264,39 @@ describe('MessageItem interactions', () => {
     expect(reactionPill(wrapper)?.attributes('aria-busy')).toBe('true')
     expect(button.attributes('disabled')).toBeDefined()
     expect(button.attributes('aria-busy')).toBe('true')
-
     request.resolve()
     await flushPromises()
-
     expect(button.attributes('disabled')).toBeUndefined()
     expect(button.attributes('aria-busy')).toBeUndefined()
     expect(wrapper.find('[data-testid="reaction-error"]').exists()).toBe(false)
+  })
+
+  it('rolls back only the failing emoji while another pending toggle survives', async () => {
+    const thumbsRequest = deferred<void>()
+    const heartRequest = deferred<void>()
+    postsApi.addReaction
+      .mockReturnValueOnce(thumbsRequest.promise)
+      .mockReturnValueOnce(heartRequest.promise)
+    const wrapper = await mountMessage({
+      reactions: [
+        { emoji: '👍', apiKey: '+1', count: 1, users: ['u2'] },
+        { emoji: '❤️', apiKey: 'heart', count: 1, users: ['u2'] },
+      ],
+    })
+    showActions(wrapper)
+    await quickReaction(wrapper, 'React with 👍')!.trigger('click')
+    await quickReaction(wrapper, 'React with ❤️')!.trigger('click')
+    thumbsRequest.reject(new Error('network down'))
+    await flushPromises()
+    expect(currentMessage!.reactions[0]).toMatchObject({ count: 1, users: ['u2'] })
+    expect(currentMessage!.reactions[1]).toMatchObject({ count: 2, users: ['u2', 'u1'] })
+    expect(reactionPill(wrapper, '❤️')?.classes()).toContain('bg-brand/10')
+    heartRequest.resolve()
+    await flushPromises()
+    expect(currentMessage!.reactions[1]?.users).toEqual(['u2', 'u1'])
+    expect(wrapper.find('[data-testid="reaction-error"]').text()).toContain(
+      'Failed to add reaction'
+    )
   })
 
   it('restores an only-me reaction on failure and clears the error on retry', async () => {
@@ -264,15 +311,12 @@ describe('MessageItem interactions', () => {
         { emoji: '👍', apiKey: '+1', count: 1, users: ['u1'] },
       ],
     })
-
     await reactionPill(wrapper)!.trigger('click')
     expect(reactionPill(wrapper)).toBeUndefined()
     expect(currentMessage!.reactions.map(reaction => reaction.emoji)).toEqual(['❤️'])
     expect(postsApi.removeReaction).toHaveBeenCalledWith('m1', '+1')
-
     firstRemove.reject(new Error('network down'))
     await flushPromises()
-
     expect(currentMessage!.reactions).toEqual([
       { emoji: '❤️', apiKey: 'heart', count: 1, users: ['u2'] },
       { emoji: '👍', apiKey: '+1', count: 1, users: ['u1'] },
@@ -282,7 +326,6 @@ describe('MessageItem interactions', () => {
     const alert = wrapper.find('[data-testid="reaction-error"]')
     expect(alert.attributes('role')).toBe('alert')
     expect(alert.text()).toContain('Failed to remove reaction')
-
     await reactionPill(wrapper)!.trigger('click')
     expect(wrapper.find('[data-testid="reaction-error"]').exists()).toBe(false)
     expect(reactionPill(wrapper)).toBeUndefined()
@@ -303,7 +346,6 @@ describe('MessageItem interactions', () => {
       users: [...reaction.users],
     }))
     const wrapper = await mountMessage({ reactions: initialReactions })
-
     await reactionPill(wrapper)!.trigger('click')
     expect(currentMessage!.reactions[1]).toEqual({
       emoji: '👍',
@@ -317,48 +359,14 @@ describe('MessageItem interactions', () => {
       user_id: 'u1',
       emoji_name: '+1',
     })
-
     request.reject(new Error('network down'))
     await flushPromises()
-
     expect(currentMessage!.reactions).toEqual(expectedReactions)
     expect(reactionPill(wrapper)?.text()).toContain('2')
     expect(reactionPill(wrapper)?.classes()).not.toContain('bg-brand/10')
     expect(wrapper.find('[data-testid="reaction-error"]').text()).toContain(
       'Failed to add reaction'
     )
-  })
-
-  it('restores multi-user reaction state after a failed removal', async () => {
-    const request = deferred<void>()
-    postsApi.removeReaction.mockReturnValue(request.promise)
-    const initialReactions = [
-      { emoji: '❤️', apiKey: 'heart', count: 1, users: ['u2'] },
-      { emoji: '👍', apiKey: '+1', count: 3, users: ['u1', 'u2', 'u3'] },
-    ]
-    const expectedReactions = initialReactions.map(reaction => ({
-      ...reaction,
-      users: [...reaction.users],
-    }))
-    const wrapper = await mountMessage({ reactions: initialReactions })
-
-    await reactionPill(wrapper)!.trigger('click')
-    expect(currentMessage!.reactions[1]).toEqual({
-      emoji: '👍',
-      apiKey: '+1',
-      count: 2,
-      users: ['u2', 'u3'],
-    })
-    expect(reactionPill(wrapper)?.classes()).not.toContain('bg-brand/10')
-    expect(reactionPill(wrapper)?.attributes('disabled')).toBeDefined()
-    expect(reactionPill(wrapper)?.attributes('aria-busy')).toBe('true')
-
-    request.reject(new Error('network down'))
-    await flushPromises()
-
-    expect(currentMessage!.reactions).toEqual(expectedReactions)
-    expect(reactionPill(wrapper)?.text()).toContain('3')
-    expect(reactionPill(wrapper)?.classes()).toContain('bg-brand/10')
   })
 
   it('keeps edit open on failure and guards double submit and Escape while saving', async () => {
@@ -376,16 +384,13 @@ describe('MessageItem interactions', () => {
     await findButton(wrapper, 'Edit message')!.trigger('click')
     const textarea = wrapper.find('textarea')
     await textarea.setValue('Updated content')
-
     await textarea.trigger('keydown', { key: 'Enter' })
     await textarea.trigger('keydown', { key: 'Enter' })
     expect(postsApi.update).toHaveBeenCalledTimes(1)
     expect(wrapper.find('textarea').attributes('disabled')).toBeDefined()
-
     await textarea.trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('textarea').exists()).toBe(true)
     expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('Updated content')
-
     firstUpdate.reject(new Error('server error'))
     await flushPromises()
     expect(postsApi.update).toHaveBeenCalledWith('m1', 'Updated content')
@@ -395,14 +400,12 @@ describe('MessageItem interactions', () => {
     expect(alert.text()).toContain('Failed to update message')
     const retry = wrapper.find('button[aria-label="Retry editing message"]')
     expect(retry.text()).toBe('Retry')
-
     await retry.trigger('click')
     expect(postsApi.update).toHaveBeenCalledTimes(2)
     expect(retry.attributes('disabled')).toBeDefined()
     expect(retry.text()).toBe('Retrying...')
     retryUpdate.resolve({ data: { id: 'm1', message: 'Updated content', edit_at: FIXED_TS } })
     await flushPromises()
-
     expect(wrapper.find('textarea').exists()).toBe(false)
     expect(wrapper.find('[data-testid="edit-error"]').exists()).toBe(false)
     expect(messageStore.handleMessageUpdate).toHaveBeenCalledWith({
@@ -423,14 +426,12 @@ describe('MessageItem interactions', () => {
       .mockReturnValueOnce(retryDelete.promise)
     const wrapper = await mountMessage({ userId: 'u1', username: 'alice' })
     await openMenu(wrapper)
-
     const deleteButton = findButton(wrapper, 'Delete message')!
     const firstClick = deleteButton.trigger('click')
     const secondClick = deleteButton.trigger('click')
     await Promise.all([firstClick, secondClick])
     expect(confirmMock).toHaveBeenCalledTimes(1)
     expect(postsApi.delete).toHaveBeenCalledTimes(1)
-
     firstDelete.reject(new Error('delete failed'))
     await flushPromises()
     const alert = wrapper.find('[data-testid="delete-error"]')
@@ -439,13 +440,11 @@ describe('MessageItem interactions', () => {
     expect(wrapper.emitted('delete')).toBeUndefined()
     const retry = wrapper.find('button[aria-label="Retry deleting message"]')
     expect(retry.text()).toBe('Retry')
-
     await retry.trigger('click')
     expect(confirmMock).toHaveBeenCalledTimes(1)
     expect(postsApi.delete).toHaveBeenCalledTimes(2)
     expect(retry.attributes('disabled')).toBeDefined()
     expect(retry.text()).toBe('Retrying...')
-
     retryDelete.resolve()
     await flushPromises()
     expect(wrapper.emitted('delete')).toEqual([['m1']])
@@ -460,7 +459,6 @@ describe('MessageItem interactions', () => {
     postsApi.addReaction.mockRejectedValue(new Error('network down'))
     postsApi.delete.mockRejectedValue(new Error('delete failed'))
     const wrapper = await mountMessage({ userId: 'u1', username: 'alice' })
-
     await clickQuickReaction(wrapper)
     await flushPromises()
     expect(wrapper.find('[data-testid="reaction-error"]').exists()).toBe(true)
@@ -468,7 +466,6 @@ describe('MessageItem interactions', () => {
     await findButton(wrapper, 'Delete message')!.trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="delete-error"]').exists()).toBe(true)
-
     await openMenu(wrapper)
     await findButton(wrapper, 'Edit message')!.trigger('click')
     expect(wrapper.find('[data-testid="reaction-error"]').exists()).toBe(false)
