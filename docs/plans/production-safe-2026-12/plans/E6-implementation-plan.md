@@ -52,11 +52,11 @@ no admin console, no offline write queue beyond optimistic send + retry, no i18n
   `POST /users/status/ids` (not GET), `/channels/members/me/view` (not
   `/channels/{id}/view`), and `/users/sessions/device` for push registration.
 - **D2 — One journey-to-test map.** The suite exposes modules by journey group
-  and a checked-in canonical journey-to-test map in
+  and maintains a checked-in canonical journey-to-test map in
   `backend/tests/mobile/main.rs` (module index/table) so every J1–J10 has an
-  identifiable test; plan/epic status notes link to it rather than duplicate it.
-  Acceptance criterion 5 is tested explicitly by exercising multiple journeys
-  with a revoked token and asserting denial.
+  identifiable test. T1a adds the map scaffold covering J1/J2/J10; T1b and T1c
+  extend it for their journeys. Acceptance criterion 5 is tested explicitly by
+  exercising multiple journeys with a revoked token and asserting denial.
 - **D3 — SPA keeps working v1 endpoints where migration is not required, but
   new mobile features use v4.** Threads, team-scoped search, device
   registration and notification deep links use v4. Existing SPA auth, message,
@@ -144,7 +144,6 @@ no admin console, no offline write queue beyond optimistic send + retry, no i18n
 | 3 | T5c | `prod-safe/E6/T5c-light-interactions-e2e` | Member pin/interaction E2E + optimistic reaction rollback |
 | 3 | T4b | `prod-safe/E6/T4b-reconnect-e2e` | Network flap, dedupe, paging, background E2E |
 | 4 | T1c | `prod-safe/E6/T1c-mobile-contract-threads-push-calls` | J5–J8 journeys + push-proxy payload tests + manual checklist |
-| 4 | T6b | `prod-safe/E6/T6b-push-payload-docs` | Push-proxy/deep-link assertions + manual device checklist |
 | 5 | T9 | `prod-safe/E6/T9-ci-live-wiring` | Human/infra-owned wiring of all mobile live specs into CI and `quarantine.json` `expectedTests` (after all spec PRs merge) |
 
 Rules for every wave: branch from current `origin/main`; keep disjoint files;
@@ -167,13 +166,13 @@ MM-shaped request/response bodies. Cover J1 (login, OIDC where test harness
 supports it, logout, logout-all, expiry/revocation across journeys), J2
 (teams/channels/public/private/DM/GM, unread/mentions, status/ids, channel
 list), J10 (preferences, theme, custom status with expiry). Add the canonical
-journey-to-test map in `backend/tests/mobile/main.rs` (module index/table
-covering J1–J10; plan/epic notes link to it) and fix contract route wording
-where D1 applies.
+journey-to-test map scaffold in `backend/tests/mobile/main.rs` (module
+index/table covering J1/J2/J10 tests added here, to be extended by T1b/T1c) and
+fix contract route wording where D1 applies.
 
 **Acceptance:** `cargo test --test mobile` (or the declared target) passes
 against local/CI services; no mocks; revoked-session multi-journey rejection is
-proven.
+proven; map scaffold covers J1/J2/J10.
 
 **Validation:** targeted backend test command; `cargo fmt --all -- --check`;
 `cargo clippy --all-targets --all-features -- -D warnings` if Rust source
@@ -369,10 +368,12 @@ unit suite passes; E2E resilience spec added in T4b after this lands.
 `pending_post_id` and `client_msg_id` duplicate semantics, optimistic/retry/
 failure behavior at API level, edit/delete/reactions/pin/unpin member and
 non-member rules, file upload/image preview metadata, mark viewed/unread
-clearing, WS reconnect/resync and `resync_required` snapshot behavior.
+clearing, WS reconnect/resync and `resync_required` snapshot behavior. Extend
+the canonical journey-to-test map in `backend/tests/mobile/main.rs` for
+J3/J4/J9.
 
 **Acceptance:** all new tests pass against real services; no mocks; line limits
-respected via module split.
+respected via module split; canonical map covers J3/J4/J9.
 
 **Validation:** targeted backend test target, `cargo fmt`, `clippy` if needed.
 
@@ -460,12 +461,13 @@ local stack limitations honestly.
 J6 team-scoped search/pagination/membership isolation, J7 device
 registration/unregistration/preferences and push payload/deep-link contract
 tests (including push-proxy FCM/APNS payload shape assertions if testable
-without new deps), J8 calls lifecycle/TURN/signaling event. Verify
-`/notifications/ack` is not required by these paths (AC4). Add manual device
-checklist document; leave execution unchecked/external.
+without new deps), J8 calls lifecycle/TURN/signaling event. Extend the
+canonical journey-to-test map in `backend/tests/mobile/main.rs` for J5–J8.
+Verify `/notifications/ack` is not required by these paths (AC4). Add manual
+device checklist document; leave execution unchecked/external.
 
 **Acceptance:** new backend/push-proxy tests pass; AC4 path check documented;
-manual device checklist added and explicitly open.
+manual device checklist added and explicitly open; canonical map covers J5–J8.
 
 **Validation:** targeted backend test target, push-proxy `cargo test` if
 touched, `cargo fmt`, `clippy`.
