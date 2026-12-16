@@ -10,11 +10,9 @@ const replyId = '22222222-2222-4222-8222-222222222222'
 const newReplyId = '33333333-3333-4333-8333-333333333333'
 const channelId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const mmRoot = 'nretnretnfytdyetnretnretnr'
-const mmReply = 'retnretnrjbnfytnretnretnre'
 const mmNew = 'gc3ugc3ugpbu8y3ugc3ugc3ugc'
 const mmChannel = 'ikikikikijfkinikikikikikie'
 const mmUser = 'c3ugc3ugc3dgpbugc3ugc3ugca'
-const userId = '66666666-6666-4666-8666-666666666666'
 const baseTime = 1700000000000
 
 const { v4Api } = vi.hoisted(() => ({

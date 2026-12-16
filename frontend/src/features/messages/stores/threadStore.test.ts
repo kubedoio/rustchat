@@ -31,7 +31,6 @@ const otherRootId = '55555555-5555-4555-8555-555555555555'
 const mmRoot = 'nretnretnfytdyetnretnretnr'
 const mmReply = 'retnretnrjbnfytnretnretnre'
 const mmNew = 'gc3ugc3ugpbu8y3ugc3ugc3ugc'
-const mmOther = 'kikikikikinimbkikikikikikw'
 const mmUser = 'c3ugc3ugc3dgpbugc3ugc3ugca'
 const userId = '66666666-6666-4666-8666-666666666666'
 const baseTime = 1700000000000
