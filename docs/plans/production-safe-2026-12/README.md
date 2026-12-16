@@ -167,3 +167,4 @@ A task is done only when:
 | 2026-12-13 | E1 (#414) and E4 (#417) completed; P1 strict validation and P5 verification gates enforced |
 | 2026-12-14 | E5 (#418) completed; P6 shipped in v0.6.0; v0.6.1 patch release published |
 | 2026-12-15 | Status reconciled: E2/E3 await staging evidence (P2/P3), E6 pending; post-v0.6.1 revocation/authz fixes merged |
+| 2026-12-16 | E6 mobile light-client implementation plan recorded (baseline `8d65a5c5`) |
