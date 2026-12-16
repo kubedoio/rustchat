@@ -159,10 +159,7 @@ const onAuthChange = (isAuthenticated: boolean, wasAuthenticated?: boolean) =>
   isAuthenticated ? startStoredTarget() : wasAuthenticated && cancelDeepLink()
 watch(() => authStore.isAuthenticated, onAuthChange, { immediate: true })
 watch(connectionStatus, status => status === 'connected' && void applyDeepLink())
-const onFocus = () => {
-  void applyDeepLink()
-  void syncDevice()
-}
+const onFocus = () => void Promise.all([applyDeepLink(), syncDevice()])
 const onPermissionStatus = (status: PermissionStatus) => {
   if (permStatus === false) return
   permStatus = status

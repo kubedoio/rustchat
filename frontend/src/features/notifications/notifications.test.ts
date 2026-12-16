@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { log } from '@/utils/log'
 import * as runtime from './notificationRuntime'
 const PENDING_KEY = 'rustchat_pending_notification_target'
+const UUID_V4_WEB = /^web-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const route = reactive({ fullPath: '/', path: '/', query: {} as Record<string, string> })
 const replace = vi.fn()
 const postClient = vi.fn()
@@ -110,9 +111,8 @@ function setRoute(path: string, query: Record<string, string> = {}) {
   const search = new URLSearchParams(query).toString()
   Object.assign(route, { path, query, fullPath: search ? `${path}?${search}` : path })
 }
-function mockChannel() {
+const mockChannel = () =>
   channelStore.getChannelById.mockReturnValue({ id: 'channel-1', team_id: 'team-1' })
-}
 const findPost = (postId: string) =>
   document.querySelector<HTMLElement>(`[data-message-id="${postId}"]`)
 const postHighlighted = (postId: string) => findPost(postId)?.dataset.deepLinkHighlighted === 'true'
@@ -185,10 +185,13 @@ it('handles blocked storage access and logs out safely', async () => {
   try {
     expect(() => runtime.storePendingTarget(link)).not.toThrow()
     equal(runtime.consumePendingTarget(), null)
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    expect(runtime.getOrCreateDeviceId(fakeStorage())).toMatch(UUID_V4_WEB)
     expect(() => runtime.getOrCreateDeviceId()).not.toThrow()
   } finally {
     Object.defineProperty(globalThis, 'localStorage', localDescriptor)
     Object.defineProperty(globalThis, 'sessionStorage', sessionDescriptor)
+    vi.unstubAllGlobals()
   }
   const replaceLocation = await stubWindowLocation()
   const store = await signIn('synthetic-blocked-token')
@@ -241,10 +244,7 @@ it('syncs prefs and permission with null and empty fallbacks', async () => {
   equal(await runtime.syncCurrentDevice(nullOptions), false)
   equal(callCount(fetchImpl), 3)
   const enabled = runtime.isNotificationDeliveryEnabled
-  equal(
-    [null, undefined, {}].map(prefs => enabled(prefs)),
-    [false, false, true]
-  )
+  equal([null, undefined, {}].map(enabled), [false, false, true])
   equal(enabled({ notify_desktop: null, notify_push: null }), true)
   equal(enabled({ notify_desktop: '', notify_push: '' }), true)
   equal(enabled({ notify_desktop: 'none', notify_push: 'all' }), true)
