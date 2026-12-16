@@ -3,8 +3,10 @@ import {
   clearLiveRateLimits,
   isLiveRun,
   loadLiveState,
-  openLiveApp,
+  seedStoredToken,
   selectLiveChannel,
+  waitForLiveHelpers,
+  type LiveChannel,
   type LiveState,
 } from './support/live'
 
@@ -77,8 +79,21 @@ async function openMobileContext(
   contexts.push(context)
   const page = await context.newPage()
   await captureWebSocketFrames(page, frames)
-  await openLiveApp(page, token)
+  await seedStoredToken(page, token)
+  await page.goto('/')
+  await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+  await waitForLiveHelpers(page)
+  await expect(page.locator('[title="Connection: connected"]')).toBeVisible({ timeout: 30000 })
   return { context, page }
+}
+
+async function selectMobileChannel(page: Page, channel: LiveChannel): Promise<void> {
+  const channelItem = page.locator(`[data-channel-id="${channel.id}"]`)
+  if (!(await channelItem.isVisible())) {
+    await page.getByRole('button', { name: 'Toggle navigation menu' }).click()
+    await expect(channelItem).toBeVisible({ timeout: 15000 })
+  }
+  await selectLiveChannel(page, channel)
 }
 
 async function callActionViaApi(
@@ -125,8 +140,8 @@ test.describe('Mobile light calls against the live backend', () => {
         secondFrames,
         contexts
       )
-      await selectLiveChannel(admin.page, liveState.channels.general)
-      await selectLiveChannel(second.page, liveState.channels.general)
+      await selectMobileChannel(admin.page, liveState.channels.general)
+      await selectMobileChannel(second.page, liveState.channels.general)
 
       await admin.page.getByRole('button', { name: 'Start audio call' }).click()
       await expect(activeCall(admin.page)).toHaveCount(1, { timeout: 30000 })
