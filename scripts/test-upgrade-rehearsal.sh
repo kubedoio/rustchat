@@ -342,6 +342,29 @@ else
   bad "clean rehearsal uses the locally built target image"
 fi
 
+# ---------- Generated secrets avoid the published backend's weak patterns ----------
+
+SECRET_STATE="${TMP}/rand-hex-state"
+rm -f "${SECRET_STATE}"
+generated="$(
+  # shellcheck disable=SC2317 # invoked indirectly through the extracted rand_hex.
+  od() {
+    if [[ ! -f "${SECRET_STATE}" ]]; then
+      : >"${SECRET_STATE}"
+      printf '01 23 45 67 89 ab cd ef 01 23 45 67 89 ab cd ef 01 23 45 67 89 ab cd ef 01 23 45 67 89 ab cd ef\n'
+    else
+      printf 'ff ee dd cc bb aa 99 88 77 66 55 44 33 22 11 00 ff ee dd cc bb aa 99 88 77 66 55 44 33 22 11 00\n'
+    fi
+  }
+  eval "$(sed -n '/^rand_hex()/,/^}/p' "${REAL}")"
+  rand_hex
+)"
+if [[ "${generated}" == "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100" ]]; then
+  ok "generated secrets avoid weak-pattern substrings"
+else
+  bad "generated secrets avoid weak-pattern substrings (got '${generated}')"
+fi
+
 # ---------- Argument and environment validation ----------
 
 run_case 1 "invalid base version fails closed" "${ALL_STUBS}" \
