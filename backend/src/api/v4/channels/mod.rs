@@ -1,4 +1,8 @@
 use axum::{
+    extract::Request,
+    http::StatusCode,
+    middleware::{from_fn, Next},
+    response::Response,
     routing::{get, post, put},
     Router,
 };
@@ -54,6 +58,20 @@ pub(crate) async fn ensure_channel_member(
         ));
     }
     Ok(())
+}
+
+async fn created_on_post(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let is_create = request.method() == axum::http::Method::POST
+        && (path.ends_with("/channels")
+            || path.ends_with("/channels/direct")
+            || path.ends_with("/channels/group")
+            || (path.contains("/channels/") && path.ends_with("/members")));
+    let mut response = next.run(request).await;
+    if is_create && response.status() == StatusCode::OK {
+        *response.status_mut() = StatusCode::CREATED;
+    }
+    response
 }
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -182,4 +200,5 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/channels/{channel_id}/access_control/attributes",
             get(get_channel_access_control_attributes),
         )
+        .layer(from_fn(created_on_post))
 }

@@ -190,9 +190,15 @@ async fn status_ids_accepts_raw_and_wrapped_payloads() {
     let raw_items = raw_body
         .as_array()
         .expect("status ids response should be an array");
-    assert!(raw_items
+    let user_b_status = raw_items
         .iter()
-        .any(|item| item["user_id"] == encode_mm_id(user_b) && item["status"] == "away"));
+        .find(|item| item["user_id"] == encode_mm_id(user_b))
+        .expect("status ids response should include user b");
+    assert_eq!(user_b_status["status"], "away");
+    assert_eq!(user_b_status["dnd_end_time"], 0);
+    assert!(user_b_status.get("text").is_none());
+    assert!(user_b_status.get("emoji").is_none());
+    assert!(user_b_status.get("expires_at").is_none());
 
     let wrapped_res = app
         .api_client
@@ -229,7 +235,7 @@ async fn custom_status_me_routes_are_supported_and_scoped() {
     let org_id = insert_org(&app, "Custom Status Me Org").await;
     let (token_a, user_a) =
         register_and_login(&app, org_id, "custom_me_a", "custom_me_a@example.com").await;
-    let (token_b, _user_b) =
+    let (token_b, user_b) =
         register_and_login(&app, org_id, "custom_me_b", "custom_me_b@example.com").await;
 
     let put_me = app
@@ -249,7 +255,92 @@ async fn custom_status_me_routes_are_supported_and_scoped() {
         .json::<serde_json::Value>()
         .await
         .expect("custom status response should be json");
-    assert_eq!(put_body["text"], "Focus mode");
+    assert_eq!(put_body, serde_json::json!({"status": "OK"}));
+
+    let me = app
+        .api_client
+        .get(format!("{}/api/v4/users/me", app.address))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .send()
+        .await
+        .expect("get me should succeed")
+        .json::<serde_json::Value>()
+        .await
+        .expect("me should be json");
+    let custom_raw = me["props"]["customStatus"]
+        .as_str()
+        .expect("customStatus should be a JSON string");
+    let custom: serde_json::Value =
+        serde_json::from_str(custom_raw).expect("customStatus should deserialize");
+    assert_eq!(custom.as_object().expect("object").len(), 4);
+    assert_eq!(custom["emoji"], ":coffee:");
+    assert_eq!(custom["text"], "Focus mode");
+    assert_eq!(custom["duration"], "");
+    assert_eq!(custom["expires_at"], "0001-01-01T00:00:00Z");
+
+    for (path, body) in [
+        ("me/status", serde_json::json!({})),
+        (
+            "me/status",
+            serde_json::json!({"user_id": encode_mm_id(user_b), "status": "away"}),
+        ),
+        (
+            "me/status/custom",
+            serde_json::json!({"emoji": "", "text": ""}),
+        ),
+        (
+            "me/status/custom",
+            serde_json::json!({"emoji": ":x:", "text": "bad", "duration": "forever"}),
+        ),
+        (
+            "me/status/custom",
+            serde_json::json!({"emoji": ":x:", "text": "bad", "duration": "date_and_time"}),
+        ),
+        (
+            "me/status/custom",
+            serde_json::json!({"emoji": ":x:", "text": "bad", "duration": "one_hour"}),
+        ),
+    ] {
+        let res = app
+            .api_client
+            .put(format!("{}/api/v4/users/{}", app.address, path))
+            .header("Authorization", format!("Bearer {token_a}"))
+            .json(&body)
+            .send()
+            .await
+            .expect("invalid status update request should be sent");
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "body: {body}");
+    }
+
+    let set_dnd = app
+        .api_client
+        .put(format!("{}/api/v4/users/me/status", app.address))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .json(&serde_json::json!({"status": "dnd"}))
+        .send()
+        .await
+        .expect("set dnd baseline should be sent");
+    assert_eq!(set_dnd.status(), StatusCode::OK);
+
+    let invalid_combined = app
+        .api_client
+        .put(format!("{}/api/v4/users/me/status", app.address))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .json(&serde_json::json!({
+            "status": "away",
+            "emoji": ":x:",
+            "text": "x",
+            "duration": "forever"
+        }))
+        .send()
+        .await
+        .expect("invalid combined status update should be sent");
+    assert_eq!(invalid_combined.status(), StatusCode::BAD_REQUEST);
+    let stored = poll_my_status(&app, &token_a, Duration::from_secs(2)).await;
+    assert_eq!(
+        stored["status"], "dnd",
+        "invalid combined update must not persist presence"
+    );
 
     let get_recent = app
         .api_client
@@ -402,7 +493,13 @@ async fn reconnect_snapshot_includes_rich_custom_status_fields() {
         .send()
         .await
         .expect("direct channel creation should succeed");
-    assert_eq!(direct_channel.status(), StatusCode::OK);
+    assert_eq!(direct_channel.status(), StatusCode::CREATED);
+    let direct_body = direct_channel
+        .json::<serde_json::Value>()
+        .await
+        .expect("direct channel body should be json");
+    assert_eq!(direct_body["type"], "D");
+    assert_eq!(direct_body["team_id"], "");
 
     let set_status = app
         .api_client

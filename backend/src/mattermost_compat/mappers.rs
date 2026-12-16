@@ -6,7 +6,7 @@ use crate::models::{
     team::{Team, TeamMember},
     user::User,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 fn post_type_from_props(props: &serde_json::Value) -> String {
@@ -35,9 +35,54 @@ pub(crate) fn edit_history_from_props(props: &serde_json::Value) -> Vec<mm::Post
     serde_json::from_value::<Vec<mm::PostEdit>>(entries.clone()).unwrap_or_default()
 }
 
+fn custom_status_props(user: &User) -> serde_json::Value {
+    let rfc = |t: Option<chrono::DateTime<chrono::Utc>>| {
+        t.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+            .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_string())
+    };
+    if user
+        .status_expires_at
+        .is_some_and(|t| t <= chrono::Utc::now())
+    {
+        return json!({});
+    }
+    let meta = user.custom_status.as_ref().and_then(Value::as_object);
+    let field = |key: &str| {
+        meta.and_then(|m| m.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let mut emoji = field("emoji").to_string();
+    let mut text = field("text").to_string();
+    let duration = match field("duration") {
+        "dont_clear" => "",
+        "custom_date_time" => "date_and_time",
+        d => d,
+    };
+    let expires_at = match field("expires_at") {
+        "" | "0001-01-01T00:00:00Z" => rfc(user.status_expires_at),
+        e => e.to_string(),
+    };
+    if emoji.is_empty() && text.is_empty() {
+        emoji = user.status_emoji.clone().unwrap_or_default();
+        text = user.status_text.clone().unwrap_or_default();
+    }
+    if emoji.is_empty() && text.is_empty() {
+        return json!({});
+    }
+    let status = json!({
+        "emoji": emoji,
+        "text": text,
+        "duration": duration,
+        "expires_at": expires_at,
+    });
+    json!({ "customStatus": status.to_string() })
+}
+
 impl From<User> for mm::User {
     fn from(user: User) -> Self {
         let is_deleted = user.deleted_at.is_some();
+        let props = custom_status_props(&user);
         let tz = user
             .timezone
             .as_deref()
@@ -79,7 +124,7 @@ impl From<User> for mm::User {
             roles: map_system_role(&user.role),
             locale: "en".to_string(),
             notify_props: user.notify_props.clone(),
-            props: json!({}),
+            props,
             last_password_update: 0,
             last_picture_update: 0,
             failed_attempts: 0,
@@ -170,7 +215,10 @@ impl From<Channel> for mm::Channel {
                 .deleted_at
                 .map(|t| t.timestamp_millis())
                 .unwrap_or(0),
-            team_id: encode_mm_id(channel.team_id),
+            team_id: match channel.channel_type {
+                ChannelType::Direct | ChannelType::Group => String::new(),
+                _ => encode_mm_id(channel.team_id),
+            },
             channel_type: match channel.channel_type {
                 ChannelType::Public => "O",
                 ChannelType::Private => "P",

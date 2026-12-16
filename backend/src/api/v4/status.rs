@@ -19,7 +19,6 @@ use crate::api::AppState;
 use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
-use crate::mattermost_compat::models as mm;
 use crate::realtime::WsEnvelope;
 use crate::repositories::UserRepository;
 use crate::services::presence::broadcast_presence_to_audience;
@@ -51,6 +50,10 @@ pub fn router() -> Router<AppState> {
         )
 }
 
+fn status_bad_request(message: &str) -> AppError {
+    AppError::BadRequest(message.to_string())
+}
+
 /// User status response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserStatusResponse {
@@ -58,6 +61,7 @@ pub struct UserStatusResponse {
     pub status: String, // online, away, dnd, offline
     pub manual: bool,
     pub last_activity_at: i64,
+    pub dnd_end_time: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,27 +129,63 @@ impl CustomStatusDuration {
 /// Custom status request/response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomStatus {
+    #[serde(default)]
     pub emoji: String,
+    #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub duration: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, serialize_with = "ser_exp", deserialize_with = "de_exp")]
     pub expires_at: Option<DateTime<Utc>>,
+}
+
+fn ser_exp<S: serde::Serializer>(v: &Option<DateTime<Utc>>, s: S) -> Result<S::Ok, S::Error> {
+    let value = v
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+        .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_string());
+    s.serialize_str(&value)
+}
+
+fn de_exp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    let raw = Option::<String>::deserialize(d)?.filter(|v| !v.trim().is_empty());
+    let Some(raw) = raw else { return Ok(None) };
+    let parsed = DateTime::parse_from_rfc3339(&raw)
+        .map_err(serde::de::Error::custom)?
+        .with_timezone(&Utc);
+    Ok((parsed.year() > 1).then_some(parsed))
 }
 
 impl CustomStatus {
     /// Pre-save processing - truncate text and set duration if needed
     fn pre_save(&mut self) {
-        const MAX_RUNES: usize = 128;
+        const MAX_RUNES: usize = 100;
         let runes: Vec<char> = self.text.chars().collect();
         if runes.len() > MAX_RUNES {
             self.text = runes[..MAX_RUNES].iter().collect();
         }
-
-        // If duration is empty but expires_at is set, set duration to date_and_time
-        if self.duration.is_empty() && self.expires_at.is_some() {
+        if self.duration.is_empty() && self.expires_at.is_some_and(|t| t > Utc::now()) {
             self.duration = "date_and_time".to_string();
         }
+    }
+
+    fn normalize_and_validate(&mut self) -> ApiResult<()> {
+        if self.emoji.trim().is_empty() && self.text.trim().is_empty() {
+            return Err(status_bad_request("Custom status requires emoji or text"));
+        }
+        self.duration = match self.duration.as_str() {
+            "dont_clear" => String::new(),
+            "custom_date_time" => "date_and_time".to_string(),
+            "" | "thirty_minutes" | "one_hour" | "four_hours" | "today" | "this_week"
+            | "date_and_time" => self.duration.clone(),
+            _ => return Err(status_bad_request("Invalid custom status duration")),
+        };
+        let invalid_expiry = self.expires_at.is_some_and(|t| t <= Utc::now())
+            || (self.expires_at.is_none() && !self.duration.is_empty());
+        if invalid_expiry {
+            return Err(status_bad_request("Invalid custom status expiration"));
+        }
+        self.pre_save();
+        Ok(())
     }
 }
 
@@ -207,6 +247,8 @@ pub fn build_custom_status_from_update_request(
 /// Update status request (for presence status)
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateStatusRequest {
+    #[serde(default)]
+    pub user_id: Option<String>,
     pub status: String, // online, away, dnd, offline
     #[serde(default)]
     pub dnd_end_time: Option<i64>, // Unix timestamp in milliseconds for DND duration
@@ -215,6 +257,8 @@ pub struct UpdateStatusRequest {
 /// Full status update request (includes custom status)
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateMyStatusRequest {
+    #[serde(default)]
+    pub user_id: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
@@ -282,12 +326,17 @@ async fn get_user_status_by_id(
 ) -> ApiResult<Json<UserStatusResponse>> {
     let snapshot = fetch_user_status_snapshot(state, user_id).await?;
 
-    Ok(Json(UserStatusResponse {
+    Ok(Json(status_response(snapshot)))
+}
+
+fn status_response(snapshot: UserStatusSnapshot) -> UserStatusResponse {
+    UserStatusResponse {
         user_id: snapshot.user_id,
         status: snapshot.status,
         manual: snapshot.manual,
         last_activity_at: snapshot.last_activity_at,
-    }))
+        dnd_end_time: 0,
+    }
 }
 
 /// Update my status (full update including custom status)
@@ -297,36 +346,38 @@ async fn update_my_status(
     auth: MmAuthUser,
     headers: HeaderMap,
     body: Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<UserStatusResponse>> {
     let body: UpdateMyStatusRequest = parse_body(&headers, &body, "Invalid status body")?;
-    let mut should_broadcast = false;
-
-    if let Some(presence) = body.status.clone().or(body.presence.clone()) {
+    if let Some(ref raw_user_id) = body.user_id {
+        let parsed =
+            parse_mm_or_uuid(raw_user_id).ok_or_else(|| status_bad_request("Invalid user ID"))?;
+        if parsed != auth.user_id {
+            return Err(status_bad_request("user_id does not match current user"));
+        }
+    }
+    let update_custom = should_update_custom_status(&body);
+    let mut custom_status = None;
+    if update_custom {
+        let mut cs = build_custom_status_from_update_request(&body);
+        if let Some(ref mut cs) = cs {
+            cs.normalize_and_validate()?;
+        }
+        custom_status = Some(cs);
+    }
+    let presence = body.status.clone().or(body.presence.clone());
+    if presence.is_none() && !update_custom {
+        return Err(status_bad_request("Invalid status body"));
+    }
+    if let Some(presence) = presence {
         let dnd_end_time = body.dnd_end_time;
-        let _ = update_user_status_internal(&state, auth.user_id, presence, dnd_end_time, false)
-            .await?;
-        should_broadcast = true;
+        update_user_status_internal(&state, auth.user_id, presence, dnd_end_time, false).await?;
     }
-
-    if should_update_custom_status(&body) {
-        let custom_status = build_custom_status_from_update_request(&body);
+    if let Some(custom_status) = custom_status {
         update_custom_status_internal(&state, auth.user_id, custom_status, false).await?;
-        should_broadcast = true;
     }
-
-    if should_broadcast {
-        broadcast_status_change(&state, auth.user_id).await?;
-    }
-
+    broadcast_status_change(&state, auth.user_id).await?;
     let snapshot = fetch_user_status_snapshot(&state, auth.user_id).await?;
-
-    Ok(Json(serde_json::json!({
-        "user_id": snapshot.user_id,
-        "status": snapshot.status,
-        "text": snapshot.text,
-        "emoji": snapshot.emoji,
-        "expires_at": snapshot.expires_at,
-    })))
+    Ok(Json(status_response(snapshot)))
 }
 
 /// Update user status
@@ -337,9 +388,9 @@ async fn update_user_status(
     Path(user_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> ApiResult<Json<serde_json::Value>> {
-    let target_user_id = parse_mm_or_uuid(&user_id)
-        .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?;
+) -> ApiResult<Json<UserStatusResponse>> {
+    let target_user_id =
+        parse_mm_or_uuid(&user_id).ok_or_else(|| status_bad_request("Invalid user ID"))?;
 
     // Users can only update their own status unless admin
     if target_user_id != auth.user_id && !auth.has_permission(&permissions::SYSTEM_MANAGE) {
@@ -349,7 +400,16 @@ async fn update_user_status(
     }
 
     let req: UpdateStatusRequest = parse_body(&headers, &body, "Invalid status body")?;
-    update_user_status_internal(&state, target_user_id, req.status, req.dnd_end_time, true).await
+    if let Some(ref raw_user_id) = req.user_id {
+        let parsed =
+            parse_mm_or_uuid(raw_user_id).ok_or_else(|| status_bad_request("Invalid user ID"))?;
+        if parsed != target_user_id {
+            return Err(status_bad_request("user_id does not match target user"));
+        }
+    }
+    update_user_status_internal(&state, target_user_id, req.status, req.dnd_end_time, true).await?;
+    let snapshot = fetch_user_status_snapshot(&state, target_user_id).await?;
+    Ok(Json(status_response(snapshot)))
 }
 
 /// Internal: Update user presence status
@@ -359,11 +419,11 @@ async fn update_user_status_internal(
     status: String,
     _dnd_end_time: Option<i64>,
     broadcast: bool,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<()> {
     // Validate status
     let valid_statuses = ["online", "away", "dnd", "offline"];
     if !valid_statuses.contains(&status.as_str()) {
-        return Err(AppError::Validation(format!(
+        return Err(status_bad_request(&format!(
             "Invalid status: {}. Must be one of: online, away, dnd, offline",
             status
         )));
@@ -382,7 +442,7 @@ async fn update_user_status_internal(
         broadcast_status_change(state, user_id).await?;
     }
 
-    Ok(Json(serde_json::json!({"status": status})))
+    Ok(())
 }
 
 /// Internal: Update custom status
@@ -395,12 +455,7 @@ pub async fn update_custom_status_internal(
     let repo = UserRepository::new(&state.db);
 
     let (text, emoji, expires_at, json_status) = if let Some(ref cs) = custom_status {
-        let json = serde_json::json!({
-            "emoji": cs.emoji,
-            "text": cs.text,
-            "duration": cs.duration,
-            "expires_at": cs.expires_at.map(|t| t.to_rfc3339()),
-        });
+        let json = serde_json::to_value(cs).map_err(|e| AppError::Internal(e.to_string()))?;
         (
             Some(cs.text.as_str()),
             Some(cs.emoji.as_str()),
@@ -450,8 +505,8 @@ async fn add_to_recent_custom_statuses(
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default();
 
-    // Remove duplicate if exists
-    recent.retain(|s| !(s.emoji == custom_status.emoji && s.text == custom_status.text));
+    // Remove duplicate by text (Mattermost RecentCustomStatuses.Add semantics)
+    recent.retain(|s| s.text != custom_status.text);
 
     // Add new status at the beginning
     recent.insert(0, custom_status.clone());
@@ -474,7 +529,8 @@ async fn update_user_custom_status(
     State(state): State<AppState>,
     auth: MmAuthUser,
     Path(user_id): Path<String>,
-    Json(body): Json<CustomStatus>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> ApiResult<Json<serde_json::Value>> {
     let target_user_id = resolve_status_target_user_id(&user_id, &auth)?;
 
@@ -485,32 +541,14 @@ async fn update_user_custom_status(
         ));
     }
 
-    let mut custom_status = body;
+    let mut custom_status: CustomStatus =
+        parse_body(&headers, &body, "Invalid custom status body")?;
+    custom_status.normalize_and_validate()?;
+    update_custom_status_internal(&state, target_user_id, Some(custom_status), true).await?;
 
-    // Parse duration and calculate expires_at
-    let duration_enum = match custom_status.duration.as_str() {
-        "thirty_minutes" => Some(CustomStatusDuration::ThirtyMinutes),
-        "one_hour" => Some(CustomStatusDuration::OneHour),
-        "four_hours" => Some(CustomStatusDuration::FourHours),
-        "today" => Some(CustomStatusDuration::Today),
-        "this_week" => Some(CustomStatusDuration::ThisWeek),
-        "date_and_time" | "custom_date_time" => Some(CustomStatusDuration::DateAndTime),
-        "" | "dont_clear" => Some(CustomStatusDuration::DontClear),
-        _ => None,
-    };
-
-    if let Some(dur) = duration_enum {
-        custom_status.expires_at = dur.to_expires_at(custom_status.expires_at);
-        if custom_status.expires_at.is_some() && custom_status.duration.is_empty() {
-            custom_status.duration = "date_and_time".to_string();
-        }
-    }
-
-    custom_status.pre_save();
-    update_custom_status_internal(&state, target_user_id, Some(custom_status.clone()), true)
-        .await?;
-
-    Ok(Json(serde_json::json!(custom_status)))
+    let mut ok = serde_json::Map::new();
+    ok.insert("status".to_string(), "OK".into());
+    Ok(Json(serde_json::Value::Object(ok)))
 }
 
 /// Clear user's custom status
@@ -611,7 +649,7 @@ async fn get_statuses_by_ids(
     _auth: MmAuthUser,
     headers: HeaderMap,
     body: Bytes,
-) -> ApiResult<Json<Vec<mm::Status>>> {
+) -> ApiResult<Json<Vec<UserStatusResponse>>> {
     let input: BulkStatusRequestCompat = parse_body(&headers, &body, "Invalid user_ids")?;
     let user_ids_raw = input.into_user_ids();
 
@@ -634,7 +672,7 @@ async fn get_statuses_by_ids(
 
     let result = statuses
         .into_iter()
-        .map(|(user_id, status, manual, last_login)| mm::Status {
+        .map(|(user_id, status, manual, last_login)| UserStatusResponse {
             user_id: encode_mm_id(user_id),
             status: if status.is_empty() {
                 "offline".to_string()
@@ -643,6 +681,7 @@ async fn get_statuses_by_ids(
             },
             manual,
             last_activity_at: last_login.map(|t| t.timestamp_millis()).unwrap_or(0),
+            dnd_end_time: 0,
         })
         .collect();
 
@@ -747,6 +786,7 @@ pub async fn broadcast_status_change(state: &AppState, user_id: Uuid) -> ApiResu
             "status": snapshot.status,
             "manual": snapshot.manual,
             "last_activity_at": snapshot.last_activity_at,
+            "dnd_end_time": 0,
             "text": snapshot.text,
             "emoji": snapshot.emoji,
             "expires_at": snapshot.expires_at,

@@ -250,7 +250,7 @@ async fn create_direct_channel(app: &TestApp, caller: &Session, other: Uuid) -> 
         .send()
         .await
         .expect("direct channel creation failed");
-    assert_eq!(StatusCode::OK, response.status());
+    assert_eq!(StatusCode::CREATED, response.status());
     let body: Value = response
         .json()
         .await

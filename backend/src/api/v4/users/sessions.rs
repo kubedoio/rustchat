@@ -178,14 +178,32 @@ pub struct RevokeSessionRequest {
     pub session_id: String,
 }
 
-fn session_json(session: UserSession) -> serde_json::Value {
+fn session_json(session: UserSession, roles: &str) -> serde_json::Value {
+    let props = session.props;
+    let props = if props.is_object() {
+        props
+    } else {
+        serde_json::json!({})
+    };
+    let device_id = props
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     serde_json::json!({
         "id": encode_mm_id(session.id),
-        "user_id": encode_mm_id(session.user_id),
+        "token": "",
         "create_at": session.created_at.timestamp_millis(),
         "expires_at": session.expires_at.timestamp_millis(),
         "last_activity_at": session.last_activity_at.timestamp_millis(),
-        "props": session.props,
+        "user_id": encode_mm_id(session.user_id),
+        "device_id": device_id,
+        "voip_device_id": "",
+        "roles": roles,
+        "is_oauth": false,
+        "expired_notify": false,
+        "props": props,
+        "team_members": [],
+        "local": false,
     })
 }
 
@@ -236,7 +254,17 @@ async fn list_sessions_for(
         .list_active_for_user(user_id)
         .await
         .map_err(session_storage_unavailable)?;
-    Ok(Json(sessions.into_iter().map(session_json).collect()))
+    let user = UserRepository::new(&state.db)
+        .get_by_id(user_id)
+        .await
+        .map_err(session_storage_unavailable)?
+        .ok_or(AppError::UserNotFound)?;
+    let roles = crate::mattermost_compat::mappers::map_system_role(&user.role);
+    let sessions = sessions
+        .into_iter()
+        .map(|session| session_json(session, &roles))
+        .collect();
+    Ok(Json(sessions))
 }
 
 async fn record_session_audit(
