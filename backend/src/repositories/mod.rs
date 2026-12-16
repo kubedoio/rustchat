@@ -17,6 +17,7 @@ pub mod integration_repository;
 pub mod knowledge_repository;
 pub mod oauth_repository;
 pub mod playbook_repository;
+pub mod post_cursor;
 pub mod post_repository;
 pub mod session_repository;
 pub mod system_repository;

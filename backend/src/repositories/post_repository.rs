@@ -101,7 +101,7 @@ pub struct ThreadSnapshotRow {
 /// Repository for post-related database operations
 #[derive(Debug, Clone)]
 pub struct PostRepository {
-    db: PgPool,
+    pub(super) db: PgPool,
 }
 
 impl PostRepository {
@@ -111,7 +111,7 @@ impl PostRepository {
     }
 
     /// Common SELECT columns for post queries with user JOIN
-    const POST_COLUMNS: &'static str = r#"
+    pub(super) const POST_COLUMNS: &'static str = r#"
         p.id, p.channel_id, p.user_id, p.root_post_id, p.message,
         COALESCE(p.props, '{}'::jsonb) as props,
         COALESCE(p.file_ids, '{}'::uuid[]) as file_ids,
@@ -293,76 +293,6 @@ impl PostRepository {
         .bind(channel_id)
         .bind(since)
         .bind(limit)
-        .fetch_all(&self.db)
-        .await?;
-
-        Ok(rows.into_iter().map(Into::into).collect())
-    }
-
-    /// List posts before a post cursor with pagination
-    ///
-    /// Used for infinite scroll "load older messages" functionality.
-    /// Returns posts before `(before, before_seq)` ordered newest first,
-    /// using the monotonic `seq` column to break same-timestamp ties.
-    pub async fn list_before(
-        &self,
-        channel_id: Uuid,
-        before: DateTime<Utc>,
-        before_seq: i64,
-        limit: i64,
-    ) -> ApiResult<Vec<PostWithUser>> {
-        let rows = sqlx::query_as::<_, PostWithUserRow>(&format!(
-            r#"
-                SELECT {}
-                FROM posts p
-                LEFT JOIN users u ON p.user_id = u.id
-                WHERE p.channel_id = $1
-                  AND p.deleted_at IS NULL
-                  AND (p.created_at < $2 OR (p.created_at = $2 AND p.seq < $4))
-                ORDER BY p.created_at DESC, p.seq DESC
-                LIMIT $3
-                "#,
-            Self::POST_COLUMNS
-        ))
-        .bind(channel_id)
-        .bind(before)
-        .bind(limit)
-        .bind(before_seq)
-        .fetch_all(&self.db)
-        .await?;
-
-        Ok(rows.into_iter().map(Into::into).collect())
-    }
-
-    /// List posts after a post cursor with pagination
-    ///
-    /// Used for "load newer messages" functionality.
-    /// Returns posts after `(after, after_seq)` ordered oldest first,
-    /// using the monotonic `seq` column to break same-timestamp ties.
-    pub async fn list_after(
-        &self,
-        channel_id: Uuid,
-        after: DateTime<Utc>,
-        after_seq: i64,
-        limit: i64,
-    ) -> ApiResult<Vec<PostWithUser>> {
-        let rows = sqlx::query_as::<_, PostWithUserRow>(&format!(
-            r#"
-                SELECT {}
-                FROM posts p
-                LEFT JOIN users u ON p.user_id = u.id
-                WHERE p.channel_id = $1
-                  AND p.deleted_at IS NULL
-                  AND (p.created_at > $2 OR (p.created_at = $2 AND p.seq > $4))
-                ORDER BY p.created_at ASC, p.seq ASC
-                LIMIT $3
-                "#,
-            Self::POST_COLUMNS
-        ))
-        .bind(channel_id)
-        .bind(after)
-        .bind(limit)
-        .bind(after_seq)
         .fetch_all(&self.db)
         .await?;
 
@@ -1469,22 +1399,6 @@ impl PostRepository {
         Ok(created_at)
     }
 
-    /// Get the `(created_at, seq)` cursor for a visible post in a channel.
-    pub async fn get_post_cursor(
-        &self,
-        channel_id: Uuid,
-        post_id: Uuid,
-    ) -> ApiResult<Option<(DateTime<Utc>, i64)>> {
-        let cursor = sqlx::query_as(
-            "SELECT created_at, seq FROM posts WHERE id = $1 AND channel_id = $2 AND deleted_at IS NULL",
-        )
-        .bind(post_id)
-        .bind(channel_id)
-        .fetch_optional(&self.db)
-        .await?;
-        Ok(cursor)
-    }
-
     /// Get the created_at timestamp of a post within a thread
     pub async fn get_post_created_at_in_thread(
         &self,
@@ -2476,7 +2390,7 @@ impl PostRepository {
 /// This struct maps directly to the SQL query results. We use this as an
 /// intermediate to handle the Option<> wrapping that comes from LEFT JOIN.
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct PostWithUserRow {
+pub(super) struct PostWithUserRow {
     // Post fields
     pub id: Uuid,
     pub channel_id: Uuid,
