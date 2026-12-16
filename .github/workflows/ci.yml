@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
   workflow_dispatch:
     inputs:
       runner:
@@ -30,19 +31,37 @@ jobs:
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      frontend: ${{ steps.filter.outputs.frontend }}
-      docker: ${{ steps.filter.outputs.docker }}
-      push-proxy: ${{ steps.filter.outputs.push-proxy }}
-      scripts: ${{ steps.filter.outputs.scripts }}
-      migrations: ${{ steps.filter.outputs.migrations }}
-      backup: ${{ steps.filter.outputs.backup }}
-      upgrade: ${{ steps.filter.outputs.upgrade }}
+      backend: ${{ steps.merge_group_filter.outputs.backend || steps.filter.outputs.backend }}
+      frontend: ${{ steps.merge_group_filter.outputs.frontend || steps.filter.outputs.frontend }}
+      docker: ${{ steps.merge_group_filter.outputs.docker || steps.filter.outputs.docker }}
+      push-proxy: ${{ steps.merge_group_filter.outputs.push-proxy || steps.filter.outputs.push-proxy }}
+      scripts: ${{ steps.merge_group_filter.outputs.scripts || steps.filter.outputs.scripts }}
+      migrations: ${{ steps.merge_group_filter.outputs.migrations || steps.filter.outputs.migrations }}
+      backup: ${{ steps.merge_group_filter.outputs.backup || steps.filter.outputs.backup }}
+      upgrade: ${{ steps.merge_group_filter.outputs.upgrade || steps.filter.outputs.upgrade }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # Merge queue groups are ephemeral merged commits: path filters have no
+      # PR base to diff against, so treat every area as changed.
+      - name: Mark all areas changed for merge queue
+        id: merge_group_filter
+        if: github.event_name == 'merge_group'
+        run: |
+          {
+            echo "backend=true"
+            echo "frontend=true"
+            echo "docker=true"
+            echo "push-proxy=true"
+            echo "scripts=true"
+            echo "migrations=true"
+            echo "backup=true"
+            echo "upgrade=true"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
+        if: github.event_name != 'merge_group'
         with:
           filters: |
             backend:
@@ -829,7 +848,7 @@ jobs:
   upgrade-rehearsal:
     name: Upgrade Rehearsal
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.upgrade == 'true' }}
+    if: ${{ needs.detect-changes.outputs.upgrade == 'true' && github.event_name != 'merge_group' }}
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:

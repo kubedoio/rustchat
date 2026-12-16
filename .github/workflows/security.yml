@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
   schedule:
     - cron: "0 6 * * 1"  # Weekly Monday 6am
 
@@ -14,6 +15,9 @@ permissions:
 jobs:
   codeql:
     name: CodeQL Analysis
+    # CodeQL already ran on the PR head before enqueue; SARIF upload is
+    # unsupported on ephemeral merge_group refs.
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
