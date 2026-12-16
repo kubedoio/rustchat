@@ -11,6 +11,7 @@ import { getApiErrorMessage } from '@/core/errors/errorUtils'
 
 const auth = useAuthStore()
 const loading = ref(false)
+const loggingOutAll = ref(false)
 const error = ref('')
 const success = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -139,6 +140,20 @@ async function handleSaveStatus() {
     error.value = 'Failed to update status'
   } finally {
     loading.value = false
+  }
+}
+
+async function handleLogoutAll() {
+  if (loggingOutAll.value) return
+  loggingOutAll.value = true
+  error.value = ''
+  success.value = ''
+  try {
+    await auth.logoutAllDevices()
+  } catch (e: unknown) {
+    error.value = getApiErrorMessage(e) || 'Failed to log out of all devices'
+  } finally {
+    loggingOutAll.value = false
   }
 }
 </script>
@@ -291,6 +306,34 @@ async function handleSaveStatus() {
 
         <div class="flex justify-end">
           <BaseButton :loading="loading" @click="handleSaveStatus">Update Status</BaseButton>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sessions Section -->
+    <div :class="sectionClass">
+      <div :class="sectionHeaderClass">
+        <h4 :class="sectionTitleClass">Active Sessions</h4>
+        <p class="mt-1 text-xs text-text-3">
+          Sign out of this account on every device and browser.
+        </p>
+      </div>
+
+      <div :class="sectionBodyClass">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p :class="helperTextClass">
+            This signs out this device too and requires signing in again.
+          </p>
+          <BaseButton
+            type="button"
+            variant="danger"
+            data-testid="logout-all-button"
+            :loading="loggingOutAll"
+            :disabled="loading || loggingOutAll"
+            @click="handleLogoutAll"
+          >
+            Log out of all devices
+          </BaseButton>
         </div>
       </div>
     </div>

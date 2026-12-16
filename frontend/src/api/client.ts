@@ -34,10 +34,14 @@ const responseInterceptor = <T>(response: HttpResponse<T>): HttpResponse<T> => {
     response.data = normalizeIdsDeep(response.data) as T
   }
 
-  // Handle 401 - logout
+  // Handle 401 - end the session with an explicit reason. Only an
+  // authenticated request (token present) is treated as session expiry, so a
+  // failed credential login does not masquerade as an expired session.
   if (response.status === 401) {
     const authStore = useAuthStore()
-    authStore.logout()
+    if (authStore.token) {
+      void authStore.logout('expired')
+    }
   }
 
   return response

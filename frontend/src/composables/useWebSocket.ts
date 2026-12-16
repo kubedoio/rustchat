@@ -172,13 +172,24 @@ function clearReconnectTimer() {
   }
 }
 
-function isAuthExpiryCloseEvent(event: CloseEvent): boolean {
+function classifyTerminalAuthClose(event: CloseEvent): 'expired' | 'revoked' | null {
   const reason = (event.reason || '').toLowerCase()
-  return (
+  // 4001 session revoked, 4002 account deactivated, 4003 token version changed:
+  // all are authoritative terminal rejections and must never reconnect.
+  if (event.code === 4001 || event.code === 4002 || event.code === 4003) {
+    return 'revoked'
+  }
+  if (reason.includes('session revoked') || reason.includes('account deactivated')) {
+    return 'revoked'
+  }
+  if (
     (event.code === 1008 && reason.includes('token')) ||
     reason.includes('authentication token expired') ||
     reason.includes('token expired')
-  )
+  ) {
+    return 'expired'
+  }
+  return null
 }
 
 function normalizeWsTimestamp(value: unknown, fallback: string): string {
@@ -666,13 +677,14 @@ export function useWebSocket() {
         startCountdown()
         updateConnectionStatus()
 
-        if (isAuthExpiryCloseEvent(event)) {
+        const terminalAuthReason = classifyTerminalAuthClose(event)
+        if (terminalAuthReason) {
           clearReconnectTimer()
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
           stopStatusTimer()
-          void authStore.logout('expired')
+          void authStore.logout(terminalAuthReason)
           return
         }
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { useAuthStore } from '../../features/auth/stores/authStore'
 import AuthLayout from '../../layouts/AuthLayout.vue'
 import BaseInput from '../../components/atomic/BaseInput.vue'
@@ -12,6 +13,7 @@ import { normalizeSafeHttpUrl } from '../../utils/safeUrl'
 
 const auth = useAuthStore()
 const configStore = useConfigStore()
+const route = useRoute()
 
 const email = ref('')
 const password = ref('')
@@ -24,6 +26,39 @@ const enableSso = computed(() => configStore.config?.authentication?.enable_sso 
 const requireSso = computed(() => configStore.config?.authentication?.require_sso ?? false)
 const showSsoButtons = computed(() => enableSso.value && ssoProviders.value.length > 0)
 const showPasswordLogin = computed(() => !requireSso.value)
+
+const sessionNotice = computed(() => {
+  if (route?.query?.error === 'oauth_failed') {
+    return {
+      title: 'Single sign-on failed',
+      message: 'We could not complete single sign-on. Please try signing in again.',
+    }
+  }
+  switch (auth.logoutReason) {
+    case 'expired':
+      return {
+        title: 'Session expired',
+        message: 'Your session has expired. Please sign in again.',
+      }
+    case 'revoked':
+      return {
+        title: 'Session revoked',
+        message: 'Your session was revoked. Please sign in again.',
+      }
+    case 'logout_all':
+      return {
+        title: 'Signed out everywhere',
+        message: 'You have been signed out on all devices. Please sign in again.',
+      }
+    case 'unauthorized':
+      return {
+        title: 'Session ended',
+        message: 'Your session is no longer valid. Please sign in again.',
+      }
+    default:
+      return null
+  }
+})
 
 onMounted(async () => {
   // Load config first to check SSO settings
@@ -110,6 +145,16 @@ function getProviderIconClass(providerType: string): string {
         >
       </span>
     </template>
+
+    <div
+      v-if="sessionNotice"
+      role="alert"
+      data-testid="session-notice"
+      class="mb-5 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+    >
+      <p class="font-semibold">{{ sessionNotice.title }}</p>
+      <p class="mt-1">{{ sessionNotice.message }}</p>
+    </div>
 
     <!-- SSO Buttons -->
     <div v-if="showSsoButtons" class="mb-6">

@@ -645,6 +645,62 @@ describe('useWebSocket', () => {
     expect(ws.connectionStatus.value).toBe('reconnecting')
   })
 
+  it.each([
+    [4001, 'Session revoked'],
+    [4002, 'Account deactivated'],
+    [4003, 'Token version changed'],
+  ])(
+    'logs out as revoked and never reconnects on terminal auth close %i (%s)',
+    async (code, reason) => {
+      const ws = await useFreshWebSocket()
+      ws.connect()
+      const sock = FakeWebSocket.instances[0]!
+      openSocket(sock)
+
+      sock.emitClose(code, reason)
+
+      expect(mocks.authStore.logout).toHaveBeenCalledTimes(1)
+      expect(mocks.authStore.logout).toHaveBeenCalledWith('revoked')
+      expect(vi.getTimerCount()).toBe(0)
+      vi.advanceTimersByTime(120_000)
+      expect(FakeWebSocket.instances).toHaveLength(1)
+      expect(ws.reconnectAttempt.value).toBe(0)
+      // The token is passed as a WebSocket subprotocol, never in the URL.
+      expect(sock.url).toBe(wsBaseUrl())
+      expect(sock.url).not.toContain('test-token')
+      expect(sock.protocols).toEqual(['test-token'])
+    }
+  )
+
+  it('treats a session revoke close reason as terminal without a revoked close code', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitClose(1008, 'Session revoked')
+
+    expect(mocks.authStore.logout).toHaveBeenCalledWith('revoked')
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(120_000)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(ws.connectionStatus.value).toBe('reconnecting')
+  })
+
+  it('treats a 1008 policy close with token expiry as expired and ends the session', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitClose(1008, 'Authentication token expired')
+
+    expect(mocks.authStore.logout).toHaveBeenCalledWith('expired')
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(120_000)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+
   it('does not schedule a reconnect when the auth token is already gone at close time', async () => {
     const ws = await useFreshWebSocket()
     ws.connect()
