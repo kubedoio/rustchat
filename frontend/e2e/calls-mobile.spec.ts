@@ -97,22 +97,32 @@ async function selectMobileChannel(page: Page, channel: LiveChannel): Promise<vo
 }
 
 async function callActionViaApi(
+  state: LiveState,
   token: string,
   channelId: string,
   action: 'leave' | 'end'
 ): Promise<void> {
-  const state = loadLiveState()
   const v4Base = state.apiBase.replace(/\/api\/v1\/?$/, '/api/v4')
-  const response = await fetch(
-    `${v4Base}/plugins/com.mattermost.calls/calls/${channelId}/${action}`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+  try {
+    const response = await fetch(
+      `${v4Base}/plugins/com.mattermost.calls/calls/${channelId}/${action}`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      }
+    )
+    if (!response.ok) {
+      console.warn(`Calls cleanup ${action} failed with HTTP ${response.status}`)
     }
-  )
-  if (!response.ok) {
-    console.warn(`Calls cleanup ${action} failed with HTTP ${response.status}`)
+  } catch (error) {
+    console.warn(`Calls cleanup ${action} request failed`, error)
   }
+}
+
+async function clearActiveCallForChannel(state: LiveState, channelId: string): Promise<void> {
+  await callActionViaApi(state, state.admin.token, channelId, 'end')
+  await callActionViaApi(state, state.admin.token, channelId, 'leave')
+  await callActionViaApi(state, state.secondUser.token, channelId, 'leave')
 }
 
 let liveState: LiveState
@@ -131,6 +141,11 @@ test.describe('Mobile light calls against the live backend', () => {
     const adminFrames: string[] = []
     const secondFrames: string[] = []
     const contexts: BrowserContext[] = []
+    const channelId = liveState.channels.general.id
+
+    // Redis persists call state across backend restarts; clear any stale call
+    // so the channel renders Start audio call instead of Join active call.
+    await clearActiveCallForChannel(liveState, channelId)
 
     try {
       const admin = await openMobileContext(browser, liveState.admin.token, adminFrames, contexts)
@@ -209,12 +224,7 @@ test.describe('Mobile light calls against the live backend', () => {
         timeout: 30000,
       })
     } finally {
-      const channelId = liveState.channels.general.id
-      await Promise.allSettled([
-        callActionViaApi(liveState.admin.token, channelId, 'end'),
-        callActionViaApi(liveState.admin.token, channelId, 'leave'),
-        callActionViaApi(liveState.secondUser.token, channelId, 'leave'),
-      ])
+      await clearActiveCallForChannel(liveState, channelId)
       await Promise.allSettled(contexts.map(context => context.close()))
     }
   })
