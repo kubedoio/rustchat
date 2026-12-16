@@ -125,7 +125,8 @@ async function startPostLink(postId = 'post-1') {
 }
 async function stubWindowLocation() {
   const replaceLocation = vi.fn()
-  vi.stubGlobal('window', { location: { pathname: '/', replace: replaceLocation } })
+  const location = { pathname: '/', replace: replaceLocation }
+  vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), location })
   return replaceLocation
 }
 class FakeNotification {
@@ -318,8 +319,7 @@ it('handles WS permission, unsupported Notification, title/options, and clicks',
   equal(runtime.showDesktopNotification('title', 'body', link), null)
   useWebSocket().connect()
   expect(() => FakeSocket.instances[1]?.onmessage?.({ data: websocketPayload })).not.toThrow()
-  const assign = vi.fn()
-  const focus = vi.fn()
+  const [assign, focus] = [vi.fn(), vi.fn()]
   vi.stubGlobal('Notification', FakeNotification)
   vi.stubGlobal('window', { focus, location: { assign } })
   const notification = runtime.showDesktopNotification('title', 'body', link)
