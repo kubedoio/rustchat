@@ -12,7 +12,12 @@ import { useSingleActiveTab } from './composables/useSingleActiveTab'
 import { useUIStore } from './features/ui/stores/uiStore'
 import { useAuthStore } from './features/auth/stores/authStore'
 import { useChannelStore } from '@/features/channels/stores/channelStore'
+import { useTeamStore } from '@/features/teams/stores/teamStore'
+import { useMessageStore } from '@/features/messages/stores/messageStore'
 import { usePreferencesStore } from './features/preferences/stores/preferencesStore'
+import { channelsApi } from '@/api/channels'
+import { postsApi } from '@/api/posts'
+import { normalizeEntityId as normalizeId } from '@/utils/idCompat'
 import * as notificationDeepLink from './features/notifications/deepLink'
 import { syncCurrentDevice } from './features/notifications/deviceRegistration'
 import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
@@ -31,6 +36,8 @@ const { register } = useToast()
 const ui = useUIStore()
 const authStore = useAuthStore()
 const channelStore = useChannelStore()
+const teamStore = useTeamStore()
+const messageStore = useMessageStore()
 const preferencesStore = usePreferencesStore()
 const unreadStore = useUnreadStore()
 const configStore = useConfigStore()
@@ -56,68 +63,96 @@ function handleRefreshPage() {
 }
 
 let pendingDeepLink: notificationDeepLink.NotificationTarget | null = null
-function watchNotificationPermission() {
-  if (!navigator.permissions?.query) return
-  void navigator.permissions
-    .query({ name: 'notifications' })
-    .then(status => (status.onchange = () => void syncNotificationDevice()))
-    .catch(() => {})
-}
 async function syncNotificationDevice() {
-  if (!authStore.token || !preferencesStore.preferences) return
+  if (!authStore.token || !authStore.isAuthenticated) return
+  if (!preferencesStore.preferences) return void preferencesStore.fetchPreferences()
   const permission = typeof Notification === 'undefined' ? 'denied' : Notification.permission
-  const prefs = preferencesStore.preferences
-  await syncCurrentDevice({ token: authStore.token, preferences: prefs, permission })
+  const p = preferencesStore.preferences
+  await syncCurrentDevice({ token: authStore.token, preferences: p, permission })
 }
-
 async function applyPendingDeepLink() {
-  const target = pendingDeepLink
-  if (!target || !authStore.isAuthenticated || !channelStore.getChannelById(target.channelId))
-    return
-  pendingDeepLink = null
+  const raw = pendingDeepLink
+  const target = raw && notificationDeepLink.normalizeNotificationTarget(raw)
+  if (!target || !authStore.isAuthenticated) return
+  const channel =
+    channelStore.getChannelById(target.channelId) ??
+    (await channelsApi.get(target.channelId).catch(() => null))?.data
+  if (!channel) return
+  channelStore.addChannel(channel)
+  if (!teamStore.teams.length) await teamStore.fetchTeams()
+  if (pendingDeepLink !== raw) return
+  if (channel.team_id) teamStore.selectTeam(channel.team_id)
   channelStore.selectChannel(target.channelId)
-  if (target.postId) await notificationDeepLink.focusDeepLinkPost(target.postId)
+  if (!target.postId) return void (pendingDeepLink = null)
+  const channelId = target.channelId
+  const postId = normalizeId(target.postId) ?? target.postId
+  const ready = () => !messageStore.loading && !!messageStore.messagesByChannel[channelId]
+  for (let end = Date.now() + 10000; !ready() && Date.now() < end;)
+    await new Promise(resolve => setTimeout(resolve, 50))
+  if (!ready() || pendingDeepLink !== raw) return
+  const hasPost = messageStore.messagesByChannel[channelId]?.some(m => normalizeId(m.id) === postId)
+  if (!hasPost) {
+    const post = (await postsApi.get(postId).catch(() => null))?.data
+    if (pendingDeepLink !== raw) return
+    if (post) {
+      const rootId = normalizeId(post.root_post_id ?? (post as { root_id?: string }).root_id)
+      if (rootId) {
+        const root = (await postsApi.get(rootId).catch(() => null))?.data
+        if (pendingDeepLink !== raw) return
+        if (root) messageStore.handleNewMessage(root)
+        await messageStore.fetchThread(rootId)
+        if (pendingDeepLink !== raw) return
+        ui.openRhs('thread', rootId)
+      } else {
+        messageStore.handleNewMessage(post)
+      }
+    }
+  }
+  if (pendingDeepLink !== raw) return
+  pendingDeepLink = null
+  await notificationDeepLink.focusDeepLinkPost(postId)
 }
-
 function ingestDeepLinkTarget() {
   const fromRoute = notificationDeepLink.resolveNotificationTarget(route.fullPath)
-  const stored = notificationDeepLink.consumePendingTarget()
-  const target = fromRoute ?? stored
-  if (!target) return
-  if (!authStore.isAuthenticated) {
-    notificationDeepLink.storePendingTarget(target)
+  if (fromRoute) {
+    if (!authStore.isAuthenticated) {
+      pendingDeepLink = null
+      notificationDeepLink.storePendingTarget(fromRoute)
+      return
+    }
+    void notificationDeepLink.consumePendingTarget()
+    const sameChannel = pendingDeepLink?.channelId === fromRoute.channelId
+    if (sameChannel && pendingDeepLink?.postId === fromRoute.postId) return
+    pendingDeepLink = fromRoute
+    void applyPendingDeepLink()
     return
   }
-  const current = pendingDeepLink
-  if (current?.channelId === target.channelId && current?.postId === target.postId) return
-  pendingDeepLink = target
-  void applyPendingDeepLink()
+  pendingDeepLink = null
+  if (!authStore.isAuthenticated && route.path === '/login') return
+  const stored = notificationDeepLink.consumePendingTarget()
+  if (authStore.isAuthenticated && stored) {
+    pendingDeepLink = stored
+    void applyPendingDeepLink()
+  }
 }
-
 watch(() => route.fullPath, ingestDeepLinkTarget, { immediate: true })
 watch(
-  () => channelStore.channels.map(channel => channel.id).join(','),
-  () => void applyPendingDeepLink(),
-  { immediate: true }
-)
-watch(
   [() => authStore.isAuthenticated, () => preferencesStore.preferences],
-  ([isAuthenticated]) => {
-    if (isAuthenticated) void syncNotificationDevice()
-  },
+  ([isAuth]) => void (isAuth && syncNotificationDevice()),
   { immediate: true }
 )
-
 onMounted(async () => {
   if (toastManagerRef.value) {
     register(toastManagerRef.value)
   }
   window.addEventListener('focus', syncNotificationDevice)
-  watchNotificationPermission()
+  void navigator.permissions
+    ?.query({ name: 'notifications' })
+    .then(status => (status.onchange = () => void syncNotificationDevice()))
+    .catch(() => {})
   await configStore.fetchPublicConfig()
   configStore.initSync()
 })
-
 onUnmounted(() => window.removeEventListener('focus', syncNotificationDevice))
 
 // Connect realtime only when this tab is the active tab for the session.

@@ -1,10 +1,20 @@
 // Deep links route directly to channel/post routes and never call
 // POST /notifications/ack, which the capability manifest marks unsupported (501).
+import { normalizeEntityId } from '@/utils/idCompat'
 export type NotificationTarget = { channelId: string; postId?: string }
 const PENDING_TARGET_KEY = 'rustchat_pending_notification_target'
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
-function normalizeId(value: string | null | undefined): string | null {
-  return value && value.trim() === value && ID_PATTERN.test(value) ? value : null
+function normalizeId(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim() !== value) return null
+  const normalized = normalizeEntityId(value)
+  return normalized && ID_PATTERN.test(normalized) ? normalized : null
+}
+export function normalizeNotificationTarget(input: unknown): NotificationTarget | null {
+  const value = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  const channelId = normalizeId(value.channelId ?? value.channel_id)
+  if (!channelId) return null
+  const postId = normalizeId(value.postId ?? value.post_id)
+  return postId ? { channelId, postId } : { channelId }
 }
 export function buildNotificationTargetUrl(target: NotificationTarget): string {
   const path = `/channels/${encodeURIComponent(target.channelId)}`
@@ -13,43 +23,20 @@ export function buildNotificationTargetUrl(target: NotificationTarget): string {
 export function resolveNotificationTarget(
   location: string | { pathname: string; search?: string }
 ): NotificationTarget | null {
-  let pathname: string
-  let search = ''
-  if (typeof location === 'string') {
-    try {
-      const parsed = new URL(location, 'http://localhost')
-      pathname = parsed.pathname
-      search = parsed.search
-    } catch {
-      return null
-    }
-  } else {
-    pathname = location.pathname
-    search = location.search ?? ''
-  }
-  const params = new URLSearchParams(search)
-  const match = pathname.match(/^\/channels\/([^/]+)\/?$/)
-  let pathChannel: string | null = null
-  if (match?.[1]) {
-    try {
-      pathChannel = normalizeId(decodeURIComponent(match[1]))
-    } catch {
-      pathChannel = null
-    }
-  }
-  const channelId =
-    pathChannel ?? normalizeId(params.get('channel')) ?? normalizeId(params.get('channel_id'))
-  if (!channelId) return null
-  const postId = normalizeId(params.get('post')) ?? normalizeId(params.get('post_id')) ?? undefined
-  return postId ? { channelId, postId } : { channelId }
-}
-function sessionStorageOrNull(): Storage | null {
   try {
-    return typeof sessionStorage === 'undefined' ? null : sessionStorage
+    const parsed = typeof location === 'string' ? new URL(location, 'http://localhost') : location
+    const params = new URLSearchParams(parsed.search ?? '')
+    const match = parsed.pathname.match(/^\/channels\/([^/]+)\/?$/)
+    const raw = match?.[1] ? decodeURIComponent(match[1]) : undefined
+    return normalizeNotificationTarget({
+      channelId: normalizeId(raw) ?? params.get('channel') ?? params.get('channel_id'),
+      postId: params.get('post') ?? params.get('post_id'),
+    })
   } catch {
     return null
   }
 }
+const sessionStorageOrNull = () => (typeof sessionStorage === 'undefined' ? null : sessionStorage)
 export function storePendingTarget(target: NotificationTarget, storage = sessionStorageOrNull()) {
   try {
     storage?.setItem(PENDING_TARGET_KEY, JSON.stringify(target))
@@ -58,16 +45,10 @@ export function storePendingTarget(target: NotificationTarget, storage = session
   }
 }
 export function consumePendingTarget(storage = sessionStorageOrNull()): NotificationTarget | null {
-  if (!storage) return null
   try {
-    const raw = storage.getItem(PENDING_TARGET_KEY)
-    if (!raw) return null
-    storage.removeItem(PENDING_TARGET_KEY)
-    const parsed = JSON.parse(raw) as Partial<NotificationTarget>
-    const channelId = normalizeId(parsed.channelId)
-    if (!channelId) return null
-    const postId = normalizeId(parsed.postId)
-    return postId ? { channelId, postId } : { channelId }
+    const raw = storage?.getItem(PENDING_TARGET_KEY)
+    storage?.removeItem(PENDING_TARGET_KEY)
+    return raw ? normalizeNotificationTarget(JSON.parse(raw)) : null
   } catch {
     return null
   }
@@ -86,13 +67,14 @@ export async function focusDeepLinkPost(
   postId: string,
   options: { document?: Document; timeoutMs?: number; pollMs?: number } = {}
 ): Promise<boolean> {
-  const documentRef = options.document ?? (typeof document === 'undefined' ? null : document)
-  if (!documentRef) return false
-  const deadline = Date.now() + (options.timeoutMs ?? 10000)
-  const pollMs = options.pollMs ?? 50
+  const doc = options.document ?? (typeof document === 'undefined' ? null : document)
+  if (!doc) return false
+  const id = normalizeEntityId(postId) ?? postId
+  const deadline = Date.now() + (options.timeoutMs ?? 10000),
+    pollMs = options.pollMs ?? 50
   while (Date.now() <= deadline) {
-    const element = Array.from(documentRef.querySelectorAll<HTMLElement>('[data-message-id]')).find(
-      el => el.dataset.messageId === postId
+    const element = doc.querySelector<HTMLElement>(
+      `[data-message-id="${id}"], [data-message-id="${postId}"]`
     )
     if (element) {
       element.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
@@ -102,7 +84,6 @@ export async function focusDeepLinkPost(
       element.focus({ preventScroll: true })
       return true
     }
-    if (typeof setTimeout !== 'function') break
     await new Promise(resolve => setTimeout(resolve, pollMs))
   }
   return false

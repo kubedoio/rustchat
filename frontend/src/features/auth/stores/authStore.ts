@@ -269,9 +269,7 @@ export const useAuthStore = defineStore('authStore', () => {
     clearSelfStatusExpiryTimer()
     setLogoutReason(reason)
     try {
-      if (token.value) {
-        await detachCurrentDevice({ token: token.value })
-      }
+      if (token.value) void detachCurrentDevice({ token: token.value })
       if (reason === 'manual') {
         // Ask the backend to clear the HttpOnly MMAUTHTOKEN cookie so the
         // browser stops sending it on future requests.

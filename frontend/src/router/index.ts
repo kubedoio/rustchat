@@ -1,10 +1,7 @@
 import { log } from '@/utils/log'
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../features/auth/stores/authStore'
-import {
-  resolveNotificationTarget,
-  storePendingTarget as storePendingNotificationTarget,
-} from '../features/notifications/deepLink'
+import * as notificationDeepLink from '../features/notifications/deepLink'
 import client from '../api/client'
 
 const router = createRouter({
@@ -48,7 +45,6 @@ const router = createRouter({
     },
     {
       path: '/channels/:channelId',
-      name: 'channel',
       component: () => import('../views/main/ChannelView.vue'),
       meta: { requiresAuth: true },
     },
@@ -254,8 +250,8 @@ router.beforeEach(async (to, _from, next) => {
   )
 
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
-    const target = resolveNotificationTarget(to.fullPath)
-    if (target) storePendingNotificationTarget(target)
+    const target = notificationDeepLink.resolveNotificationTarget(to.fullPath)
+    if (target) notificationDeepLink.storePendingTarget(target)
     next('/login')
   } else if (requiresAdmin && !isAdmin) {
     next('/') // Redirect non-admins to home

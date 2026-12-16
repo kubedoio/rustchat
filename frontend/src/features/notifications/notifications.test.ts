@@ -12,6 +12,7 @@ import {
   buildNotificationTargetUrl,
   consumePendingTarget as consumePendingNotificationTarget,
   focusDeepLinkPost,
+  normalizeNotificationTarget,
   resolveNotificationTarget,
   showDesktopNotification,
   storePendingTarget as storePendingNotificationTarget,
@@ -51,14 +52,15 @@ describe('notification device registration', () => {
     const first = getOrCreateDeviceId(storage)
     const second = getOrCreateDeviceId(storage)
 
-    expect(first).toMatch(/^web:/)
+    expect(first).toMatch(/^web-/)
+    expect(first).not.toContain(':')
     expect(second).toBe(first)
     expect(storage.getItem(WEB_DEVICE_ID_KEY)).toBe(first)
   })
 
   it('attaches via POST with the expected payload and auth header', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(fakeResponse())
-    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web:test-device-1' })
+    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web-test-device-1' })
 
     const result = await attachCurrentDevice({
       token: 'synthetic-unit-token',
@@ -78,7 +80,7 @@ describe('notification device registration', () => {
       },
     })
     expect(JSON.parse(init.body as string)).toEqual({
-      device_id: 'web:test-device-1',
+      device_id: 'web-test-device-1',
       platform: 'web',
     })
     expect(init.body as string).not.toContain('synthetic-unit-token')
@@ -86,7 +88,7 @@ describe('notification device registration', () => {
 
   it('detaches via DELETE with the device id body', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(fakeResponse())
-    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web:test-device-2' })
+    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web-test-device-2' })
 
     const result = await detachCurrentDevice({
       token: 'synthetic-unit-token',
@@ -98,7 +100,7 @@ describe('notification device registration', () => {
     const [url, init] = fetchImpl.mock.calls[0]!
     expect(url).toBe('/api/v4/users/sessions/device')
     expect(init.method).toBe('DELETE')
-    expect(JSON.parse(init.body as string)).toEqual({ device_id: 'web:test-device-2' })
+    expect(JSON.parse(init.body as string)).toEqual({ device_id: 'web-test-device-2' })
   })
 
   it('does not call the API to detach when no device id is stored', async () => {
@@ -115,7 +117,7 @@ describe('notification device registration', () => {
 
   it('swallows HTTP and network errors without logging identifiers or tokens', async () => {
     const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
-    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web:private-device' })
+    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web-private-device' })
     const token = 'synthetic-unit-token'
     const httpFetch = vi.fn().mockResolvedValue(fakeResponse(false, 503))
     const networkFetch = vi.fn().mockRejectedValue(new TypeError('network down'))
@@ -129,14 +131,40 @@ describe('notification device registration', () => {
 
     expect(warn).toHaveBeenCalledTimes(2)
     const logged = JSON.stringify(warn.mock.calls)
-    expect(logged).not.toContain('web:private-device')
+    expect(logged).not.toContain('web-private-device')
     expect(logged).not.toContain(token)
     expect(warn.mock.calls[0]![1]).toEqual({ action: 'register', status: 503 })
     expect(warn.mock.calls[1]![1]).toEqual({ action: 'detach', errorName: 'TypeError' })
   })
 
+  it('bounds slow device requests and aborts them safely', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web-timeout-device' })
+    let signal: AbortSignal | undefined
+    const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
+      signal = init?.signal ?? undefined
+      return new Promise<Response>(() => {})
+    })
+    const options = {
+      token: 'synthetic-unit-token',
+      storage,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 5,
+    }
+
+    await expect(detachCurrentDevice(options)).resolves.toBe(false)
+    expect(signal?.aborted).toBe(true)
+
+    vi.stubGlobal('AbortController', undefined)
+    await expect(detachCurrentDevice(options)).resolves.toBe(false)
+    expect(warn).toHaveBeenCalledWith('Device registration failed', {
+      action: 'detach',
+      errorName: 'Error',
+    })
+  })
+
   it('syncs attach/detach from preferences and permission state', async () => {
-    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web:test-device-3' })
+    const storage = fakeStorage({ [WEB_DEVICE_ID_KEY]: 'web-test-device-3' })
     const fetchImpl = vi.fn().mockResolvedValue(fakeResponse())
     const options = {
       token: 'synthetic-unit-token',
@@ -206,6 +234,10 @@ describe('notification deep links', () => {
     })
     expect(resolveNotificationTarget('/notifications/ack')).toBeNull()
     expect(resolveNotificationTarget('/channels/%20bad?post=post-1')).toBeNull()
+    expect(resolveNotificationTarget('/channels/%20bad?channel=channel-5&post=post-5')).toEqual({
+      channelId: 'channel-5',
+      postId: 'post-5',
+    })
   })
 
   it('stores and consumes a pending target once', () => {
@@ -217,6 +249,24 @@ describe('notification deep links', () => {
       postId: 'post-1',
     })
     expect(consumePendingNotificationTarget(storage)).toBeNull()
+  })
+
+  it('normalizes backend Mattermost-encoded channel and post ids', () => {
+    const channel = 'nretnretnfytdyetnretnretnr'
+    const post = 'retnretnrjbnfytnretnretnre'
+    expect(normalizeNotificationTarget({ channelId: channel, postId: post })).toEqual({
+      channelId: '11111111-1111-4111-8111-111111111111',
+      postId: '22222222-2222-4222-8222-222222222222',
+    })
+    expect(normalizeNotificationTarget({ channel_id: channel, post_id: post })).toEqual({
+      channelId: '11111111-1111-4111-8111-111111111111',
+      postId: '22222222-2222-4222-8222-222222222222',
+    })
+    expect(resolveNotificationTarget(`/channels/${channel}?post=${post}`)).toEqual({
+      channelId: '11111111-1111-4111-8111-111111111111',
+      postId: '22222222-2222-4222-8222-222222222222',
+    })
+    expect(normalizeNotificationTarget({ channelId: 'not valid' })).toBeNull()
   })
 
   it('ignores malformed pending targets', () => {
