@@ -138,7 +138,7 @@ async function ensureMobileLogoutAllUser(state: LiveState): Promise<{
   const credentials = {
     username: 'e2emobile',
     email: 'e2e-mobile@example.test',
-    password: 'liveCredentials().secondUser.password',
+    password: liveCredentials().secondUser.password,
     display_name: 'Mobile Session',
   }
   const register = await fetch(`${state.apiBase}/auth/register`, {
