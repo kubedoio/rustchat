@@ -3,7 +3,7 @@
 
 use reqwest::StatusCode;
 use rustchat::mattermost_compat::id::encode_mm_id;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::harness::{
     add_channel_member, add_team_member, assert_no_extra_top_level_keys, assert_shape,
@@ -30,6 +30,44 @@ async fn fetch_array(app: &TestApp, path: &str, token: &str) -> Value {
         .unwrap_or_else(|err| panic!("GET {path}: {err}"));
     assert_eq!(StatusCode::OK, response.status(), "GET {path}");
     response.json().await.expect("array JSON")
+}
+
+async fn fetch_json(app: &TestApp, path: &str, token: &str) -> Value {
+    let response = app
+        .api_client
+        .get(format!("{}{}", app.address, path))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap_or_else(|err| panic!("GET {path}: {err}"));
+    assert_eq!(StatusCode::OK, response.status(), "GET {path}");
+    response.json().await.expect("object JSON")
+}
+
+fn assert_status_payload(fixture_status: &Value, body: &Value, path: &str) {
+    assert_shape(fixture_status, body, path);
+    assert_no_extra_top_level_keys(fixture_status, body, path);
+    let object = body.as_object().expect("status object");
+    for field in ["text", "emoji", "expires_at"] {
+        assert!(
+            !object.contains_key(field),
+            "{path}: status object must not include {field}"
+        );
+    }
+}
+
+fn custom_status_props(user: &Value, path: &str) -> Value {
+    let props = user["props"].as_object().expect("props is an object");
+    let raw = props
+        .get("customStatus")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{path}: props.customStatus is a JSON string"));
+    let parsed: Value =
+        serde_json::from_str(raw).unwrap_or_else(|err| panic!("{path}: customStatus JSON: {err}"));
+    let custom_fixture = fixture("mobile.json", "custom_status_response");
+    assert_shape(&custom_fixture, &parsed, path);
+    assert_no_extra_top_level_keys(&custom_fixture, &parsed, path);
+    parsed
 }
 
 #[tokio::test]
@@ -81,7 +119,12 @@ async fn j2_browse_team_and_public_private_dm_gm_channels() {
                 "channel_response",
             );
             assert_eq!(channel["type"], expected.1, "channel type for {path}");
-            assert_eq!(channel["team_id"], team_mm);
+            let expected_team = if matches!(expected.1, "D" | "G") {
+                ""
+            } else {
+                team_mm.as_str()
+            };
+            assert_eq!(channel["team_id"], expected_team, "team_id for {path}");
         }
     }
 
@@ -286,14 +329,23 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         .await
         .expect("update presence");
     assert_eq!(StatusCode::OK, set_presence.status());
+    let status_update_fixture = fixture("mobile.json", "status_update_response");
+    let status_fixture = fixture("mobile.json", "status_response");
     let set_presence_body: Value = set_presence.json().await.expect("status JSON");
+    assert_status_payload(
+        &status_update_fixture,
+        &set_presence_body,
+        "status_update_response",
+    );
+    assert_eq!(set_presence_body["user_id"], a.mm_id);
     assert_eq!(set_presence_body["status"], "away");
+    assert_eq!(set_presence_body["dnd_end_time"], 0);
 
     let rich_status = app
         .api_client
         .put(format!("{}/api/v4/users/me/status", app.address))
         .bearer_auth(&token_a)
-        .json(&serde_json::json!({
+        .json(&json!({
             "status": "away",
             "text": "On call",
             "emoji": ":phone:",
@@ -304,36 +356,21 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         .expect("update status with custom text");
     assert_eq!(StatusCode::OK, rich_status.status());
     let rich_body: Value = rich_status.json().await.expect("status JSON");
-    let status_update_fixture = fixture("mobile.json", "status_update_response");
-    assert_no_extra_top_level_keys(&status_update_fixture, &rich_body, "rich_status_update");
+    assert_status_payload(&status_update_fixture, &rich_body, "rich_status_update");
     assert_eq!(rich_body["user_id"], a.mm_id);
     assert_eq!(rich_body["status"], "away");
-    assert_eq!(rich_body["text"], "On call");
-    assert_eq!(rich_body["emoji"], ":phone:");
-    assert!(rich_body["expires_at"].is_null());
+    assert_eq!(rich_body["dnd_end_time"], 0);
 
-    // GET /users/me/status and POST /users/status/ids intentionally expose the
-    // Mattermost status/manual fields only. Assert custom status through the
-    // PUT /users/me/status snapshot response contract instead.
-    let rich_snapshot = app
-        .api_client
-        .put(format!("{}/api/v4/users/me/status", app.address))
-        .bearer_auth(&token_a)
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .expect("read status snapshot");
-    assert_eq!(StatusCode::OK, rich_snapshot.status());
-    let rich_snapshot_body: Value = rich_snapshot.json().await.expect("snapshot JSON");
-    assert_no_extra_top_level_keys(
-        &status_update_fixture,
-        &rich_snapshot_body,
-        "rich_status_snapshot",
-    );
-    assert_eq!(rich_snapshot_body["status"], "away");
-    assert_eq!(rich_snapshot_body["text"], "On call");
-    assert_eq!(rich_snapshot_body["emoji"], ":phone:");
-    assert!(rich_snapshot_body["expires_at"].is_null());
+    // Custom status is exposed on user profiles via props.customStatus.
+    let me_body = fetch_json(&app, "/api/v4/users/me", &token_a).await;
+    let me_custom = custom_status_props(&me_body, "GET /users/me");
+    assert_eq!(me_custom["emoji"], ":phone:");
+    assert_eq!(me_custom["text"], "On call");
+    assert_eq!(me_custom["duration"], "");
+    assert_eq!(me_custom["expires_at"], "0001-01-01T00:00:00Z");
+    let by_id_body = fetch_json(&app, &format!("/api/v4/users/{}", a.mm_id), &token_a).await;
+    let by_id_custom = custom_status_props(&by_id_body, "GET /users/{id}");
+    assert_eq!(me_custom, by_id_custom, "customStatus on both profiles");
 
     let my_status = app
         .api_client
@@ -344,22 +381,12 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         .expect("my status");
     assert_eq!(StatusCode::OK, my_status.status());
     let my_status_body: Value = my_status.json().await.expect("my status JSON");
-    let status_fixture = fixture("mobile.json", "status_response");
-    assert_shape(&status_fixture, &my_status_body, "status_response");
-    assert_no_extra_top_level_keys(&status_fixture, &my_status_body, "status_response");
+    assert_status_payload(&status_fixture, &my_status_body, "status_response");
     assert_eq!(my_status_body["user_id"], a.mm_id);
     assert_eq!(my_status_body["status"], "away");
     assert_eq!(my_status_body["manual"], true);
     assert!(my_status_body["last_activity_at"].as_i64().unwrap_or(0) > 0);
-    for custom_field in ["text", "emoji", "expires_at"] {
-        assert!(
-            !my_status_body
-                .as_object()
-                .expect("status object")
-                .contains_key(custom_field),
-            "GET /users/me/status stays status/manual only (contract gap for {custom_field})"
-        );
-    }
+    assert_eq!(my_status_body["dnd_end_time"], 0);
 
     let status_ids_request = filled(
         fixture("mobile.json", "status_ids_request"),
@@ -378,8 +405,8 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
     let items = statuses_body.as_array().expect("statuses array");
     assert_eq!(items.len(), 2);
     for item in items {
-        assert_shape(&status_fixture, item, "status_response");
-        assert_no_extra_top_level_keys(&status_fixture, item, "status_response");
+        assert_status_payload(&status_fixture, item, "status_response");
+        assert_eq!(item["dnd_end_time"], 0);
     }
     let a_status = items
         .iter()

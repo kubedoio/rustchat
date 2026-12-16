@@ -264,6 +264,11 @@ async fn j1_password_login_me_and_logout() {
     );
     assert_eq!(me_body["id"], user.mm_id);
     assert_eq!(me_body["username"], user.username);
+    assert_eq!(
+        me_body["props"],
+        json!({}),
+        "profile props is empty without a custom status"
+    );
 
     let logout = app
         .api_client
@@ -417,6 +422,11 @@ async fn j1_oidc_mobile_login_callback_and_code_exchange_issue_session() {
     assert_no_extra_top_level_keys(&login_fixture, &me_body, "oidc_login_response");
     assert_eq!(me_body["username"], username);
     assert_eq!(me_body["email"], email);
+    assert_eq!(
+        me_body["props"],
+        json!({}),
+        "OIDC profile props is empty without a custom status"
+    );
     assert_token_not_in("users/me body", &token, &me_body_text);
 
     let logout = app

@@ -285,6 +285,11 @@ pub async fn login_v4(app: &TestApp, user: &MobileUser) -> String {
     assert_eq!(body["username"], user.username);
     assert_eq!(body["email"], user.email);
     assert_eq!(body["email_verified"], true);
+    assert_eq!(
+        body["props"],
+        json!({}),
+        "login props is an empty object without a custom status"
+    );
     assert!(
         body["roles"]
             .as_str()
@@ -358,12 +363,21 @@ pub async fn create_channel(
         .send()
         .await
         .expect("create channel");
-    assert_eq!(StatusCode::OK, response.status(), "create channel {name}");
+    assert_eq!(
+        StatusCode::CREATED,
+        response.status(),
+        "create channel {name}"
+    );
     let body: Value = response.json().await.expect("channel JSON");
     assert_shape(
         &fixture("mobile.json", "channel_response"),
         &body,
         "channel_response",
+    );
+    assert_eq!(
+        body["team_id"],
+        encode_mm_id(team_id),
+        "channel keeps its team id"
     );
     let mm_id = body["id"]
         .as_str()
@@ -389,7 +403,7 @@ pub async fn add_channel_member(
         .send()
         .await
         .expect("add channel member");
-    assert_eq!(StatusCode::OK, response.status(), "add channel member");
+    assert_eq!(StatusCode::CREATED, response.status(), "add channel member");
     let body: Value = response.json().await.expect("channel member JSON");
     assert_shape(
         &fixture("mobile.json", "channel_member_response"),
@@ -411,13 +425,14 @@ pub async fn create_dm(app: &TestApp, token: &str, a: &MobileUser, b: &MobileUse
         .send()
         .await
         .expect("create DM channel");
-    assert_eq!(StatusCode::OK, response.status(), "create DM");
+    assert_eq!(StatusCode::CREATED, response.status(), "create DM");
     let body: Value = response.json().await.expect("DM JSON");
     assert_shape(
         &fixture("mobile.json", "channel_response"),
         &body,
         "dm_channel_response",
     );
+    assert_eq!(body["team_id"], "", "D channel has empty team_id");
     let mm_id = body["id"].as_str().expect("DM id").to_string();
     ChannelRef { mm_id }
 }
@@ -445,13 +460,14 @@ pub async fn create_group_dm(
         .send()
         .await
         .expect("create group DM");
-    assert_eq!(StatusCode::OK, response.status(), "create group DM");
+    assert_eq!(StatusCode::CREATED, response.status(), "create group DM");
     let body: Value = response.json().await.expect("GM JSON");
     assert_shape(
         &fixture("mobile.json", "channel_response"),
         &body,
         "gm_channel_response",
     );
+    assert_eq!(body["team_id"], "", "G channel has empty team_id");
     let mm_id = body["id"].as_str().expect("GM id").to_string();
     ChannelRef { mm_id }
 }

@@ -81,7 +81,8 @@
     "user_id": "01234567890123456789012345",
     "status": "online",
     "manual": false,
-    "last_activity_at": 1700000000000
+    "last_activity_at": 1700000000000,
+    "dnd_end_time": 0
   },
   "status_ids_request": ["__USER_A__", "__USER_B__"],
   "status_update_request": {
@@ -90,9 +91,9 @@
   "status_update_response": {
     "user_id": "01234567890123456789012345",
     "status": "online",
-    "text": null,
-    "emoji": null,
-    "expires_at": null
+    "manual": false,
+    "last_activity_at": 1700000000000,
+    "dnd_end_time": 0
   },
   "view_channel_request": {
     "channel_id": "__CHANNEL_ID__",
@@ -135,6 +136,9 @@
     "emoji": ":coffee:",
     "text": "Focus mode",
     "duration": "date_and_time",
-    "expires_at": "2026-01-01T00:00:00Z"
+    "expires_at": "2030-01-01T00:00:00Z"
+  },
+  "custom_status_ok_response": {
+    "status": "OK"
   }
 }

@@ -59,6 +59,50 @@ async fn login_v1(app: &TestApp, user: &MobileUser) -> String {
         .to_string()
 }
 
+fn assert_session_contract(session_fixture: &Value, session: &Value) {
+    assert_shape(session_fixture, session, "session_response");
+    assert_no_extra_top_level_keys(session_fixture, session, "session_response");
+    let object = session.as_object().expect("session object");
+    assert_eq!(
+        object.len(),
+        14,
+        "session_response has exact Mattermost session fields"
+    );
+    assert_eq!(
+        object.get("token").and_then(Value::as_str),
+        Some(""),
+        "session token is always an empty string"
+    );
+    for prohibited in ["token_hash", "token_prefix", "secret"] {
+        assert!(
+            !object.contains_key(prohibited),
+            "session response must not leak token metadata"
+        );
+    }
+    assert_eq!(
+        26,
+        session["id"].as_str().expect("session id").len(),
+        "session id is an MM-encoded 26-char id"
+    );
+    assert!(session["device_id"].is_string(), "device_id is a string");
+    assert!(
+        session["voip_device_id"].is_string(),
+        "voip_device_id is a string"
+    );
+    assert!(session["roles"].is_string(), "roles is a string");
+    assert!(session["is_oauth"].is_boolean(), "is_oauth is a boolean");
+    assert!(
+        session["expired_notify"].is_boolean(),
+        "expired_notify is a boolean"
+    );
+    assert!(session["props"].is_object(), "props is an object");
+    assert!(
+        session["team_members"].is_array(),
+        "team_members is an array"
+    );
+    assert!(session["local"].is_boolean(), "local is a boolean");
+}
+
 async fn me_status(app: &TestApp, token: &str) -> u16 {
     app.api_client
         .get(format!("{}/api/v4/users/me", app.address))
@@ -96,16 +140,10 @@ async fn j1_session_list_revoke_and_logout_all() {
     let sessions: Value = serde_json::from_str(&list_text).expect("sessions JSON");
     let items = sessions.as_array().expect("sessions array");
     assert!(items.len() >= 2, "registration plus logins are listed");
+    let session_fixture = fixture("auth.json", "session_response");
     let mut saw_b_session = false;
     for session in items {
-        let session_fixture = fixture("auth.json", "session_response");
-        assert_shape(&session_fixture, session, "session_response");
-        assert_no_extra_top_level_keys(&session_fixture, session, "session_response");
-        assert_eq!(
-            26,
-            session["id"].as_str().expect("session id").len(),
-            "session id is an MM-encoded 26-char id"
-        );
+        assert_session_contract(&session_fixture, session);
         assert_eq!(session["user_id"], user.mm_id);
         let create_at = session["create_at"].as_i64().expect("create_at");
         let expires_at = session["expires_at"].as_i64().expect("expires_at");
@@ -125,13 +163,6 @@ async fn j1_session_list_revoke_and_logout_all() {
                 "session expiry matches the token exp claim"
             );
             saw_b_session = true;
-        }
-        let object = session.as_object().expect("session object");
-        for secret in ["token", "token_hash", "token_prefix", "secret"] {
-            assert!(
-                !object.contains_key(secret),
-                "session response must not leak token metadata"
-            );
         }
     }
     assert!(saw_b_session, "v1 login session is listed");

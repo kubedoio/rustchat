@@ -37,14 +37,35 @@ Endpoints: `GET /users/me/teams`, `/users/me/teams/{team_id}/channels`,
 `/users/me/channels`, `/teams/{team_id}/channels`, channel member and unread
 endpoints, `POST /users/status/ids`.
 
-Status read note: `GET /users/me/status`, `GET /users/{user_id}/status`, and
-`POST /users/status/ids` return only `user_id`, `status`, `manual`, and
-`last_activity_at`. No v4 status GET or v4 user-profile GET returns the current
-custom status `text`/`emoji`/`expires_at`. Current fields are available via the
-`PUT /users/me/status` snapshot response, `status_change` and resume WebSocket
-payloads, and history via `GET /users/{user_id}/status/custom/recent` (legacy v1
-`GET /api/v1/users/me/status` and `GET /api/v1/users/{id}/status` include the
-fields but are outside the v4 mobile contract surface).
+Custom status is exposed on user profiles: `GET /users/me` and
+`GET /users/{user_id}` return `props["customStatus"]` as a JSON-encoded string
+with exact keys `emoji`, `text`, `duration`, and `expires_at` (RFC3339;
+`0001-01-01T00:00:00Z` when there is no expiry). When unset or expired, `props`
+is `{}` and `customStatus` is absent.
+
+Status reads and writes (`GET/PUT /users/me/status`,
+`GET/PUT /users/{user_id}/status`, `POST /users/status/ids`) return
+`{user_id,status,manual,last_activity_at,dnd_end_time}` only; they never include
+`text`, `emoji`, or `expires_at`.
+
+`PUT /users/{user_id}/status/custom` accepts
+`{emoji,text,duration,expires_at}`, validates that emoji or text is non-empty,
+accepts durations `""`, `thirty_minutes`, `one_hour`, `four_hours`, `today`,
+`this_week`, and `date_and_time` (with aliases `dont_clear` -> `""` and
+`custom_date_time` -> `date_and_time`), requires a future RFC3339 `expires_at`
+when duration is non-empty, allows empty emoji when text is set (no default
+emoji), truncates text to 100 runes, and returns `200 {"status":"OK"}`.
+`DELETE /users/{user_id}/status/custom` clears the status and returns
+`200 {"status":"OK"}`. `GET /users/{user_id}/status/custom/recent` returns
+status objects with the same four keys, deduped by text and capped at 5 entries.
+Create endpoints `POST /channels`, `POST /channels/direct`, `POST /channels/group`,
+and `POST /channels/{channel_id}/members` return `201 Created`; D/G channel
+objects report `team_id: ""` while O/P retain the team id.
+
+Session objects use the full Mattermost shape (`id`, `token`, `create_at`,
+`expires_at`, `last_activity_at`, `user_id`, `device_id`, `voip_device_id`,
+`roles`, `is_oauth`, `expired_notify`, `props`, `team_members`, `local`) with
+`token: ""`; token material is never returned.
 
 ### J3 — Read and send messages
 
@@ -112,9 +133,8 @@ Endpoints: `/websocket` with `sequence_number`, `resync_required` contract.
 
 Endpoints: `/users/{id}/preferences`,
 `PUT/DELETE /users/{user_id}/status/custom`,
-`GET /users/{user_id}/status/custom/recent`. Current custom status fields are
-verified through the `PUT /users/me/status` snapshot response and
-`status_change`/resume WebSocket payloads (see J2 status read note).
+`GET /users/{user_id}/status/custom/recent`. Current custom status is read from
+`props["customStatus"]` on `GET /users/me` and `GET /users/{user_id}` (see J2).
 
 ## 3. Non-goals
 
