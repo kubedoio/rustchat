@@ -172,13 +172,21 @@ function clearReconnectTimer() {
   }
 }
 
-function isAuthExpiryCloseEvent(event: CloseEvent): boolean {
+type TerminalAuthReason = 'expired' | 'revoked' | 'deactivated' | 'token_changed'
+
+function classifyTerminalAuthClose(event: CloseEvent): TerminalAuthReason | null {
   const reason = (event.reason || '').toLowerCase()
-  return (
-    (event.code === 1008 && reason.includes('token')) ||
-    reason.includes('authentication token expired') ||
-    reason.includes('token expired')
-  )
+  // Terminal auth rejections: close code wins over reason text; never reconnect.
+  if (event.code === 4001) return 'revoked'
+  if (event.code === 4002) return 'deactivated'
+  if (event.code === 4003) return 'token_changed'
+  if (reason.includes('account deactivated')) return 'deactivated'
+  if (reason.includes('token version changed')) return 'token_changed'
+  if (reason.includes('session revoked')) return 'revoked'
+  if (reason.includes('token expired') || (event.code === 1008 && reason.includes('token'))) {
+    return 'expired'
+  }
+  return null
 }
 
 function normalizeWsTimestamp(value: unknown, fallback: string): string {
@@ -666,13 +674,18 @@ export function useWebSocket() {
         startCountdown()
         updateConnectionStatus()
 
-        if (isAuthExpiryCloseEvent(event)) {
+        const terminalAuthReason = classifyTerminalAuthClose(event)
+        if (terminalAuthReason) {
           clearReconnectTimer()
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
           stopStatusTimer()
-          void authStore.logout('expired')
+          const reason =
+            terminalAuthReason === 'token_changed' && authStore.logoutAllInFlight
+              ? 'logout_all'
+              : terminalAuthReason
+          if (authStore.token) void authStore.logout(reason)
           return
         }
 

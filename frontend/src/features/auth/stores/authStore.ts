@@ -27,8 +27,40 @@ import { useTeamStore } from '@/features/teams/stores/teamStore'
 import { useChannelPreferencesStore } from '@/features/channels/stores/channelPreferencesStore'
 import { useUIStore } from '../../ui/stores/uiStore'
 import { useCallsStore } from '@/features/calls'
+import { sessionRevokeApi } from '@/api/client'
 
-type LogoutReason = 'manual' | 'expired' | 'unauthorized'
+export type LogoutReason =
+  'manual' | 'expired' | 'revoked' | 'deactivated' | 'token_changed' | 'unauthorized' | 'logout_all'
+
+export const LOGOUT_REASON_STORAGE_KEY = 'auth_logout_reason'
+
+const PERSISTABLE_LOGOUT_REASONS =
+  'expired revoked deactivated token_changed unauthorized logout_all'.split(' ')
+
+function readStoredLogoutReason(): LogoutReason | null {
+  if (typeof sessionStorage === 'undefined') return null
+  try {
+    const value = sessionStorage.getItem(LOGOUT_REASON_STORAGE_KEY) as LogoutReason | null
+    return value && PERSISTABLE_LOGOUT_REASONS.includes(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+function writeStoredLogoutReason(reason: LogoutReason | null) {
+  if (typeof sessionStorage === 'undefined') return
+  try {
+    if (reason && reason !== 'manual') sessionStorage.setItem(LOGOUT_REASON_STORAGE_KEY, reason)
+    else sessionStorage.removeItem(LOGOUT_REASON_STORAGE_KEY)
+  } catch {
+    // Storage can be unavailable in private browsing or tests.
+  }
+}
+
+function isUnauthorizedError(error: unknown): boolean {
+  const candidate = error as { status?: unknown; response?: { status?: unknown } } | null
+  return candidate?.status === 401 || candidate?.response?.status === 401
+}
 
 function parseJwtExpiryMs(tokenValue: string): number | null {
   if (!tokenValue) {
@@ -67,9 +99,11 @@ export const useAuthStore = defineStore('authStore', () => {
   const authPolicy = ref<AuthPolicy | null>(null)
   const error = ref<string | null>(null)
   const isInitializing = ref(false)
+  const logoutReason = ref<LogoutReason | null>(readStoredLogoutReason())
   let tokenExpiryTimer: ReturnType<typeof setTimeout> | null = null
   const statusExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
   let isLoggingOut = false
+  const logoutAllInFlight = ref(false)
 
   function clearTokenExpiryTimer() {
     if (tokenExpiryTimer) {
@@ -175,10 +209,22 @@ export const useAuthStore = defineStore('authStore', () => {
     return user.value?.role === 'system_admin'
   })
 
+  function clearLogoutReason() {
+    logoutReason.value = null
+    writeStoredLogoutReason(null)
+  }
+
+  function setLogoutReason(reason: LogoutReason) {
+    if (reason === 'manual') return clearLogoutReason()
+    logoutReason.value = reason
+    writeStoredLogoutReason(reason)
+  }
+
   async function login(credentials: LoginCredentials) {
     const { data } = await client.post<AuthResponse>('/auth/login', credentials)
     token.value = data.token
     user.value = data.user
+    clearLogoutReason()
     // Fetch full profile
     await fetchMe()
   }
@@ -194,6 +240,7 @@ export const useAuthStore = defineStore('authStore', () => {
         data.status_expires_at = data.custom_status.expires_at
       }
       user.value = data
+      clearLogoutReason()
       syncUserStatusSnapshot({
         status: data.presence,
         text: data.status_text,
@@ -203,24 +250,32 @@ export const useAuthStore = defineStore('authStore', () => {
       const themeStore = useThemeStore()
       await themeStore.syncFromServer()
     } catch (e) {
-      await logout('unauthorized')
+      if (isUnauthorizedError(e)) {
+        await logout('expired')
+        return
+      }
+      // Network/5xx failures are transient; keep the session so the user can retry.
+      log.warn('Failed to fetch current user; keeping existing session', e)
     }
   }
 
-  async function logout(_reason: LogoutReason = 'manual') {
+  async function logout(reason: LogoutReason = 'manual') {
     if (isLoggingOut) {
       return
     }
     isLoggingOut = true
     clearTokenExpiryTimer()
     clearSelfStatusExpiryTimer()
+    setLogoutReason(reason)
     try {
-      // Ask the backend to clear the HttpOnly MMAUTHTOKEN cookie so the
-      // browser stops sending it on future requests.
-      try {
-        await client.post('/auth/logout')
-      } catch (e) {
-        log.error('Failed to notify server of logout', e)
+      if (reason === 'manual') {
+        // Ask the backend to clear the HttpOnly MMAUTHTOKEN cookie so the
+        // browser stops sending it on future requests.
+        try {
+          await client.post('/auth/logout')
+        } catch (e) {
+          log.error('Failed to notify server of logout', e)
+        }
       }
 
       token.value = ''
@@ -232,6 +287,19 @@ export const useAuthStore = defineStore('authStore', () => {
       }
     } finally {
       isLoggingOut = false
+    }
+  }
+
+  async function logoutAllDevices() {
+    logoutAllInFlight.value = true
+    try {
+      await sessionRevokeApi.post<{ status: string }>('/users/sessions/revoke/all')
+      if (token.value) await logout('logout_all')
+    } catch (e) {
+      if (!isUnauthorizedError(e)) throw e
+      if (token.value) await logout('expired')
+    } finally {
+      logoutAllInFlight.value = false
     }
   }
 
@@ -317,6 +385,8 @@ export const useAuthStore = defineStore('authStore', () => {
     authPolicy,
     error,
     isInitializing,
+    logoutReason,
+    logoutAllInFlight,
 
     // Getters
     isAuthenticated,
@@ -327,6 +397,8 @@ export const useAuthStore = defineStore('authStore', () => {
     // Legacy actions
     login,
     logout,
+    logoutAllDevices,
+    clearLogoutReason,
     fetchMe,
     updateStatus,
     getAuthPolicy,

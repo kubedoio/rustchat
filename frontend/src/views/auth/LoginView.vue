@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useAuthStore } from '../../features/auth/stores/authStore'
 import AuthLayout from '../../layouts/AuthLayout.vue'
 import BaseInput from '../../components/atomic/BaseInput.vue'
@@ -12,20 +13,82 @@ import { normalizeSafeHttpUrl } from '../../utils/safeUrl'
 
 const auth = useAuthStore()
 const configStore = useConfigStore()
+const route = useRoute()
 
 const email = ref('')
 const password = ref('')
 const loading = ref(false)
 const error = ref('')
 const ssoProviders = ref<SsoProviderInfo[]>([])
+const noticeDismissed = ref(false)
+const dialogActionButton = ref<HTMLButtonElement | null>(null)
+const ssoButtons = ref<HTMLButtonElement[]>([])
+const loginHeading = ref<HTMLElement | null>(null)
 
 // Computed properties for auth configuration
 const enableSso = computed(() => configStore.config?.authentication?.enable_sso ?? false)
 const requireSso = computed(() => configStore.config?.authentication?.require_sso ?? false)
 const showSsoButtons = computed(() => enableSso.value && ssoProviders.value.length > 0)
 const showPasswordLogin = computed(() => !requireSso.value)
+const headingTitle = computed(() =>
+  requireSso.value && showSsoButtons.value
+    ? 'Sign in with SSO'
+    : `Sign in to ${configStore.siteConfig.site_name}`
+)
+
+const SESSION_NOTICES: Record<string, readonly [string, string]> = {
+  expired: ['Session expired', 'Your session has expired. Please sign in again.'],
+  revoked: ['Session revoked', 'Your session was revoked. Please sign in again.'],
+  deactivated: ['Account deactivated', 'This account has been deactivated. Contact your admin.'],
+  token_changed: [
+    'Session ended after a security change',
+    'Your security settings changed. Please sign in again.',
+  ],
+  logout_all: ['Signed out everywhere', 'You were signed out on all devices. Sign in again.'],
+  unauthorized: ['Session ended', 'Your session is no longer valid. Please sign in again.'],
+}
+
+const sessionNotice = computed(() => {
+  if (route?.query?.error === 'oauth_failed') {
+    return {
+      title: 'Single sign-on failed',
+      message: 'We could not complete single sign-on. Please try signing in again.',
+    }
+  }
+  const entry = auth.logoutReason ? SESSION_NOTICES[auth.logoutReason] : undefined
+  return entry ? { title: entry[0], message: entry[1] } : null
+})
+
+const showSessionDialog = computed(() => !!sessionNotice.value && !noticeDismissed.value)
+
+function dismissSessionDialog() {
+  noticeDismissed.value = true
+  void nextTick(() => {
+    const target = document.getElementById('email') ?? ssoButtons.value[0] ?? loginHeading.value
+    target?.focus()
+  })
+}
+
+function handleDialogKeydown(event: KeyboardEvent) {
+  if (!showSessionDialog.value) return
+  if (event.key === 'Tab') {
+    event.preventDefault()
+    dialogActionButton.value?.focus()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    dismissSessionDialog()
+  }
+}
+
+watch(sessionNotice, notice => {
+  noticeDismissed.value = false
+  if (notice) void nextTick(() => dialogActionButton.value?.focus())
+})
 
 onMounted(async () => {
+  window.addEventListener?.('keydown', handleDialogKeydown)
+  if (sessionNotice.value) void nextTick(() => dialogActionButton.value?.focus())
+
   // Load config first to check SSO settings
   await configStore.loadConfig()
 
@@ -39,6 +102,8 @@ onMounted(async () => {
     }
   }
 })
+
+onBeforeUnmount(() => window.removeEventListener?.('keydown', handleDialogKeydown))
 
 async function handleLogin() {
   loading.value = true
@@ -96,8 +161,9 @@ function getProviderIconClass(providerType: string): string {
 <template>
   <AuthLayout>
     <template #title>
-      <span v-if="requireSso && showSsoButtons">Sign in with SSO</span>
-      <span v-else>Sign in to {{ configStore.siteConfig.site_name }}</span>
+      <span ref="loginHeading" tabindex="-1" class="focus:outline-none">
+        {{ headingTitle }}
+      </span>
     </template>
     <template #subtitle>
       <span v-if="requireSso && showSsoButtons">
@@ -111,12 +177,53 @@ function getProviderIconClass(providerType: string): string {
       </span>
     </template>
 
+    <div
+      v-if="sessionNotice"
+      :role="showSessionDialog ? undefined : 'alert'"
+      :aria-hidden="showSessionDialog ? 'true' : undefined"
+      data-testid="session-notice"
+      class="mb-5 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+    >
+      <p class="font-semibold">{{ sessionNotice.title }}</p>
+      <p class="mt-1">{{ sessionNotice.message }}</p>
+    </div>
+
+    <div
+      v-if="showSessionDialog && sessionNotice"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="session-dialog-title"
+      aria-describedby="session-dialog-message"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    >
+      <div class="w-full max-w-sm rounded-lg bg-white p-6 shadow-xl">
+        <h2 id="session-dialog-title" class="text-lg font-semibold text-gray-900">
+          {{ sessionNotice.title }}
+        </h2>
+        <p id="session-dialog-message" class="mt-2 text-sm text-gray-600">
+          {{ sessionNotice.message }}
+        </p>
+        <div class="mt-5 flex justify-end">
+          <button
+            ref="dialogActionButton"
+            type="button"
+            data-testid="session-dialog-action"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-brand-foreground shadow-sm hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+            @click="dismissSessionDialog"
+          >
+            Sign in again
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- SSO Buttons -->
     <div v-if="showSsoButtons" class="mb-6">
       <div class="space-y-3">
         <button
           v-for="provider in ssoProviders"
           :key="provider.id"
+          ref="ssoButtons"
           class="w-full flex items-center justify-center gap-3 px-4 py-2.5 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors text-gray-700 font-medium"
           @click="loginWithSSO(provider)"
         >
