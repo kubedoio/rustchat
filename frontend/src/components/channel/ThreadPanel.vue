@@ -225,7 +225,7 @@ function handleKeydown(e: KeyboardEvent) {
               v-if="reply.status === 'failed' && reply.clientMsgId"
               data-testid="thread-reply-retry-button"
               aria-label="Retry sending reply"
-              class="min-h-8 px-2 text-[11px] font-semibold text-danger underline"
+              class="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-[11px] font-semibold text-danger underline"
               @click.stop="messageStore.retryMessage(reply.clientMsgId || reply.id)"
             >
               Retry

@@ -539,7 +539,8 @@ async function toggleReaction(emoji: string) {
         <button
           v-if="message.status === 'failed' && message.clientMsgId"
           data-testid="message-retry-button"
-          class="text-[10px] font-semibold text-danger underline"
+          aria-label="Retry sending message"
+          class="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-[10px] font-semibold text-danger underline"
           @click.stop="handleRetry"
         >
           Retry

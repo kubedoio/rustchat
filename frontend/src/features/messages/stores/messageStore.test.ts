@@ -305,23 +305,62 @@ describe('message send resilience', () => {
           })
       )
       .mockRejectedValueOnce(new Error('still offline'))
+      .mockResolvedValueOnce({
+        data: buildPost({ id: 'server-q3', client_msg_id: 'client-q3', message: 'third' }),
+      })
 
     const drain = store.retryPendingMessages()
     await Promise.resolve()
     expect(postsApiMock.create).toHaveBeenCalledTimes(1)
     expect(postsApiMock.create.mock.calls[0]?.[0]).toMatchObject({ client_msg_id: 'client-q1' })
+    store.messagesByChannel['channel-1']!.push(
+      buildMessage({
+        id: 'client-q3',
+        clientMsgId: 'client-q3',
+        status: 'queued',
+        content: 'third',
+      })
+    )
 
     resolveFirst({
       data: buildPost({ id: 'server-q1', client_msg_id: 'client-q1', message: 'first' }),
     })
     await drain
 
-    expect(postsApiMock.create).toHaveBeenCalledTimes(2)
+    expect(postsApiMock.create).toHaveBeenCalledTimes(3)
     expect(postsApiMock.create.mock.calls[1]?.[0]).toMatchObject({ client_msg_id: 'client-q2' })
+    expect(postsApiMock.create.mock.calls[2]?.[0]).toMatchObject({ client_msg_id: 'client-q3' })
     const byId = new Map((store.messagesByChannel['channel-1'] || []).map(m => [m.id, m]))
     expect(byId.get('server-q1')?.status).toBe('delivered')
     expect(byId.get('client-q2')?.status).toBe('failed')
+    expect(byId.get('server-q3')?.status).toBe('delivered')
     expect(byId.get('client-failed')?.status).toBe('failed')
+  })
+
+  it('keeps pending messages without clientMsgId across channel and thread merges', async () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({ id: 'local-no-id', status: 'queued', content: 'no client id' }),
+    ]
+    postsApiMock.list.mockResolvedValue({
+      data: {
+        messages: [buildPost({ id: 'server-1', message: 'server', seq: 1 })],
+        read_state: { last_read_message_id: 1, first_unread_message_id: null },
+      },
+    })
+    await store.fetchMessages('channel-1')
+    expect(store.messagesByChannel['channel-1']?.map(m => m.id)).toEqual([
+      'server-1',
+      'local-no-id',
+    ])
+
+    store.repliesByThread['root-1'] = [
+      buildMessage({ id: 'reply-no-id', rootId: 'root-1', status: 'failed' }),
+    ]
+    store.setThreadReplies('root-1', [
+      buildMessage({ id: 'server-reply', rootId: 'root-1', status: 'delivered' }),
+    ])
+    expect(store.repliesByThread['root-1']?.map(m => m.id)).toEqual(['server-reply', 'reply-no-id'])
   })
 
   it('queues manual retry while offline without issuing REST, then drains it online', async () => {

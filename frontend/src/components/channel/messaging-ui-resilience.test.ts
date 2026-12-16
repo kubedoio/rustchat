@@ -221,6 +221,8 @@ describe('MessageItem send resilience', () => {
     const wrapper = await mountMessage({ status: 'failed' })
     const button = wrapper.find('[data-testid="message-retry-button"]')
     expect(button.exists()).toBe(true)
+    expect(button.attributes('aria-label')).toBe('Retry sending message')
+    expect(button.classes()).toEqual(expect.arrayContaining(['min-h-11', 'min-w-11']))
     expect(wrapper.find('[data-testid="message-status-failed"]').text()).toBe('Failed')
 
     await button.trigger('click')
@@ -244,7 +246,7 @@ describe('ThreadPanel reply delivery state', () => {
 
     const button = wrapper.find('[data-testid="thread-reply-retry-button"]')
     expect(button.attributes('aria-label')).toBe('Retry sending reply')
-    expect(button.classes()).toContain('min-h-8')
+    expect(button.classes()).toEqual(expect.arrayContaining(['min-h-11', 'min-w-11']))
     await button.trigger('click')
     expect(retryMessage).toHaveBeenCalledWith('reply-failed')
   })

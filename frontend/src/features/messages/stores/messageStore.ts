@@ -256,12 +256,11 @@ export const useMessageStore = defineStore('messageStore', () => {
   const retryingClientIds = new Set<string>()
   let retryDrainPromise: Promise<void> | null = null
 
-  function mergePending(existing: Message[] = [], serverMessages: Message[]): Message[] {
-    const ids = new Set(serverMessages.flatMap(m => [m.id, m.clientMsgId ?? '']))
-    return [
-      ...serverMessages,
-      ...existing.filter(m => isPending(m) && !ids.has(m.id) && !ids.has(m.clientMsgId ?? '')),
-    ]
+  function mergePending(existing: Message[] = [], server: Message[]): Message[] {
+    const ids = new Set(server.map(m => m.id))
+    for (const m of server) if (m.clientMsgId) ids.add(m.clientMsgId)
+    const keep = (m: Message) => isPending(m) && !ids.has(m.id) && !ids.has(m.clientMsgId ?? m.id)
+    return [...server, ...existing.filter(keep)]
   }
 
   function getMessages(channelId: string) {
@@ -1051,10 +1050,8 @@ export const useMessageStore = defineStore('messageStore', () => {
       updateOptimisticMessage(id, postToMessage(post))
     } catch (e: unknown) {
       log.error('Failed to retry message via REST:', e)
-      const current = findLoadedMessage(clientMsgId)
-      if (current && current.status !== 'delivered') {
-        current.status = isClientOffline() ? 'queued' : 'failed'
-      }
+      const cur = findLoadedMessage(clientMsgId)
+      if (cur && cur.status !== 'delivered') cur.status = isClientOffline() ? 'queued' : 'failed'
     } finally {
       retryingClientIds.delete(clientMsgId)
     }
@@ -1064,11 +1061,17 @@ export const useMessageStore = defineStore('messageStore', () => {
     if (isClientOffline()) return Promise.resolve()
     if (retryDrainPromise) return retryDrainPromise
     retryDrainPromise = (async () => {
-      const clientIds = new Set<string>()
-      visitLoadedMessages(message => {
-        if (message.status === 'queued' && message.clientMsgId) clientIds.add(message.clientMsgId)
-      })
-      for (const id of clientIds) await retryMessage(id)
+      const seen = new Set<string>()
+      while (!isClientOffline()) {
+        let id: string | undefined
+        visitLoadedMessages(m => {
+          if (!id && m.status === 'queued' && m.clientMsgId && !seen.has(m.clientMsgId))
+            id = m.clientMsgId
+        })
+        if (!id) break
+        seen.add(id)
+        await retryMessage(id)
+      }
     })().finally(() => {
       retryDrainPromise = null
     })

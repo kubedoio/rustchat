@@ -249,6 +249,22 @@ describe('useWebSocket browser network resilience', () => {
     expect(mocks.messageStore.retryPendingMessages).toHaveBeenCalled()
   })
 
+  it('skips pending retries on visibilitychange while E2E reconnect is suspended', async () => {
+    const ws = await freshWebSocket()
+    const { setE2EReconnectSuspended } = await import('./useWebSocket')
+    ws.connect()
+    lastSocket().open()
+    setE2EReconnectSuspended(true)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    mocks.messageStore.retryPendingMessages.mockClear()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(mocks.messageStore.retryPendingMessages).not.toHaveBeenCalled()
+
+    lastSocket().emitClose()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(mocks.messageStore.retryPendingMessages).not.toHaveBeenCalled()
+  })
+
   it('marks a failed REST send as queued when the browser went offline mid-send', async () => {
     const ws = await freshWebSocket()
     let rejectCreate!: (error: unknown) => void

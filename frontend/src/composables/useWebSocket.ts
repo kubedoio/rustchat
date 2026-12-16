@@ -76,16 +76,14 @@ const nextRetryIn = ref(0)
 const connectionError = ref<string | null>(null)
 const networkOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine !== false)
 
-let networkEventHandler: ((type: string) => void) | null = null
-function onNetworkEvent(event: Event) {
-  networkEventHandler?.(event.type)
+let netEventHandler: ((type: string) => void) | null = null
+function onNetEvent(event: Event) {
+  netEventHandler?.(event.type)
 }
 function toggleNetworkListeners(add: boolean) {
   if (typeof window === 'undefined') return
-  const toggle = (target: EventTarget, type: string) =>
-    add
-      ? target.addEventListener(type, onNetworkEvent)
-      : target.removeEventListener(type, onNetworkEvent)
+  const toggle = (t: EventTarget, e: string) =>
+    add ? t.addEventListener(e, onNetEvent) : t.removeEventListener(e, onNetEvent)
   toggle(window, 'online')
   toggle(window, 'offline')
   if (typeof document !== 'undefined') toggle(document, 'visibilitychange')
@@ -512,7 +510,7 @@ export function useWebSocket() {
     }
   }
 
-  networkEventHandler = type => {
+  netEventHandler = type => {
     if (type === 'offline') {
       networkOnline.value = false
       messageStore.setNetworkOffline?.(true)
@@ -524,13 +522,9 @@ export function useWebSocket() {
     if (type === 'visibilitychange') {
       if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
       if (clientOffline() || !authStore.token) return
-      if (connected.value) {
-        refetchCurrent()
-        retryPending()
-      } else {
-        reconnectNow()
-        retryPending()
-      }
+      if (connected.value) refetchCurrent()
+      else reconnectNow()
+      if (!e2eReconnectSuspended.value) retryPending()
       return
     }
     networkOnline.value = true
@@ -542,12 +536,7 @@ export function useWebSocket() {
     }
     if (!authStore.token) return updateConnectionStatus()
     if (connected.value) refetchCurrent()
-    else {
-      if (!e2eReconnectSuspended.value && ws.value?.readyState !== WebSocket.CONNECTING) {
-        clearReconnectTimer()
-        if (!ws.value || ws.value.readyState !== WebSocket.OPEN) connect()
-      }
-    }
+    else reconnectNow()
     retryPending()
   }
 
