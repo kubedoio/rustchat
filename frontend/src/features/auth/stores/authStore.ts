@@ -269,7 +269,9 @@ export const useAuthStore = defineStore('authStore', () => {
     clearSelfStatusExpiryTimer()
     setLogoutReason(reason)
     try {
-      if (token.value && !logoutAllInFlight.value) await detachCurrentDevice({ token: token.value })
+      if (token.value && !logoutAllInFlight.value) {
+        await detachCurrentDevice({ token: token.value }).catch(() => {})
+      }
       if (reason === 'manual') {
         // Ask the backend to clear the HttpOnly MMAUTHTOKEN cookie so the
         // browser stops sending it on future requests.
@@ -295,7 +297,9 @@ export const useAuthStore = defineStore('authStore', () => {
   async function logoutAllDevices() {
     logoutAllInFlight.value = true
     try {
-      if (token.value) await detachCurrentDevice({ token: token.value })
+      if (token.value) {
+        await detachCurrentDevice({ token: token.value }).catch(() => {})
+      }
       await sessionRevokeApi.post<{ status: string }>('/users/sessions/revoke/all')
       if (token.value) await logout('logout_all')
     } catch (e) {
