@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  MessageSquare,
 } from 'lucide-vue-next'
 import { useAuthStore } from '../../features/auth/stores/authStore'
 import { useUIStore } from '../../features/ui/stores/uiStore'
@@ -290,6 +291,12 @@ function openActivityFeed() {
           @click="showNotifications = false"
         />
       </div>
+
+      <!-- prettier-ignore -->
+      <button type="button" class="flex h-11 w-11 items-center justify-center rounded-r-2 text-text-3 transition-standard hover:bg-bg-surface-1 hover:text-text-1 focus-ring"
+        aria-label="Threads" data-testid="threads-button" @click="ui.openRhs('thread')">
+        <MessageSquare class="w-5 h-5" />
+      </button>
 
       <!-- Activity Feed button -->
       <div class="relative">

@@ -1,11 +1,11 @@
-import api from './client'
+import { v4Api as api } from './client'
 
 export interface Thread {
   id: string
   reply_count: number
   last_reply_at: number
   last_viewed_at: number
-  participants: string[]
+  participants: { id: string; username?: string; nickname?: string }[]
   post: {
     id: string
     channel_id: string
