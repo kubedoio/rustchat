@@ -1,11 +1,14 @@
-import api from './client'
+import { v4Api as api } from './client'
+import type { Post } from './posts'
+
+export type ThreadParticipant = { id: string; username?: string; nickname?: string }
 
 export interface Thread {
   id: string
   reply_count: number
   last_reply_at: number
   last_viewed_at: number
-  participants: string[]
+  participants: ThreadParticipant[]
   post: {
     id: string
     channel_id: string
@@ -76,4 +79,17 @@ export const threadsApi = {
    */
   get: (threadId: string, teamId: string) =>
     api.get<Thread>(`/users/me/teams/${teamId}/threads/${threadId}`),
+
+  getPostsThread: (postId: string, params?: { cursor?: string; limit?: number }) =>
+    api.get<{ order: string[]; posts: Record<string, Post>; next_cursor?: string }>(
+      `/posts/${postId}/thread`,
+      { params }
+    ),
+
+  reply: (data: {
+    channel_id: string
+    message: string
+    root_id: string
+    pending_post_id: string
+  }) => api.post<Post>('/posts', data),
 }
