@@ -117,7 +117,10 @@ test.describe('Threads mobile UX against the live backend', () => {
     expect((await followed).ok()).toBe(true)
     await expect(toggle).toHaveText('Following')
 
-    // Threads are reachable from the shell header; opening an item re-opens the thread.
+    // On mobile the thread panel overlays the shell header, so close it first to
+    // reach the Threads button; opening an item re-opens the thread.
+    await page.getByRole('button', { name: 'Close sidebar' }).click()
+    await expect(page.getByTestId('thread-follow-toggle')).toHaveCount(0)
     await page.getByTestId('threads-button').click()
     const list = page.getByTestId('thread-list-panel')
     await expect(list).toBeVisible({ timeout: 15000 })
