@@ -197,6 +197,7 @@ fn session_json(session: UserSession, roles: &str) -> serde_json::Value {
         "last_activity_at": session.last_activity_at.timestamp_millis(),
         "user_id": encode_mm_id(session.user_id),
         "device_id": device_id,
+        "voip_device_id": "",
         "roles": roles,
         "is_oauth": false,
         "expired_notify": false,
@@ -253,12 +254,12 @@ async fn list_sessions_for(
         .list_active_for_user(user_id)
         .await
         .map_err(session_storage_unavailable)?;
-    let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-        .bind(user_id)
-        .fetch_optional(&state.db)
+    let user = UserRepository::new(&state.db)
+        .get_by_id(user_id)
         .await
-        .map_err(session_storage_unavailable)?;
-    let roles = crate::mattermost_compat::mappers::map_system_role(role.as_deref().unwrap_or(""));
+        .map_err(session_storage_unavailable)?
+        .ok_or(AppError::UserNotFound)?;
+    let roles = crate::mattermost_compat::mappers::map_system_role(&user.role);
     let sessions = sessions
         .into_iter()
         .map(|session| session_json(session, &roles))

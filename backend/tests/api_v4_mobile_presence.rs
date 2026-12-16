@@ -312,6 +312,36 @@ async fn custom_status_me_routes_are_supported_and_scoped() {
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "body: {body}");
     }
 
+    let set_dnd = app
+        .api_client
+        .put(format!("{}/api/v4/users/me/status", app.address))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .json(&serde_json::json!({"status": "dnd"}))
+        .send()
+        .await
+        .expect("set dnd baseline should be sent");
+    assert_eq!(set_dnd.status(), StatusCode::OK);
+
+    let invalid_combined = app
+        .api_client
+        .put(format!("{}/api/v4/users/me/status", app.address))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .json(&serde_json::json!({
+            "status": "away",
+            "emoji": ":x:",
+            "text": "x",
+            "duration": "forever"
+        }))
+        .send()
+        .await
+        .expect("invalid combined status update should be sent");
+    assert_eq!(invalid_combined.status(), StatusCode::BAD_REQUEST);
+    let stored = poll_my_status(&app, &token_a, Duration::from_secs(2)).await;
+    assert_eq!(
+        stored["status"], "dnd",
+        "invalid combined update must not persist presence"
+    );
+
     let get_recent = app
         .api_client
         .get(format!(

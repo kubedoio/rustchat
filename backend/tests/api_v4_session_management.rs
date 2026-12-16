@@ -167,6 +167,7 @@ fn assert_no_secret_fields(session: &Value) {
         "last_activity_at",
         "user_id",
         "device_id",
+        "voip_device_id",
         "roles",
         "is_oauth",
         "expired_notify",
@@ -181,8 +182,8 @@ fn assert_no_secret_fields(session: &Value) {
     }
     assert_eq!(
         object.len(),
-        13,
-        "session response has exact MM session fields"
+        14,
+        "session response has exactly 14 Mattermost Session fields"
     );
     assert_eq!(
         26,
@@ -196,6 +197,7 @@ fn assert_no_secret_fields(session: &Value) {
         );
     }
     assert!(object["device_id"].is_string());
+    assert!(object["voip_device_id"].is_string());
     assert!(object["roles"].is_string());
     assert!(object["is_oauth"].is_boolean());
     assert!(object["expired_notify"].is_boolean());

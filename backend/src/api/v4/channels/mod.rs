@@ -1,7 +1,7 @@
 use axum::{
     extract::Request,
     http::StatusCode,
-    middleware::Next,
+    middleware::{from_fn, Next},
     response::Response,
     routing::{get, post, put},
     Router,
@@ -61,9 +61,14 @@ pub(crate) async fn ensure_channel_member(
 }
 
 async fn created_on_post(request: Request, next: Next) -> Response {
-    let is_post = request.method() == axum::http::Method::POST;
+    let path = request.uri().path();
+    let is_create = request.method() == axum::http::Method::POST
+        && (path.ends_with("/channels")
+            || path.ends_with("/channels/direct")
+            || path.ends_with("/channels/group")
+            || (path.contains("/channels/") && path.ends_with("/members")));
     let mut response = next.run(request).await;
-    if is_post && response.status() == StatusCode::OK {
+    if is_create && response.status() == StatusCode::OK {
         *response.status_mut() = StatusCode::CREATED;
     }
     response
@@ -98,9 +103,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/channels/{channel_id}/move", post(crud::move_channel))
         .route(
             "/channels/{channel_id}/members",
-            get(members::get_channel_members)
-                .post(members::add_channel_member)
-                .layer(axum::middleware::from_fn(created_on_post)),
+            get(members::get_channel_members).post(members::add_channel_member),
         )
         .route(
             "/channels/{channel_id}/members/me",
@@ -164,19 +167,11 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/channels/members/{user_id}/view",
             post(view_channel_for_user),
         )
-        .route(
-            "/channels/direct",
-            post(direct::create_direct_channel).layer(axum::middleware::from_fn(created_on_post)),
-        )
-        .route(
-            "/channels/group",
-            post(direct::create_group_channel).layer(axum::middleware::from_fn(created_on_post)),
-        )
+        .route("/channels/direct", post(direct::create_direct_channel))
+        .route("/channels/group", post(direct::create_group_channel))
         .route(
             "/channels",
-            get(crud::get_all_channels)
-                .post(crud::create_channel)
-                .layer(axum::middleware::from_fn(created_on_post)),
+            get(crud::get_all_channels).post(crud::create_channel),
         )
         .route("/channels/group/search", post(search_group_channels))
         .route("/channels/{channel_id}/scheme", put(update_channel_scheme))
@@ -205,4 +200,5 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/channels/{channel_id}/access_control/attributes",
             get(get_channel_access_control_attributes),
         )
+        .layer(from_fn(created_on_post))
 }

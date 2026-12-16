@@ -139,12 +139,10 @@ pub struct CustomStatus {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-const ZERO_EXPIRES_AT: &str = "0001-01-01T00:00:00Z";
-
 fn ser_exp<S: serde::Serializer>(v: &Option<DateTime<Utc>>, s: S) -> Result<S::Ok, S::Error> {
     let value = v
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
-        .unwrap_or_else(|| ZERO_EXPIRES_AT.to_string());
+        .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_string());
     s.serialize_str(&value)
 }
 
@@ -181,11 +179,10 @@ impl CustomStatus {
             | "date_and_time" => self.duration.clone(),
             _ => return Err(status_bad_request("Invalid custom status duration")),
         };
-        if self.expires_at.is_some_and(|t| t <= Utc::now()) {
-            return Err(status_bad_request("Expiration must be in the future"));
-        }
-        if self.expires_at.is_none() && !self.duration.is_empty() {
-            return Err(status_bad_request("Expiration is required"));
+        let invalid_expiry = self.expires_at.is_some_and(|t| t <= Utc::now())
+            || (self.expires_at.is_none() && !self.duration.is_empty());
+        if invalid_expiry {
+            return Err(status_bad_request("Invalid custom status expiration"));
         }
         self.pre_save();
         Ok(())
@@ -358,25 +355,25 @@ async fn update_my_status(
             return Err(status_bad_request("user_id does not match current user"));
         }
     }
-    let mut should_broadcast = false;
-
-    if let Some(presence) = body.status.clone().or(body.presence.clone()) {
+    let update_custom = should_update_custom_status(&body);
+    let mut custom_status = None;
+    if update_custom {
+        let mut cs = build_custom_status_from_update_request(&body);
+        if let Some(ref mut cs) = cs {
+            cs.normalize_and_validate()?;
+        }
+        custom_status = Some(cs);
+    }
+    let presence = body.status.clone().or(body.presence.clone());
+    if presence.is_none() && !update_custom {
+        return Err(status_bad_request("Invalid status body"));
+    }
+    if let Some(presence) = presence {
         let dnd_end_time = body.dnd_end_time;
         update_user_status_internal(&state, auth.user_id, presence, dnd_end_time, false).await?;
-        should_broadcast = true;
     }
-
-    if should_update_custom_status(&body) {
-        let mut custom_status = build_custom_status_from_update_request(&body);
-        if let Some(ref mut custom_status) = custom_status {
-            custom_status.normalize_and_validate()?;
-        }
+    if let Some(custom_status) = custom_status {
         update_custom_status_internal(&state, auth.user_id, custom_status, false).await?;
-        should_broadcast = true;
-    }
-
-    if !should_broadcast {
-        return Err(status_bad_request("Invalid status body"));
     }
     broadcast_status_change(&state, auth.user_id).await?;
     let snapshot = fetch_user_status_snapshot(&state, auth.user_id).await?;
@@ -549,7 +546,9 @@ async fn update_user_custom_status(
     custom_status.normalize_and_validate()?;
     update_custom_status_internal(&state, target_user_id, Some(custom_status), true).await?;
 
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    let mut ok = serde_json::Map::new();
+    ok.insert("status".to_string(), "OK".into());
+    Ok(Json(serde_json::Value::Object(ok)))
 }
 
 /// Clear user's custom status
