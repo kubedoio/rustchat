@@ -85,16 +85,19 @@ version-looking branches.
 
 ### Temporary merge-queue ruleset (verified 2026-12-16)
 
-Live repository rulesets also include **"E6 temporary merge queue"** (active,
-id `29695399`, target branch `refs/heads/main`) with a `merge_queue` rule:
-merge strategy `MERGE`, max 5 entries to build/merge, min 1 entry to merge,
-5-minute minimum wait, `ALLGREEN` grouping, and 60-minute check response
-timeout. PR #571 added `merge_group` triggers to the five required-context
-workflows (`ci.yml`, `security.yml`, `dco.yml`, `integration.yml`, `compat.yml`).
-`scripts/verify-protection.sh` currently verifies classic `main` branch
-protection and the "Protect release tags" ruleset, but **does not yet check
-this ruleset**. It is temporary for E6: decide whether to keep (and add to the
-verifier), document, or remove it after E6.
+Live repository rulesets include **"E6 temporary merge queue"** (active,
+id `29695399`, target branch `refs/heads/main`, `bypass_actors: []`) enforcing
+a `merge_queue` rule on `main`, so PRs targeting `main` must merge through the
+merge queue. Rule parameters: merge strategy `MERGE`, `max_entries_to_build=5`,
+`max_entries_to_merge=5`, `min_entries_to_merge=1`,
+`min_entries_to_merge_wait_minutes=5`, grouping strategy `ALLGREEN`, and
+`check_response_timeout_minutes=60`. There is no configured expiry setting; the
+ruleset name marks it as intended-temporary for E6 pending a
+keep/verifier/remove decision. PR #571 added `merge_group` triggers to the five
+required-context workflows (`ci.yml`, `security.yml`, `dco.yml`,
+`integration.yml`, `compat.yml`). `scripts/verify-protection.sh` currently
+verifies classic `main` branch protection and the "Protect release tags"
+ruleset, but **does not yet check this ruleset**.
 
 ## Branch Protection
 

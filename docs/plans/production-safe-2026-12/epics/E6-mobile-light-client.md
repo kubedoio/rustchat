@@ -134,6 +134,6 @@ both of which are still awaiting staging evidence.
 - [x] T5 threads/search/interactions (#564, #566, #587)
 - [ ] T6 push/deep links — integrated through `be009190`; #570 open draft with 3 follow-up commits not in main; manual device checklist pending
 - [x] T7 voice calls (#565)
-- [x] T8 mobile UX baseline (#561)
+- [x] T8 mobile UX baseline (#561) — built-in role/label smoke per D9; axe dependency gated follow-up
 - [ ] T9 mobile live-spec CI/quarantine wiring (human/infra-owned)
 - [ ] P4 gate demonstrated

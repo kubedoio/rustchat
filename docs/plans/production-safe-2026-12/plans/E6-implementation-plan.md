@@ -501,7 +501,7 @@ the exact total for the expanded list in the same PR:
 
 | Task/PR | Spec(s) | CI wiring state after task PR |
 |---|---|---|
-| T2 | `e2e/auth.spec.ts` (existing, wired) + new `e2e/session.spec.ts` | any `auth.spec.ts` count delta updates `expectedTests` in the T2 PR; `session.spec.ts` wired by T9 |
+| T2 | `e2e/auth.spec.ts` (existing, wired); mobile session journeys landed in `auth.spec.ts` | `expectedTests` updated for the `auth.spec.ts` count delta; no separate `session.spec.ts` exists |
 | T5a | new `e2e/threads.spec.ts` | wired by T9 |
 | T5b | `e2e/search.spec.ts` (exists, currently not in live list) | wired by T9 |
 | T7 | new `e2e/calls-mobile.spec.ts` | wired by T9 |
