@@ -428,7 +428,7 @@ async fn dm_acl_disabled_allows_direct_channel_without_shared_keycloak_group() {
     let creator_token = creator_body["token"].as_str().expect("Missing token");
 
     let response = create_direct_channel(&app, creator_token, &[creator_id, other_id]).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::CREATED);
 }
 
 #[tokio::test]
@@ -515,7 +515,7 @@ async fn dm_acl_enabled_allows_direct_channel_with_shared_keycloak_group() {
     let creator_token = creator_body["token"].as_str().expect("Missing token");
 
     let response = create_direct_channel(&app, creator_token, &[creator_id, other_id]).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::CREATED);
 }
 
 #[tokio::test]
@@ -544,5 +544,5 @@ async fn dm_acl_enabled_allows_direct_channel_with_shared_team_membership() {
     let creator_token = creator_body["token"].as_str().expect("Missing token");
 
     let response = create_direct_channel(&app, creator_token, &[creator_id, other_id]).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::CREATED);
 }

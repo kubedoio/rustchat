@@ -148,12 +148,43 @@ async fn post_empty(app: &TestApp, path: &str, access: &str) -> u16 {
 
 fn assert_no_secret_fields(session: &Value) {
     let object = session.as_object().expect("session is an object");
-    for prohibited in ["token", "token_hash", "token_prefix", "secret"] {
+    assert_eq!(
+        object.get("token").and_then(Value::as_str),
+        Some(""),
+        "session token is always empty"
+    );
+    for prohibited in ["token_hash", "token_prefix", "secret"] {
         assert!(
             !object.contains_key(prohibited),
             "session response must not expose {prohibited}"
         );
     }
+    for field in [
+        "id",
+        "token",
+        "create_at",
+        "expires_at",
+        "last_activity_at",
+        "user_id",
+        "device_id",
+        "voip_device_id",
+        "roles",
+        "is_oauth",
+        "expired_notify",
+        "props",
+        "team_members",
+        "local",
+    ] {
+        assert!(
+            object.contains_key(field),
+            "session response must include {field}"
+        );
+    }
+    assert_eq!(
+        object.len(),
+        14,
+        "session response has exactly 14 Mattermost Session fields"
+    );
     assert_eq!(
         26,
         object["id"].as_str().expect("id is a string").len(),
@@ -165,7 +196,14 @@ fn assert_no_secret_fields(session: &Value) {
             "{field} is epoch milliseconds"
         );
     }
+    assert!(object["device_id"].is_string());
+    assert!(object["voip_device_id"].is_string());
+    assert!(object["roles"].is_string());
+    assert!(object["is_oauth"].is_boolean());
+    assert!(object["expired_notify"].is_boolean());
     assert!(object["props"].is_object(), "props is a JSON object");
+    assert!(object["team_members"].is_array());
+    assert!(object["local"].is_boolean());
 }
 
 async fn audit_count(app: &TestApp, action: &str, target_id: Uuid) -> i64 {

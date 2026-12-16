@@ -352,7 +352,7 @@ async fn create_channel_rejects_invalid_names() {
     // Valid name should succeed
     let res = send_create("valid-channel").await.expect("request failed");
     assert_eq!(
-        200,
+        201,
         res.status().as_u16(),
         "valid channel name should be accepted"
     );
@@ -362,7 +362,7 @@ async fn create_channel_rejects_invalid_names() {
         .await
         .expect("request failed");
     assert_eq!(
-        200,
+        201,
         res.status().as_u16(),
         "whitespace-padded valid channel name should be accepted"
     );
