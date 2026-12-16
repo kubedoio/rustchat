@@ -184,6 +184,16 @@
       "reason": "Pin the transitive process-spawn helper used by ESLint to the patched 7.x release; 7.0.0-7.0.6 are affected by command injection on Windows (GHSA-ghv9-86vm-4v8m) and 7.0.4-7.0.6 by argument injection via backslashes (GHSA-m6qr-m48x-3xhh).",
       "removeWhen": "eslint resolves to cross-spawn >= 7.1.0 without a local override, or the dependency is no longer present.",
       "reviewedOn": "2026-12-04"
+    },
+    "glob": {
+      "reason": "Force the transitive glob helper used by js-beautify (@vue/test-utils) to 14.0.6, which fixes GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c, and GHSA-3g3m-2fjr-6pw4.",
+      "removeWhen": "js-beautify or its successor in the toolchain resolves to glob >= 14.0.6 without a local override, or the dependency is no longer present.",
+      "reviewedOn": "2026-12-16"
+    },
+    "minimatch@^10": {
+      "reason": "Force the transitive 10.x minimatch matchers used by editorconfig and glob to the patched 11.0.12 release already present for TypeScript-ESLint (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4).",
+      "removeWhen": "All upstream toolchain dependencies resolve to minimatch >= 11.0.8 without a local override.",
+      "reviewedOn": "2026-12-16"
     }
   },
   "trustedPostInstallSteps": [
