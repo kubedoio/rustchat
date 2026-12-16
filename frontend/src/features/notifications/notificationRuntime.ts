@@ -84,10 +84,7 @@ function generateDeviceId() {
   if (globalThis.crypto?.randomUUID) return `web-${globalThis.crypto.randomUUID()}`
   const bytes = Uint8Array.from({ length: 16 }, () => Math.floor(Math.random() * 256))
   globalThis.crypto?.getRandomValues?.(bytes)
-  bytes[6] = (bytes[6]! & 15) | 64
-  bytes[8] = (bytes[8]! & 63) | 128
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-  return hex.replace(/(.{8})(.{4})(.{4})(.{4})(.+)/, 'web-$1-$2-$3-$4-$5')
+  return `web-${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}`
 }
 export function getOrCreateDeviceId(storage = localStorageFor()): string {
   const id = readDeviceId(storage) ?? safe(generateDeviceId, 'web-unavailable')
@@ -101,7 +98,6 @@ async function sendDevice(register: boolean, opts: DeviceOpts) {
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch?.bind(globalThis)
   if (!opts.token || !fetchImpl || !id) return false
   const action = register ? 'register' : 'detach'
-  const body = { device_id: id, platform: register ? 'web' : undefined }
   const controller = typeof AbortController === 'function' ? new AbortController() : null
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -111,7 +107,7 @@ async function sendDevice(register: boolean, opts: DeviceOpts) {
     const request = fetchImpl(`${API_V4_BASE}/users/sessions/device`, {
       method: register ? 'POST' : 'DELETE',
       headers: { Authorization: `Bearer ${opts.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ device_id: id, platform: register ? 'web' : undefined }),
       keepalive: true,
       signal: controller?.signal,
     })
@@ -129,9 +125,8 @@ async function sendDevice(register: boolean, opts: DeviceOpts) {
 let syncGeneration = 0
 let syncQueue: Promise<boolean> = Promise.resolve(false)
 const enqueueSync = (run: () => Promise<boolean>) => {
-  const generation = ++syncGeneration
-  syncQueue = syncQueue.catch(() => false).then(() => generation === syncGeneration && run())
-  return syncQueue
+  const current = ++syncGeneration
+  return (syncQueue = syncQueue.catch(() => false).then(() => current === syncGeneration && run()))
 }
 export const attachCurrentDevice = (opts: DeviceOpts) => enqueueSync(() => sendDevice(true, opts))
 export const detachCurrentDevice = (opts: DeviceOpts) => enqueueSync(() => sendDevice(false, opts))
