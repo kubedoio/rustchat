@@ -99,9 +99,7 @@ const deviceOptions = (fetchImpl: unknown, storage = fakeStorage(), timeoutMs?: 
 const wrappers: Array<{ unmount: () => void }> = []
 async function mountApp() {
   const { default: App } = await import('@/App.vue')
-  const wrapper = shallowMount(App, { global: { stubs: { RouterView: true } } })
-  wrappers.push(wrapper)
-  return wrapper
+  wrappers.push(shallowMount(App, { global: { stubs: { RouterView: true } } }))
 }
 async function signIn(token = 'synthetic-app-token') {
   const { useAuthStore } = await import('@/features/auth/stores/authStore')
@@ -167,8 +165,7 @@ afterEach(() => {
   Object.assign(messageStore, { messagesByChannel: {}, loading: false, error: null })
   preferencesStore.preferences = allPreferences
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
-  FakeNotification.permission = 'granted'
-  FakeNotification.instances = []
+  Object.assign(FakeNotification, { permission: 'granted', instances: [] })
   FakeSocket.instances = []
 })
 it('handles blocked storage access and logs out safely', async () => {
@@ -179,7 +176,6 @@ it('handles blocked storage access and logs out safely', async () => {
   expect(() => runtime.getOrCreateDeviceId(blocked)).not.toThrow()
   const fetchImpl = vi.fn().mockResolvedValue(fakeResponse())
   const request = runtime.attachCurrentDevice(deviceOptions(fetchImpl, blocked))
-  expect(request).toBeInstanceOf(Promise)
   await expect(request).resolves.toBe(true)
   const localDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!
   const sessionDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')!
@@ -432,25 +428,34 @@ it('resyncs device registration when the auth token changes', async () => {
   )
   equal(authHeaders, ['Bearer synthetic-first-token', 'Bearer synthetic-second-token'])
 })
-it('awaits keepalive detach before logout', async () => {
+it('awaits keepalive detach before manual logout and ignores focus sync', async () => {
   const order: string[] = []
   const detachResponse = deferred<Response>()
   const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
     equal(init?.keepalive, true)
-    order.push('detach')
-    return detachResponse.promise
+    order.push(init?.method === 'POST' ? 'register' : 'detach')
+    return init?.method === 'POST' ? Promise.resolve(fakeResponse()) : detachResponse.promise
   })
   vi.stubGlobal('fetch', fetchImpl)
-  const replaceLocation = await stubWindowLocation()
-  localStorage.setItem(runtime.WEB_DEVICE_ID_KEY, 'web-logout-device')
-  postClient.mockImplementation(async () => order.push('revoke'))
   const store = await signIn('synthetic-logout-token')
+  await mountApp()
+  const realWindow = window
+  const replaceLocation = await stubWindowLocation()
+  vi.stubGlobal('Notification', FakeNotification)
+  localStorage.setItem(runtime.WEB_DEVICE_ID_KEY, 'web-logout-device')
+  postClient.mockImplementation(async () => order.push('logout-request'))
   const loggingOut = store.logout()
   await until(() => order, ['detach'])
+  realWindow.dispatchEvent(new Event('focus'))
+  await flushPromises()
   equal(callCount(postClient), 0)
   detachResponse.resolve(fakeResponse())
   await loggingOut
-  equal([order, lastArg(replaceLocation), store.token], [['detach', 'revoke'], '/login', ''])
+  await flushPromises()
+  equal(
+    [order, lastArg(replaceLocation), store.token],
+    [['detach', 'logout-request'], '/login', '']
+  )
 })
 it('detaches before revoking all devices and skips duplicate logout detach', async () => {
   const order: string[] = []
@@ -472,9 +477,8 @@ it('waits for an in-flight device sync before detaching and logging out', async 
   const syncResponse = deferred<Response>()
   const order: string[] = []
   const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
-    const action = init?.method === 'POST' ? 'sync' : 'detach'
-    order.push(action)
-    return action === 'sync' ? syncResponse.promise : Promise.resolve(fakeResponse())
+    order.push(init?.method === 'POST' ? 'sync' : 'detach')
+    return init?.method === 'POST' ? syncResponse.promise : Promise.resolve(fakeResponse())
   })
   vi.stubGlobal('fetch', fetchImpl)
   const replaceLocation = await stubWindowLocation()

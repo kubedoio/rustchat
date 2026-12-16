@@ -69,7 +69,8 @@ const AUTH_ROUTE = /^\/(login|register|forgot|reset|set)(\/|-|$)/
 const wait = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms))
 const sessionKey = () => `${authStore.token}|${route.fullPath}`
 const syncDevice = async () => {
-  if (!authStore.isAuthenticated || authStore.logoutReason || authStore.logoutAllInFlight) return
+  const blocked = authStore.logoutReason || authStore.logoutAllInFlight || authStore.isLoggingOut
+  if (!authStore.isAuthenticated || blocked) return
   const preferences = preferencesStore.preferences
   if (!preferences) return void preferencesStore.fetchPreferences()
   const permission = globalThis.Notification?.permission ?? 'denied'
@@ -95,15 +96,13 @@ const applyDeepLink = async () => {
     if (active()) runtime.storePendingTarget(target)
   }
   const waitFor = async (ready: () => boolean) => {
-    for (const deadline = Date.now() + 10000; active() && !ready() && Date.now() < deadline;)
-      await wait()
+    for (const end = Date.now() + 10000; active() && !ready() && Date.now() < end;) await wait()
     return active() && ready()
   }
   const finish = async () => {
     cancelDeepLink()
     const { post, post_id, ...query } = route.query
-    if (!post && !post_id) return
-    await router.replace({ path: route.path, query }).catch(() => {})
+    if (post || post_id) await router.replace({ path: route.path, query }).catch(() => {})
   }
   let channel = channelStore.getChannelById(target.channelId)
   if (!channel) channel = (await channelsApi.get(target.channelId).catch(() => null))?.data
@@ -127,9 +126,7 @@ const applyDeepLink = async () => {
     const root = rootId ? (await postsApi.get(rootId).catch(() => null))?.data : post
     if (!root || !active()) return retry()
     messageStore.handleNewMessage(root)
-    messageStore.messagesByChannel[target.channelId]?.sort(
-      (first, second) => Date.parse(first.timestamp) - Date.parse(second.timestamp)
-    )
+    messages()?.sort((first, second) => Date.parse(first.timestamp) - Date.parse(second.timestamp))
     if (rootId) {
       await messageStore.fetchThread(rootId)
       if (!active() || messageStore.error) return retry()
@@ -181,6 +178,7 @@ onMounted(async () => {
   await configStore.fetchPublicConfig()
   configStore.initSync()
 })
+
 onUnmounted(() => {
   if (permStatus) permStatus.onchange = null
   permStatus = false

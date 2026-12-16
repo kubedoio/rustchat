@@ -103,7 +103,7 @@ export const useAuthStore = defineStore('authStore', () => {
   const logoutReason = ref<LogoutReason | null>(readStoredLogoutReason())
   let tokenExpiryTimer: ReturnType<typeof setTimeout> | null = null
   const statusExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  let isLoggingOut = false
+  const isLoggingOut = ref(false)
   const logoutAllInFlight = ref(false)
 
   function clearTokenExpiryTimer() {
@@ -261,10 +261,10 @@ export const useAuthStore = defineStore('authStore', () => {
   }
 
   async function logout(reason: LogoutReason = 'manual') {
-    if (isLoggingOut) {
+    if (isLoggingOut.value) {
       return
     }
-    isLoggingOut = true
+    isLoggingOut.value = true
     clearTokenExpiryTimer()
     clearSelfStatusExpiryTimer()
     setLogoutReason(reason)
@@ -288,7 +288,7 @@ export const useAuthStore = defineStore('authStore', () => {
         window.location.replace('/login')
       }
     } finally {
-      isLoggingOut = false
+      isLoggingOut.value = false
     }
   }
 
@@ -390,6 +390,7 @@ export const useAuthStore = defineStore('authStore', () => {
     isInitializing,
     logoutReason,
     logoutAllInFlight,
+    isLoggingOut,
 
     // Getters
     isAuthenticated,
