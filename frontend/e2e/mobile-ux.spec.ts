@@ -3,8 +3,9 @@ import {
   clearLiveRateLimits,
   isLiveRun,
   loadLiveState,
-  openLiveApp,
+  seedStoredToken,
   selectLiveChannel,
+  waitForLiveHelpers,
 } from './support/live'
 
 // D9: the epic's axe smoke needs @axe-core/playwright, which is gated on
@@ -235,6 +236,17 @@ test.describe('Mobile overflow detector self-check', () => {
   })
 })
 
+async function openMobileShell(page: Page, token: string): Promise<void> {
+  await seedStoredToken(page, token)
+  await page.goto('/')
+  await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+  await waitForLiveHelpers(page)
+  // Mobile starts without a channel selected (the channel sidebar is in the
+  // drawer), so wait for the authenticated shell connection rather than the
+  // message composer, which only appears after a channel is selected.
+  await expect(page.locator('[title="Connection: connected"]')).toBeVisible({ timeout: 30000 })
+}
+
 test.describe('Mobile channel and composer baseline against the live backend', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', CHROMIUM_ONLY)
   test.skip(!isLiveRun(), 'requires the live stack; run scripts/e2e-live-stack.sh')
@@ -244,7 +256,7 @@ test.describe('Mobile channel and composer baseline against the live backend', (
   }) => {
     clearLiveRateLimits()
     const state = loadLiveState()
-    await openLiveApp(page, state.admin.token)
+    await openMobileShell(page, state.admin.token)
 
     const channelItem = page.locator(`[data-channel-id="${state.channels.general.id}"]`)
     if (!(await channelItem.isVisible())) {
