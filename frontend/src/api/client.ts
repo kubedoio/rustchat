@@ -34,10 +34,13 @@ const responseInterceptor = <T>(response: HttpResponse<T>): HttpResponse<T> => {
     response.data = normalizeIdsDeep(response.data) as T
   }
 
-  // Handle 401 - logout
+  // Only authenticated requests are treated as session expiry; failed logins
+  // have no token, and revoke-all uses a client without this interceptor.
   if (response.status === 401) {
     const authStore = useAuthStore()
-    authStore.logout()
+    if (authStore.token) {
+      void authStore.logout('expired')
+    }
   }
 
   return response
@@ -62,5 +65,8 @@ export const v4Api = new HttpClient({
   requestInterceptor,
   responseInterceptor,
 })
+
+// Revoke-all settles its own 401 without suppressing unrelated expiry handling.
+export const sessionRevokeApi = new HttpClient({ baseURL: API_V4_BASE, requestInterceptor })
 
 export default client

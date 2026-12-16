@@ -107,7 +107,7 @@ function handleUserAdded(event: WebSocketChannelEvent) {
   if (channelId && userId) {
     channelService.handleUserJoined(channelId, userId)
     // Refresh channel to get updated member count
-    if (typeof data.team_id === 'string') {
+    if (typeof data.team_id === 'string' && data.team_id) {
       void channelService.loadChannels(data.team_id)
     }
   }
@@ -121,7 +121,7 @@ function handleUserRemoved(event: WebSocketChannelEvent) {
   if (channelId && userId) {
     channelService.handleUserLeft(channelId, userId)
     // Refresh channel to get updated member count
-    if (typeof data.team_id === 'string') {
+    if (typeof data.team_id === 'string' && data.team_id) {
       void channelService.loadChannels(data.team_id)
     }
   }
