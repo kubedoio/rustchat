@@ -65,6 +65,23 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/files/{file_id}/link", get(get_link))
 }
 
+/// Bounded decode limits for uploaded images: reject decompression bombs and
+/// oversized dimensions before allocating the decoded pixel buffer.
+const MAX_IMAGE_DECODE_DIMENSION: u32 = 8192;
+const MAX_IMAGE_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+fn decode_uploaded_image(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_IMAGE_DECODE_ALLOC_BYTES);
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 fn filename_extension(filename: &str) -> Option<&str> {
     filename
         .rsplit_once('.')
@@ -262,7 +279,10 @@ async fn upload_file(
             let path = std::mem::take(&mut temp_guard.0);
             std::mem::forget(temp_guard);
             tokio::task::spawn_blocking(move || {
-                let result = if let Ok(img) = image::open(&path) {
+                let result = if let Some(img) = std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| decode_uploaded_image(&bytes))
+                {
                     let (w, h) = img.dimensions();
                     let w_out = Some(w as i32);
                     let h_out = Some(h as i32);

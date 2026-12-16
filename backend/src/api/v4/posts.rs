@@ -179,7 +179,9 @@ pub struct CreatePostRequest {
     #[serde(default)]
     pub props: serde_json::Value,
     #[serde(default)]
-    pub pending_post_id: String,
+    pub pending_post_id: Option<String>,
+    #[serde(default)]
+    pub client_msg_id: Option<String>,
 }
 
 async fn create_post_handler(
@@ -204,19 +206,34 @@ async fn create_post_handler(
         .filter_map(|id| parse_mm_or_uuid(id))
         .collect();
 
+    // Mattermost clients may send omitted or explicit null props; persist an
+    // empty object instead of JSON null so GET responses match the create
+    // response. Other non-object shapes keep their existing semantics.
+    let props = if input.props.is_null() {
+        json!({})
+    } else {
+        input.props
+    };
+
     let create_payload = CreatePost {
         message: input.message,
         root_post_id,
-        props: Some(input.props),
+        props: Some(props),
         file_ids,
         client_msg_id: None,
     };
 
-    let client_msg_id = if !input.pending_post_id.is_empty() {
-        Some(input.pending_post_id)
-    } else {
-        None
-    };
+    // Prefer client_msg_id over the legacy pending_post_id alias. Ignore
+    // whitespace-only values so retries without an id are not deduplicated.
+    let client_msg_id = [
+        input.client_msg_id.as_deref(),
+        input.pending_post_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|id| !id.is_empty())
+    .map(str::to_string);
 
     let post_resp = posts::create_post(
         &state,
@@ -279,7 +296,7 @@ async fn get_post(
     repo.require_channel_membership(post.channel_id, auth.user_id)
         .await?;
 
-    posts::normalize_post_avatar_urls(std::slice::from_mut(&mut post));
+    posts::populate_files(&state, std::slice::from_mut(&mut post)).await?;
     let mut mm_post: mm::Post = post.into();
     let reactions_map = reactions_for_posts(&state, &[post_id]).await?;
     if let Some(reactions) = reactions_map.get(&post_id) {
@@ -1271,7 +1288,7 @@ async fn create_ephemeral_post(
         props: crate::mattermost_compat::props::sanitize_client_props(input.post.props),
         hashtags: "".to_string(),
         file_ids: input.post.file_ids,
-        pending_post_id: input.post.pending_post_id,
+        pending_post_id: input.post.pending_post_id.unwrap_or_default(),
         metadata: None,
         is_bot: false,
         edit_history: Vec::new(),
