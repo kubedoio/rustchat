@@ -143,7 +143,12 @@ test.describe('Mobile light calls against the live backend', () => {
       await selectMobileChannel(admin.page, liveState.channels.general)
       await selectMobileChannel(second.page, liveState.channels.general)
 
-      await admin.page.getByRole('button', { name: 'Start audio call' }).click()
+      const channelHeader = admin.page.locator('header').filter({
+        has: admin.page.getByRole('heading', {
+          name: liveState.channels.general.display_name || liveState.channels.general.name,
+        }),
+      })
+      await channelHeader.getByRole('button', { name: 'Start audio call' }).click()
       await expect(activeCall(admin.page)).toHaveCount(1, { timeout: 30000 })
       await expect(activeCall(admin.page)).toBeVisible()
       await expect(admin.page.locator('[data-testid="call-failure"]')).toHaveCount(0)
