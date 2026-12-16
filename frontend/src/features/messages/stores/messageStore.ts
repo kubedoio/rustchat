@@ -37,8 +37,9 @@ export interface Message {
   files?: { id: string; name: string; url: string; size: number; mime_type: string }[]
   isPinned: boolean
   isSaved: boolean
-  status?: 'sending' | 'delivered' | 'failed'
+  status?: 'sending' | 'queued' | 'delivered' | 'failed'
   clientMsgId?: string
+  pendingFileIds?: string[]
   props?: any
   seq: number | string
   editedAt?: string
@@ -233,6 +234,10 @@ export function postToMessage(post: Post): Message {
   }
 }
 
+function isLocalPendingMessage(message: Message): boolean {
+  return message.status === 'sending' || message.status === 'queued' || message.status === 'failed'
+}
+
 export const useMessageStore = defineStore('messageStore', () => {
   // Messages grouped by channel
   const messagesByChannel = ref<Record<string, Message[]>>({})
@@ -244,6 +249,19 @@ export const useMessageStore = defineStore('messageStore', () => {
 
   // Cache computed refs per channelId so Vue can cache reactivity across callers
   const messagesCache = new Map<string, ComputedRef<Message[]>>()
+  const retryingClientIds = new Set<string>()
+
+  function mergeFetchedMessages(channelId: string, serverMessages: Message[]): Message[] {
+    const serverIds = new Set(serverMessages.map(m => m.id))
+    const serverClientIds = new Set(serverMessages.map(m => m.clientMsgId).filter(Boolean))
+    const pending = (messagesByChannel.value[channelId] || []).filter(
+      m =>
+        isLocalPendingMessage(m) &&
+        !serverIds.has(m.id) &&
+        !(m.clientMsgId && serverClientIds.has(m.clientMsgId))
+    )
+    return [...serverMessages, ...pending]
+  }
 
   function getMessages(channelId: string) {
     if (!messagesCache.has(channelId)) {
@@ -291,7 +309,7 @@ export const useMessageStore = defineStore('messageStore', () => {
         .filter(p => !p.root_post_id)
         .map(postToMessage)
         .reverse()
-      messagesByChannel.value[channelId] = messages
+      messagesByChannel.value[channelId] = mergeFetchedMessages(channelId, messages)
 
       // Update read state in unread store
       if (response.data.read_state) {
@@ -365,6 +383,15 @@ export const useMessageStore = defineStore('messageStore', () => {
 
   // Optimized for WebSocket usage
   function addOptimisticMessage(message: Message) {
+    const clientId = message.clientMsgId ?? message.id
+    const existing = message.rootId
+      ? repliesByThread.value[message.rootId] || []
+      : messagesByChannel.value[message.channelId] || []
+    if (
+      existing.some(m => m.id === message.id || m.id === clientId || m.clientMsgId === clientId)
+    ) {
+      return
+    }
     if (message.rootId) {
       if (!repliesByThread.value[message.rootId]) {
         repliesByThread.value[message.rootId] = []
@@ -386,7 +413,7 @@ export const useMessageStore = defineStore('messageStore', () => {
       const threadReplies = repliesByThread.value[rootId]
       if (threadReplies) {
         const index = threadReplies.findIndex(
-          m => m.clientMsgId === clientMsgId || m.id === clientMsgId
+          m => m.clientMsgId === clientMsgId || m.id === clientMsgId || m.id === serverMsg.id
         )
         if (index !== -1) {
           threadReplies[index] = serverMsg
@@ -398,7 +425,7 @@ export const useMessageStore = defineStore('messageStore', () => {
       const channelMessages = messagesByChannel.value[channelId]
       if (channelMessages) {
         const index = channelMessages.findIndex(
-          m => m.clientMsgId === clientMsgId || m.id === clientMsgId
+          m => m.clientMsgId === clientMsgId || m.id === clientMsgId || m.id === serverMsg.id
         )
         if (index !== -1) {
           channelMessages[index] = serverMsg
@@ -591,6 +618,7 @@ export const useMessageStore = defineStore('messageStore', () => {
     isLoadingOlder.value = false
     error.value = null
     messagesCache.clear()
+    retryingClientIds.clear()
   }
 
   async function pinMessage(messageId: string, channelId: string) {
@@ -834,7 +862,7 @@ export const useMessageStore = defineStore('messageStore', () => {
 
   // Feature store compatibility actions
   function setMessages(channelId: string, messages: Message[]) {
-    messagesByChannel.value[channelId] = messages
+    messagesByChannel.value[channelId] = mergeFetchedMessages(channelId, messages)
   }
 
   function prependMessages(channelId: string, messages: Message[]) {
@@ -978,9 +1006,63 @@ export const useMessageStore = defineStore('messageStore', () => {
   }
 
   function clearChannel(channelId: string) {
-    delete messagesByChannel.value[channelId]
+    const pending = (messagesByChannel.value[channelId] || []).filter(isLocalPendingMessage)
+    if (pending.length > 0) {
+      messagesByChannel.value[channelId] = pending
+    } else {
+      delete messagesByChannel.value[channelId]
+      messagesCache.delete(channelId)
+    }
     delete hasMoreOlderByChannel.value[channelId]
-    messagesCache.delete(channelId)
+  }
+
+  function findLoadedMessage(clientMsgId: string): Message | undefined {
+    let found: Message | undefined
+    visitLoadedMessages(message => {
+      if (!found && (message.clientMsgId === clientMsgId || message.id === clientMsgId)) {
+        found = message
+      }
+    })
+    return found
+  }
+
+  async function retryMessage(clientMsgId: string): Promise<void> {
+    const message = findLoadedMessage(clientMsgId)
+    if (!message || message.status === 'delivered' || message.status === 'sending') return
+    if (retryingClientIds.has(clientMsgId)) return
+    retryingClientIds.add(clientMsgId)
+    message.status = 'sending'
+    const id = message.clientMsgId ?? clientMsgId
+    try {
+      const { data: post } = await postsApi.create({
+        channel_id: message.channelId,
+        message: message.content,
+        root_post_id: message.rootId,
+        file_ids: message.pendingFileIds ?? (message.files || []).map(file => file.id),
+        client_msg_id: id,
+      })
+      updateOptimisticMessage(id, postToMessage(post))
+    } catch (e: unknown) {
+      log.error('Failed to retry message via REST:', e)
+      const current = findLoadedMessage(clientMsgId)
+      if (current && current.status !== 'delivered') {
+        current.status =
+          typeof navigator !== 'undefined' && navigator.onLine === false ? 'queued' : 'failed'
+      }
+    } finally {
+      retryingClientIds.delete(clientMsgId)
+    }
+  }
+
+  async function retryPendingMessages(): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    const clientIds = new Set<string>()
+    visitLoadedMessages(message => {
+      if ((message.status === 'queued' || message.status === 'failed') && message.clientMsgId) {
+        clientIds.add(message.clientMsgId)
+      }
+    })
+    await Promise.all([...clientIds].map(id => retryMessage(id)))
   }
 
   function updateMessage(message: Message) {
@@ -1056,5 +1138,7 @@ export const useMessageStore = defineStore('messageStore', () => {
     updateMessage,
     findMessageByClientId,
     getMessageById,
+    retryMessage,
+    retryPendingMessages,
   }
 })

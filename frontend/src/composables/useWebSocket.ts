@@ -68,11 +68,51 @@ const RESYNC_COALESCE_MS = 1000
 let lastResyncRequestAt: number | null = null
 
 // Connection state management
-const connectionStatus = ref<'connected' | 'reconnecting' | 'disconnected' | 'failed'>('connected')
+const connectionStatus = ref<'connected' | 'reconnecting' | 'disconnected' | 'failed' | 'offline'>(
+  'connected'
+)
 const disconnectedAt = ref<Date | null>(null)
 const reconnectAttempt = ref(0)
 const nextRetryIn = ref(0)
 const connectionError = ref<string | null>(null)
+const networkOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine !== false)
+
+let onlineHandler: (() => void) | null = null
+let offlineHandler: (() => void) | null = null
+let visibilityHandler: (() => void) | null = null
+let networkListenersBound = false
+
+function notifyOnline() {
+  onlineHandler?.()
+}
+
+function notifyOffline() {
+  offlineHandler?.()
+}
+
+function notifyVisibilityChange() {
+  visibilityHandler?.()
+}
+
+function bindNetworkListeners() {
+  if (networkListenersBound || typeof window === 'undefined') return
+  window.addEventListener('online', notifyOnline)
+  window.addEventListener('offline', notifyOffline)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', notifyVisibilityChange)
+  }
+  networkListenersBound = true
+}
+
+function unbindNetworkListeners() {
+  if (!networkListenersBound || typeof window === 'undefined') return
+  window.removeEventListener('online', notifyOnline)
+  window.removeEventListener('offline', notifyOffline)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', notifyVisibilityChange)
+  }
+  networkListenersBound = false
+}
 
 // Constants
 const STATE_TRANSITION_MS = {
@@ -133,6 +173,13 @@ function stopCountdown() {
 }
 
 function updateConnectionStatus() {
+  if (!networkOnline.value) {
+    connectionStatus.value = 'offline'
+    stopCountdown()
+    stopStatusTimer()
+    return
+  }
+
   if (connected.value) {
     connectionStatus.value = 'connected'
     disconnectedAt.value = null
@@ -469,6 +516,67 @@ export function useWebSocket() {
   const activityStore = useActivityStore()
   const toast = useToast()
 
+  function handleBrowserOffline() {
+    networkOnline.value = false
+    clearReconnectTimer()
+    stopCountdown()
+    updateConnectionStatus()
+  }
+
+  function handleBrowserOnline() {
+    networkOnline.value = true
+    const wasConnected = connected.value
+    if (wasConnected) {
+      updateConnectionStatus()
+    } else {
+      connectionStatus.value = 'reconnecting'
+      stopCountdown()
+    }
+    if (!authStore.token) {
+      updateConnectionStatus()
+      return
+    }
+    if (wasConnected) {
+      if (channelStore.currentChannelId) {
+        void messageStore.fetchMessages(channelStore.currentChannelId)
+      }
+    } else {
+      const socket = ws.value
+      const connecting = socket?.readyState === WebSocket.CONNECTING
+      if (!e2eReconnectSuspended.value && !connecting) {
+        clearReconnectTimer()
+        if (!socket || socket.readyState !== WebSocket.OPEN) connect()
+      }
+    }
+    void messageStore.retryPendingMessages()
+  }
+
+  function handleVisibilityChange() {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
+    if (!networkOnline.value || !authStore.token) return
+    if (connected.value) {
+      if (channelStore.currentChannelId) {
+        void messageStore.fetchMessages(channelStore.currentChannelId)
+      }
+      void messageStore.retryPendingMessages()
+      return
+    }
+    if (e2eReconnectSuspended.value) return
+    const socket = ws.value
+    if (
+      !socket ||
+      (socket.readyState !== WebSocket.CONNECTING && socket.readyState !== WebSocket.OPEN)
+    ) {
+      clearReconnectTimer()
+      connect()
+    }
+    void messageStore.retryPendingMessages()
+  }
+
+  onlineHandler = handleBrowserOnline
+  offlineHandler = handleBrowserOffline
+  visibilityHandler = handleVisibilityChange
+
   function applyInitialLoadSnapshot(data: unknown) {
     if (!data || typeof data !== 'object') {
       return
@@ -579,6 +687,12 @@ export function useWebSocket() {
       return
     }
 
+    bindNetworkListeners()
+    if (!networkOnline.value) {
+      updateConnectionStatus()
+      return
+    }
+
     if (ws.value?.readyState === WebSocket.OPEN) return
 
     // A previous connect() may have left a socket still CONNECTING (or
@@ -647,6 +761,10 @@ export function useWebSocket() {
           messageStore.fetchMessages(channelStore.currentChannelId)
         }
 
+        if (networkOnline.value) {
+          void messageStore.retryPendingMessages()
+        }
+
         if (openedAfterReconnect) {
           // Non-reliable WS clients must explicitly request a reconnect snapshot.
           sendAction('reconnect', {})
@@ -677,6 +795,7 @@ export function useWebSocket() {
         const terminalAuthReason = classifyTerminalAuthClose(event)
         if (terminalAuthReason) {
           clearReconnectTimer()
+          unbindNetworkListeners()
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
@@ -691,6 +810,7 @@ export function useWebSocket() {
 
         if (!authStore.token) {
           clearReconnectTimer()
+          unbindNetworkListeners()
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
@@ -704,6 +824,13 @@ export function useWebSocket() {
           // Only automatic reconnect scheduling is suppressed; the status timer
           // still advances those transitions.
           clearReconnectTimer()
+          return
+        }
+
+        if (!networkOnline.value) {
+          clearReconnectTimer()
+          stopCountdown()
+          updateConnectionStatus()
           return
         }
 
@@ -1060,6 +1187,7 @@ export function useWebSocket() {
   }
 
   function disconnect() {
+    unbindNetworkListeners()
     clearReconnectTimer()
     stopCountdown()
     stopStatusTimer()
@@ -1154,6 +1282,8 @@ export function useWebSocket() {
     const clientMsgId = crypto.randomUUID()
     const authStore = useAuthStore()
     const messageStore = useMessageStore()
+    const offline =
+      !networkOnline.value || (typeof navigator !== 'undefined' && navigator.onLine === false)
 
     // Create temp message for optimistic UI
     const tempMsg: Message = {
@@ -1168,13 +1298,18 @@ export function useWebSocket() {
       files: [],
       isPinned: false,
       isSaved: false,
-      status: 'sending',
+      status: offline ? 'queued' : 'sending',
       clientMsgId,
+      pendingFileIds: fileIds,
       rootId,
       seq: 0, // Will be assigned by server
     }
 
     messageStore.addOptimisticMessage(tempMsg)
+
+    if (offline) {
+      return
+    }
 
     try {
       const { data: post } = await postsApi.create({
@@ -1190,9 +1325,15 @@ export function useWebSocket() {
       messageStore.updateOptimisticMessage(clientMsgId, finalMsg)
     } catch (error) {
       log.error('Failed to send message via REST:', error)
-      // Ideally we'd have a store method to mark as failed
-      const msg = (messageStore.messagesByChannel[channelId] || []).find(m => m.id === clientMsgId)
-      if (msg) msg.status = 'failed'
+      const list = rootId
+        ? messageStore.repliesByThread?.[rootId]
+        : messageStore.messagesByChannel[channelId]
+      const msg = (list || []).find(m => m.clientMsgId === clientMsgId || m.id === clientMsgId)
+      if (msg && msg.status !== 'delivered') {
+        const nowOffline =
+          !networkOnline.value || (typeof navigator !== 'undefined' && navigator.onLine === false)
+        msg.status = nowOffline ? 'queued' : 'failed'
+      }
     }
   }
 
@@ -1224,6 +1365,7 @@ export function useWebSocket() {
     reconnectAttempt,
     nextRetryIn,
     connectionError,
+    isOnline: networkOnline,
     connect,
     disconnect,
     subscribe,

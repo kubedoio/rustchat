@@ -1,7 +1,15 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useMessageStore } from '@/features/messages/stores/messageStore'
 import type { Message } from '@/features/messages/stores/messageStore'
+import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
+
+const postsApiMock = vi.hoisted(() => ({
+  list: vi.fn(),
+  create: vi.fn(),
+}))
+
+vi.mock('../../../api/posts', () => ({ postsApi: postsApiMock }))
 
 function buildMessage(overrides: Partial<Message> = {}): Message {
   return {
@@ -17,6 +25,21 @@ function buildMessage(overrides: Partial<Message> = {}): Message {
     seq: overrides.seq ?? 0,
     ...overrides,
   }
+}
+
+function buildPost(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'post-1',
+    channel_id: 'channel-1',
+    user_id: 'user-1',
+    username: 'alice',
+    message: 'hello',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    is_pinned: false,
+    seq: 1,
+    ...overrides,
+  } as never
 }
 
 describe('message reaction normalization', () => {
@@ -77,5 +100,206 @@ describe('message reaction normalization', () => {
 
     const reactions = store.repliesByThread['root-1']?.[0]?.reactions || []
     expect(reactions).toEqual([])
+  })
+})
+
+describe('message send resilience', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setActivePinia(createPinia())
+  })
+
+  it('preserves pending messages across refetch and reconciles server echo by client_msg_id', async () => {
+    const store = useMessageStore()
+    const unreadStore = useUnreadStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({ id: 'post-1', status: 'delivered' }),
+      buildMessage({
+        id: 'client-echo',
+        clientMsgId: 'client-echo',
+        content: 'echo',
+        status: 'sending',
+      }),
+      buildMessage({
+        id: 'client-fail',
+        clientMsgId: 'client-fail',
+        content: 'failed locally',
+        status: 'failed',
+      }),
+      buildMessage({
+        id: 'client-queue',
+        clientMsgId: 'client-queue',
+        content: 'queued offline',
+        status: 'queued',
+      }),
+    ]
+    postsApiMock.list.mockResolvedValue({
+      data: {
+        messages: [
+          buildPost({ id: 'server-echo', message: 'echo', client_msg_id: 'client-echo', seq: 3 }),
+          buildPost({ id: 'post-new', message: 'new', seq: 2 }),
+        ],
+        read_state: { last_read_message_id: 3, first_unread_message_id: null },
+      },
+    })
+
+    await store.fetchMessages('channel-1')
+
+    const messages = store.messagesByChannel['channel-1'] || []
+    expect(messages.map(message => message.id)).toEqual([
+      'post-new',
+      'server-echo',
+      'client-fail',
+      'client-queue',
+    ])
+    expect(messages.find(message => message.id === 'client-echo')).toBeUndefined()
+    expect(messages.find(message => message.id === 'client-fail')?.status).toBe('failed')
+    expect(messages.find(message => message.id === 'client-queue')?.status).toBe('queued')
+    expect(unreadStore.getChannelReadStateValue('channel-1')).toEqual({
+      last_read_message_id: 3,
+      first_unread_message_id: null,
+    })
+  })
+
+  it('keeps pending messages across clearChannel and dedupes websocket echoes', () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({ id: 'delivered-1', status: 'delivered' }),
+      buildMessage({
+        id: 'client-fail',
+        clientMsgId: 'client-fail',
+        content: 'failed locally',
+        status: 'failed',
+      }),
+    ]
+
+    store.clearChannel('channel-1')
+    expect(store.messagesByChannel['channel-1']?.map(message => message.id)).toEqual([
+      'client-fail',
+    ])
+
+    store.handleNewMessage(
+      buildPost({
+        id: 'server-fail',
+        message: 'failed locally',
+        client_msg_id: 'client-fail',
+        seq: 4,
+      })
+    )
+
+    const messages = store.messagesByChannel['channel-1'] || []
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({
+      id: 'server-fail',
+      clientMsgId: 'client-fail',
+      status: 'delivered',
+    })
+  })
+
+  it('retries with the same client_msg_id and reconciles without duplicates', async () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      {
+        ...buildMessage({ id: 'client-1', clientMsgId: 'client-1', content: 'retry me' }),
+        status: 'failed',
+        pendingFileIds: ['file-1'],
+      },
+    ]
+    postsApiMock.create.mockResolvedValue({
+      data: buildPost({ id: 'server-1', message: 'retry me', client_msg_id: 'client-1' }),
+    })
+
+    await store.retryMessage('client-1')
+
+    expect(postsApiMock.create).toHaveBeenCalledWith({
+      channel_id: 'channel-1',
+      message: 'retry me',
+      root_post_id: undefined,
+      file_ids: ['file-1'],
+      client_msg_id: 'client-1',
+    })
+    const messages = store.messagesByChannel['channel-1'] || []
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({ id: 'server-1', status: 'delivered' })
+  })
+
+  it('avoids duplicate concurrent retries and skips retries while offline', async () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({
+        id: 'client-1',
+        clientMsgId: 'client-1',
+        content: 'retry me',
+        status: 'failed',
+      }),
+    ]
+    let resolveCreate!: (value: { data: unknown }) => void
+    postsApiMock.create.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveCreate = resolve
+        })
+    )
+
+    const first = store.retryMessage('client-1')
+    const second = store.retryMessage('client-1')
+    await Promise.resolve()
+    expect(postsApiMock.create).toHaveBeenCalledTimes(1)
+    resolveCreate({
+      data: buildPost({ id: 'server-1', message: 'retry me', client_msg_id: 'client-1' }),
+    })
+    await Promise.all([first, second])
+
+    const originalOnLine = navigator.onLine
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+    try {
+      store.messagesByChannel['channel-2'] = [
+        buildMessage({
+          id: 'client-2',
+          channelId: 'channel-2',
+          clientMsgId: 'client-2',
+          status: 'queued',
+        }),
+      ]
+      await store.retryPendingMessages()
+      expect(postsApiMock.create).toHaveBeenCalledTimes(1)
+      expect(store.messagesByChannel['channel-2']?.[0]?.status).toBe('queued')
+    } finally {
+      Object.defineProperty(window.navigator, 'onLine', {
+        configurable: true,
+        value: originalOnLine,
+      })
+    }
+  })
+
+  it('auto-retries queued and failed messages when online and records retry failure state', async () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({
+        id: 'client-queued',
+        clientMsgId: 'client-queued',
+        status: 'queued',
+        content: 'queued',
+      }),
+      buildMessage({
+        id: 'client-failed',
+        clientMsgId: 'client-failed',
+        status: 'failed',
+        content: 'failed',
+      }),
+      buildMessage({ id: 'delivered', status: 'delivered' }),
+    ]
+    postsApiMock.create
+      .mockResolvedValueOnce({
+        data: buildPost({ id: 'server-queued', client_msg_id: 'client-queued', message: 'queued' }),
+      })
+      .mockRejectedValueOnce(new Error('still offline'))
+
+    await store.retryPendingMessages()
+
+    expect(postsApiMock.create).toHaveBeenCalledTimes(2)
+    const byId = new Map((store.messagesByChannel['channel-1'] || []).map(m => [m.id, m]))
+    expect(byId.get('server-queued')?.status).toBe('delivered')
+    expect(byId.get('client-failed')?.status).toBe('failed')
   })
 })

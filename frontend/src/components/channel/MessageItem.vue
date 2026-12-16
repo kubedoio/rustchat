@@ -72,6 +72,7 @@ const editContent = ref('')
 const editInputRef = ref<HTMLTextAreaElement | null>(null)
 const emojiButtonRef = ref<HTMLElement | null>(null)
 const saving = ref(false)
+const retrying = ref(false)
 const { renderMarkdown } = useMarkdownRenderer()
 
 // Feedback state for bot messages
@@ -278,6 +279,17 @@ function handleReply() {
   emit('reply', props.message.id)
 }
 
+async function handleRetry() {
+  const clientMsgId = props.message.clientMsgId
+  if (!clientMsgId || retrying.value) return
+  retrying.value = true
+  try {
+    await messageStore.retryMessage(clientMsgId)
+  } finally {
+    retrying.value = false
+  }
+}
+
 const formattedContent = computed(() => {
   return renderMarkdown(props.message.content, authStore.user?.username || undefined)
 })
@@ -465,6 +477,7 @@ async function toggleReaction(emoji: string) {
       isMentioned ? 'bg-brand/5' : '',
       {
         'opacity-70': message.status === 'sending',
+        'bg-warning/5': message.status === 'queued',
         'bg-danger/5': message.status === 'failed',
         'border-l-2 border-danger': message.isError,
       },
@@ -517,9 +530,28 @@ async function toggleReaction(emoji: string) {
           class="text-[10px] text-text-3 italic animate-pulse"
           >Sending...</span
         >
-        <span v-if="message.status === 'failed'" class="text-[10px] text-danger font-medium"
+        <span
+          v-if="message.status === 'queued'"
+          data-testid="message-status-queued"
+          class="text-[10px] text-warning font-medium"
+          title="Will send when you're back online"
+          >Queued</span
+        >
+        <span
+          v-if="message.status === 'failed'"
+          data-testid="message-status-failed"
+          class="text-[10px] text-danger font-medium"
           >Failed</span
         >
+        <button
+          v-if="message.status === 'failed' && message.clientMsgId"
+          data-testid="message-retry-button"
+          class="text-[10px] font-semibold text-danger underline disabled:opacity-50"
+          :disabled="retrying"
+          @click.stop="handleRetry"
+        >
+          {{ retrying ? 'Retrying...' : 'Retry' }}
+        </button>
         <span v-if="message.isStreaming" class="text-[10px] text-text-3 italic animate-pulse"
           >thinking...</span
         >

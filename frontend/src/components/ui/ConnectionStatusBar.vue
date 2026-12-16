@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { WifiOff, Loader2, AlertCircle } from 'lucide-vue-next'
 
 const props = defineProps<{
-  status: 'reconnecting' | 'disconnected' | 'failed'
+  status: 'offline' | 'reconnecting' | 'disconnected' | 'failed'
   nextRetryIn: number
 }>()
 
@@ -13,6 +13,14 @@ const emit = defineEmits<{
 
 const config = computed(() => {
   switch (props.status) {
+    case 'offline':
+      return {
+        bg: 'bg-slate-600/95',
+        icon: WifiOff,
+        iconClass: '',
+        message: 'You are offline. Messages will be queued until you reconnect.',
+        showRetry: false,
+      }
     case 'reconnecting':
       return {
         bg: 'bg-amber-500/95',
