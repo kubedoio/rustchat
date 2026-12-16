@@ -1,22 +1,63 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { ref } from 'vue'
 import { log } from '@/utils/log'
 import {
+  PERMISSION_EVENT,
   WEB_DEVICE_ID_KEY,
   attachCurrentDevice,
-  detachCurrentDevice,
-  getOrCreateDeviceId,
-  isNotificationDeliveryEnabled,
-  syncCurrentDevice,
-} from './deviceRegistration'
-import {
   buildNotificationTargetUrl,
   consumePendingTarget as consumePendingNotificationTarget,
+  detachCurrentDevice,
   focusDeepLinkPost,
+  getOrCreateDeviceId,
+  isNotificationDeliveryEnabled,
   normalizeNotificationTarget,
+  notifyPermissionChange,
   resolveNotificationTarget,
   showDesktopNotification,
   storePendingTarget as storePendingNotificationTarget,
-} from './deepLink'
+  syncCurrentDevice,
+  takePendingTarget,
+} from './notificationRuntime'
+
+const clientPost = vi.fn()
+vi.mock('@vueuse/core', () => ({
+  useSessionStorage: (_key: string, initialValue: string) => ref(initialValue),
+}))
+vi.mock('@/composables/useUserSummary', () => ({ clearUserSummaryCache: vi.fn() }))
+vi.mock('@/features/permissions/capabilities', () => ({ clearChannelPermissionCache: vi.fn() }))
+vi.mock('@/features/presence', () => ({ usePresenceStore: () => ({ clear: vi.fn() }) }))
+vi.mock('@/features/messages/stores/messageStore', () => ({
+  useMessageStore: () => ({ resetSessionState: vi.fn() }),
+}))
+vi.mock('@/features/channels/stores/channelStore', () => ({
+  useChannelStore: () => ({ clearChannels: vi.fn() }),
+}))
+vi.mock('@/features/unreads/stores/unreadStore', () => ({
+  useUnreadStore: () => ({ clearAllState: vi.fn() }),
+}))
+vi.mock('@/features/teams/stores/teamStore', () => ({
+  useTeamStore: () => ({ clear: vi.fn() }),
+}))
+vi.mock('@/features/channels/stores/channelPreferencesStore', () => ({
+  useChannelPreferencesStore: () => ({ clearState: vi.fn() }),
+}))
+vi.mock('@/features/ui/stores/uiStore', () => ({
+  useUIStore: () => ({
+    closeVideoCall: vi.fn(),
+    closeRhs: vi.fn(),
+    closeSettings: vi.fn(),
+    closeLhs: vi.fn(),
+  }),
+}))
+vi.mock('@/features/calls', () => ({ useCallsStore: () => ({ resetSessionState: vi.fn() }) }))
+vi.mock('@/features/theme/stores/themeStore', () => ({
+  useThemeStore: () => ({ syncFromServer: vi.fn() }),
+}))
+vi.mock('@/api/client', () => ({
+  default: { post: clientPost, get: vi.fn(), put: vi.fn() },
+}))
 
 function fakeStorage(initial: Record<string, string> = {}): Storage {
   const data = new Map(Object.entries(initial))
@@ -43,6 +84,8 @@ function fakeResponse(ok = true, status = 200): Response {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  localStorage.clear()
+  sessionStorage.clear()
   document.body.innerHTML = ''
 })
 
@@ -100,6 +143,7 @@ describe('notification device registration', () => {
     const [url, init] = fetchImpl.mock.calls[0]!
     expect(url).toBe('/api/v4/users/sessions/device')
     expect(init.method).toBe('DELETE')
+    expect(init.keepalive).toBe(true)
     expect(JSON.parse(init.body as string)).toEqual({ device_id: 'web-test-device-2' })
   })
 
@@ -251,6 +295,25 @@ describe('notification deep links', () => {
     expect(consumePendingNotificationTarget(storage)).toBeNull()
   })
 
+  it('leaves the pending target stored during unauthenticated navigation', () => {
+    const storage = fakeStorage()
+    storePendingNotificationTarget({ channelId: 'channel-1', postId: 'post-1' }, storage)
+
+    expect(takePendingTarget(false, storage)).toBeNull()
+    expect(consumePendingNotificationTarget(storage)).toEqual({
+      channelId: 'channel-1',
+      postId: 'post-1',
+    })
+  })
+
+  it('dispatches a permission event so the device syncs without PermissionStatus', () => {
+    const listener = vi.fn()
+    window.addEventListener(PERMISSION_EVENT, listener)
+    notifyPermissionChange()
+    window.removeEventListener(PERMISSION_EVENT, listener)
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
   it('normalizes backend Mattermost-encoded channel and post ids', () => {
     const channel = 'nretnretnfytdyetnretnretnr'
     const post = 'retnretnrjbnfytnretnretnre'
@@ -321,5 +384,65 @@ describe('notification deep links', () => {
     expect(focus).toHaveBeenCalledTimes(1)
     expect(assign).toHaveBeenCalledWith('/channels/channel-1?post=post-1')
     expect(notification.close).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('logout device detachment', () => {
+  it('awaits keepalive detach before revoking the session', async () => {
+    setActivePinia(createPinia())
+    const replace = vi.fn()
+    const order: string[] = []
+    let releaseDetach!: (value: Response) => void
+    const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
+      order.push('detach')
+      expect(init?.keepalive).toBe(true)
+      return new Promise<Response>(resolve => {
+        releaseDetach = resolve
+      })
+    })
+    vi.stubGlobal('fetch', fetchImpl)
+    vi.stubGlobal('window', { location: { pathname: '/', replace } })
+    localStorage.setItem(WEB_DEVICE_ID_KEY, 'web-logout-device')
+    clientPost.mockReset()
+    clientPost.mockImplementation(() => {
+      order.push('revoke')
+      return Promise.resolve({ data: { status: 'OK' } })
+    })
+    const { useAuthStore } = await import('@/features/auth/stores/authStore')
+    const store = useAuthStore()
+    store.token = 'synthetic-logout-token'
+
+    const loggingOut = store.logout()
+    await Promise.resolve()
+    expect(order).toEqual(['detach'])
+    expect(clientPost).not.toHaveBeenCalled()
+
+    releaseDetach(fakeResponse())
+    await loggingOut
+    expect(order).toEqual(['detach', 'revoke'])
+    expect(clientPost).toHaveBeenCalledWith('/auth/logout')
+    expect(store.token).toBe('')
+    expect(replace).toHaveBeenCalledWith('/login')
+  })
+
+  it('clears local state and redirects when detach is rejected', async () => {
+    setActivePinia(createPinia())
+    vi.spyOn(log, 'warn').mockImplementation(() => {})
+    const replace = vi.fn()
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('network down')))
+    vi.stubGlobal('window', { location: { pathname: '/', replace } })
+    localStorage.setItem(WEB_DEVICE_ID_KEY, 'web-expired-device')
+    clientPost.mockReset()
+    const { useAuthStore } = await import('@/features/auth/stores/authStore')
+    const store = useAuthStore()
+    store.token = 'synthetic-expired-token'
+    store.user = { id: 'user-1', username: 'alice' } as never
+
+    await store.logout('expired')
+
+    expect(store.token).toBe('')
+    expect(store.user).toBeNull()
+    expect(clientPost).not.toHaveBeenCalled()
+    expect(replace).toHaveBeenCalledWith('/login')
   })
 })

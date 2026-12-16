@@ -18,8 +18,8 @@ import { usePreferencesStore } from './features/preferences/stores/preferencesSt
 import { channelsApi } from '@/api/channels'
 import { postsApi } from '@/api/posts'
 import { normalizeEntityId as normalizeId } from '@/utils/idCompat'
-import * as notificationDeepLink from './features/notifications/deepLink'
-import { syncCurrentDevice } from './features/notifications/deviceRegistration'
+import * as notificationDeepLink from './features/notifications/notificationRuntime'
+import { syncCurrentDevice } from './features/notifications/notificationRuntime'
 import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
 import ActiveCall from './components/calls/ActiveCall.vue'
 import IncomingCallModal from './components/calls/IncomingCallModal.vue'
@@ -128,12 +128,10 @@ function ingestDeepLinkTarget() {
     return
   }
   pendingDeepLink = null
-  if (!authStore.isAuthenticated && route.path === '/login') return
-  const stored = notificationDeepLink.consumePendingTarget()
-  if (authStore.isAuthenticated && stored) {
-    pendingDeepLink = stored
-    void applyPendingDeepLink()
-  }
+  const stored = notificationDeepLink.takePendingTarget(authStore.isAuthenticated)
+  if (!stored) return
+  pendingDeepLink = stored
+  void applyPendingDeepLink()
 }
 watch(() => route.fullPath, ingestDeepLinkTarget, { immediate: true })
 watch(
@@ -146,6 +144,7 @@ onMounted(async () => {
     register(toastManagerRef.value)
   }
   window.addEventListener('focus', syncNotificationDevice)
+  window.addEventListener(notificationDeepLink.PERMISSION_EVENT, syncNotificationDevice)
   void navigator.permissions
     ?.query({ name: 'notifications' })
     .then(status => (status.onchange = () => void syncNotificationDevice()))
@@ -153,7 +152,10 @@ onMounted(async () => {
   await configStore.fetchPublicConfig()
   configStore.initSync()
 })
-onUnmounted(() => window.removeEventListener('focus', syncNotificationDevice))
+onUnmounted(() => {
+  window.removeEventListener('focus', syncNotificationDevice)
+  window.removeEventListener(notificationDeepLink.PERMISSION_EVENT, syncNotificationDevice)
+})
 
 // Connect realtime only when this tab is the active tab for the session.
 watch(

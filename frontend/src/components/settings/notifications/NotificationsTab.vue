@@ -7,6 +7,7 @@ import SettingItemMax from '../SettingItemMax.vue'
 import { useAuthStore } from '../../../features/auth/stores/authStore'
 import { usePreferencesStore } from '../../../features/preferences/stores/preferencesStore'
 import { useToast } from '../../../composables/useToast'
+import { notifyPermissionChange } from '@/features/notifications/notificationRuntime'
 
 const preferencesStore = usePreferencesStore()
 const authStore = useAuthStore()
@@ -217,6 +218,7 @@ async function requestNotificationPermission() {
 
   try {
     notificationPermission.value = await Notification.requestPermission()
+    notifyPermissionChange()
 
     if (notificationPermission.value === 'granted') {
       toast.success('Permission granted', 'Desktop notifications are now enabled')

@@ -1,7 +1,7 @@
 import { log } from '@/utils/log'
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../features/auth/stores/authStore'
-import * as notificationDeepLink from '../features/notifications/deepLink'
+import * as notificationDeepLink from '../features/notifications/notificationRuntime'
 import client from '../api/client'
 
 const router = createRouter({
