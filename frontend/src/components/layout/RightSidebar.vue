@@ -37,7 +37,7 @@ function handleJump(messageId: string) {
       class="h-12 border-b border-border-dim flex items-center justify-between px-4 shrink-0 bg-surface-dim"
     >
       <h3 class="font-bold text-[15px] text-gray-900 uppercase tracking-wider">
-        <span v-if="ui.rhsView === 'thread'">{{ ui.rhsContextId ? 'Thread' : 'Threads' }}</span>
+        <span v-if="ui.rhsView === 'thread'">Thread</span>
         <span v-else-if="ui.rhsView === 'search'">Search</span>
         <span v-else-if="ui.rhsView === 'info'">Channel Info</span>
         <span v-else-if="ui.rhsView === 'members'">Members</span>

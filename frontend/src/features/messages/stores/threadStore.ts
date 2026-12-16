@@ -2,21 +2,29 @@ import { log } from '@/utils/log'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { Post } from '../../../api/posts'
-import { threadsApi, type ThreadParticipant } from '../../../api/threads'
+import { threadsApi, type Thread } from '../../../api/threads'
+import { threadService } from '../services/threadService'
 import { getApiErrorMessage } from '../../../core/errors/errorUtils'
 import { useChannelStore } from '@/features/channels/stores/channelStore'
 import { useTeamStore } from '@/features/teams/stores/teamStore'
+import { normalizeEntityId as nid, normalizeIdsDeep } from '@/utils/idCompat'
 
 export interface ThreadState {
   isOpen: boolean
   parentPostId: string | null
   parentPost: Post | null
   replies: Post[]
+  participants: Thread['participants']
+  isFollowing: boolean
+  isUpdatingFollow: boolean
   hasMore: boolean
   cursor: string | null
   isLoading: boolean
   isSending: boolean
   draft: string
+  error: string | null
+  replyError: string | null
+  followError: string | null
 }
 
 export const useThreadStore = defineStore('thread', () => {
@@ -25,42 +33,41 @@ export const useThreadStore = defineStore('thread', () => {
   const parentPostId = ref<string | null>(null)
   const parentPost = ref<Post | null>(null)
   const replies = ref<Post[]>([])
-  const participants = ref<ThreadParticipant[]>([])
-  const isFollowing = ref(false)
-  const isUpdatingFollow = ref(false)
+  // prettier-ignore
+  const participants = ref<Thread['participants']>([]), isFollowing = ref(false), isUpdatingFollow = ref(false)
   const hasMore = ref(false)
   const cursor = ref<string | null>(null)
   const isLoading = ref(false)
   const isSending = ref(false)
   const draft = ref('')
-  const error = ref<string | null>(null)
-  const replyError = ref<string | null>(null)
+  // prettier-ignore
+  const error = ref<string | null>(null), replyError = ref<string | null>(null), followError = ref<string | null>(null)
+
+  let loadToken = 0
+  let pendingReply: { rootId: string; message: string; id: string } | null = null
+  const teamId = () => useTeamStore().currentTeamId || useChannelStore().currentChannel?.team_id
 
   // Getters
   const replyCount = computed(() => replies.value.length)
 
   // Actions
   async function openThread(postId: string): Promise<void> {
-    if (parentPostId.value === postId && isOpen.value) return
-
+    postId = nid(postId) ?? postId
+    const same = isOpen.value && parentPostId.value === postId
+    if (same && !error.value && (parentPost.value || isLoading.value)) return
+    if (isOpen.value) closeThread()
+    const token = ++loadToken
     isOpen.value = true
     parentPostId.value = postId
-    parentPost.value = null
     isLoading.value = true
     replies.value = []
-    participants.value = []
-    isFollowing.value = false
-    error.value = null
-    replyError.value = null
-    const team = useTeamStore().currentTeamId || useChannelStore().currentChannel?.team_id
+    const team = teamId()
 
     try {
-      const [postsResponse, detailResponse] = await Promise.all([
-        threadsApi.getPostsThread(postId, { limit: 50 }),
-        team ? threadsApi.get(postId, team).catch(() => null) : Promise.resolve(null),
-      ])
-      const response = postsResponse.data
-      const detail = detailResponse?.data || null
+      const response = await threadService.getThread(postId, { limit: 50 })
+      if (token !== loadToken) return
+      const detail = team ? (await threadsApi.get(postId, team).catch(() => null))?.data : null
+      if (token !== loadToken) return
       isFollowing.value = Boolean(detail?.is_following)
       parentPost.value = response.posts[postId] || null
       replies.value = response.order
@@ -69,20 +76,19 @@ export const useThreadStore = defineStore('thread', () => {
         .filter((post): post is Post => post !== undefined)
       cursor.value = response.next_cursor || null
       hasMore.value = !!response.next_cursor
-      participants.value = detail?.participants?.length
-        ? detail.participants
-        : [parentPost.value, ...replies.value]
-            .filter((post): post is Post => !!post)
-            .filter((post, i, all) => all.findIndex(p => p.user_id === post.user_id) === i)
-            .map(post => ({ id: post.user_id }))
+      // prettier-ignore
+      participants.value = normalizeIdsDeep(detail?.participants?.length ? detail.participants : [...new Set([parentPost.value, ...replies.value].filter((p): p is Post => !!p).map(p => p.user_id))].map(id => ({ id })))
 
       const savedDraft = localStorage.getItem(`thread_draft_${postId}`)
       if (savedDraft) draft.value = savedDraft
+      // Backend mark-read upserts thread_memberships with following=true (known gap).
+      if (team) threadsApi.markAsRead(postId, team).catch(e => log.error('mark read failed:', e))
     } catch (loadError) {
+      if (token !== loadToken) return
       log.error('Failed to load thread:', loadError)
       error.value = getApiErrorMessage(loadError) || 'Failed to load thread'
     } finally {
-      isLoading.value = false
+      if (token === loadToken) isLoading.value = false
     }
   }
 
@@ -90,10 +96,15 @@ export const useThreadStore = defineStore('thread', () => {
     if (parentPostId.value && draft.value.trim()) {
       localStorage.setItem(`thread_draft_${parentPostId.value}`, draft.value)
     }
+    loadToken++
+    isLoading.value = false
     isOpen.value = false
     parentPostId.value = null
     parentPost.value = null
     replies.value = []
+    participants.value = []
+    isFollowing.value = false
+    error.value = replyError.value = followError.value = null
     hasMore.value = false
     cursor.value = null
     draft.value = ''
@@ -103,12 +114,10 @@ export const useThreadStore = defineStore('thread', () => {
     if (!parentPostId.value || !cursor.value || isLoading.value) return
     isLoading.value = true
     try {
-      const response = (
-        await threadsApi.getPostsThread(parentPostId.value, {
-          cursor: cursor.value,
-          limit: 50,
-        })
-      ).data
+      const response = await threadService.getThread(parentPostId.value, {
+        cursor: cursor.value,
+        limit: 50,
+      })
       const newReplies = response.order
         .filter(id => id !== parentPostId.value)
         .map(id => response.posts[id])
@@ -123,48 +132,42 @@ export const useThreadStore = defineStore('thread', () => {
     }
   }
 
-  async function sendReply(message: string, _fileIds: string[] = []): Promise<void> {
+  async function sendReply(message: string, fileIds: string[] = []): Promise<void> {
     if (!parentPostId.value || !parentPost.value || isSending.value || !message.trim()) return
+    const rootId = parentPostId.value
+    const text = message.trim()
+    // prettier-ignore
+    if (!pendingReply || pendingReply.rootId !== rootId || pendingReply.message !== text) pendingReply = { rootId, message: text, id: crypto.randomUUID() }
     isSending.value = true
     replyError.value = null
     try {
-      const { data: reply } = await threadsApi.reply({
-        channel_id: parentPost.value.channel_id,
-        root_id: parentPostId.value,
-        message: message.trim(),
-        pending_post_id: crypto.randomUUID(),
-      })
-      if (!replies.value.some(r => r.id === reply.id)) replies.value.push(reply)
+      const reply = await threadService.sendReply(
+        parentPost.value.channel_id,
+        parentPostId.value,
+        text,
+        fileIds,
+        pendingReply.id
+      )
+      pendingReply = null
+      if (parentPostId.value !== rootId) return
+      onNewReply(reply)
       draft.value = ''
       localStorage.removeItem(`thread_draft_${parentPostId.value}`)
-      if (parentPost.value) {
-        parentPost.value.reply_count = (parentPost.value.reply_count || 0) + 1
-      }
-    } catch (sendError) {
-      log.error('Failed to send reply:', sendError)
-      replyError.value = getApiErrorMessage(sendError) || 'Failed to send reply'
+    } catch (error) {
+      log.error('Failed to send reply:', error)
+      replyError.value = getApiErrorMessage(error) || 'Failed to send reply'
     } finally {
       isSending.value = false
     }
   }
 
+  // prettier-ignore
   async function setFollow(following: boolean): Promise<void> {
-    const rootId = parentPostId.value
-    const team = useTeamStore().currentTeamId || useChannelStore().currentChannel?.team_id
+    const rootId = parentPostId.value, team = teamId()
     if (!rootId || !team || isUpdatingFollow.value) return
-    isUpdatingFollow.value = true
-    error.value = null
-    try {
-      const response = following
-        ? await threadsApi.follow(rootId, team)
-        : await threadsApi.unfollow(rootId, team)
-      isFollowing.value = response?.data?.is_following ?? following
-    } catch (followError) {
-      error.value = getApiErrorMessage(followError) || 'Failed to update follow state'
-      log.error('Failed to update thread follow state:', followError)
-    } finally {
-      isUpdatingFollow.value = false
-    }
+    isUpdatingFollow.value = true; followError.value = null
+    try { const res = following ? await threadsApi.follow(rootId, team) : await threadsApi.unfollow(rootId, team); isFollowing.value = res?.data?.is_following ?? following }
+    catch (error) { followError.value = getApiErrorMessage(error) || 'Failed to update follow state' } finally { isUpdatingFollow.value = false }
   }
 
   function setDraft(value: string): void {
@@ -176,18 +179,24 @@ export const useThreadStore = defineStore('thread', () => {
 
   // WebSocket event handlers
   function onNewReply(post: Post): void {
+    const id = nid(post.id) ?? post.id
     // Only add if not already present (avoid duplicates)
-    const exists = replies.value.some(r => r.id === post.id)
+    const exists = replies.value.some(r => r.id === id || r.id === post.id)
     if (!exists) {
-      replies.value.push(post)
+      replies.value.push({ ...post, id })
       // Update reply count on parent post
       if (parentPost.value) {
         parentPost.value.reply_count = (parentPost.value.reply_count || 0) + 1
       }
+      // prettier-ignore
+      const userId = post.user_id ? (nid(post.user_id) ?? post.user_id) : ''
+      if (userId && !participants.value.some(p => p.id === userId))
+        participants.value.push({ id: userId, username: post.username })
     }
   }
 
   function onPostDeleted(postId: string): void {
+    postId = nid(postId) ?? postId
     const index = replies.value.findIndex(r => r.id === postId)
     if (index !== -1) {
       replies.value.splice(index, 1)
@@ -217,6 +226,7 @@ export const useThreadStore = defineStore('thread', () => {
     draft,
     error,
     replyError,
+    followError,
     replyCount,
     openThread,
     closeThread,

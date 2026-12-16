@@ -20,8 +20,14 @@ const authStore = reactive({
 
 const uiStore = reactive({
   isLhsOpen: false,
+  rhsView: null as string | null,
+  rhsContextId: null as string | null,
   toggleLhs: vi.fn(),
   openSettings: vi.fn(),
+  openRhs: vi.fn((view: string | null, contextId?: string) => {
+    uiStore.rhsView = view
+    uiStore.rhsContextId = contextId || null
+  }),
 })
 
 const configStore = reactive({
@@ -129,6 +135,8 @@ describe('GlobalHeader', () => {
       status_text: '',
     }
     uiStore.isLhsOpen = false
+    uiStore.rhsView = null
+    uiStore.rhsContextId = null
     configStore.siteConfig = { site_name: 'TestChat', logo_url: '' }
     teamStore.currentTeam = { id: 'team-1', name: 'engineering', display_name: 'Engineering' }
     presenceStore.self = { presence: 'online' }
@@ -282,6 +290,30 @@ describe('GlobalHeader', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Admin Console')
+  })
+
+  it('opens the threads list from the header even when a thread is open', async () => {
+    uiStore.rhsView = 'thread'
+    uiStore.rhsContextId = 'root-1'
+    const GlobalHeader = (await import('./GlobalHeader.vue')).default
+
+    const wrapper = mount(GlobalHeader, {
+      global: {
+        stubs: {
+          SearchModal: true,
+          QuickSwitcherModal: true,
+          SetStatusModal: true,
+          RcAvatar: true,
+          NotificationsDropdown: true,
+          ActivityFeed: true,
+        },
+      },
+    })
+
+    const threadsButton = wrapper.get('[data-testid="threads-button"]')
+    await threadsButton.trigger('click')
+    expect(uiStore.openRhs).toHaveBeenCalledWith('thread')
+    expect(uiStore.rhsContextId).toBeNull()
   })
 
   it('does not register its own Cmd+K handler (QuickSwitcherHost owns the shortcut)', async () => {

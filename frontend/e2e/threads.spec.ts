@@ -28,6 +28,13 @@ async function sendRootMessage(page: Page, text: string) {
   await expect(page.getByText(text, { exact: true })).toBeVisible({ timeout: 15000 })
 }
 
+async function expectNoHorizontalOverflow(page: Page) {
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+}
+
 test.describe('Threads mobile UX against the live backend', () => {
   test.skip(!isLiveRun(), 'requires the live stack; run scripts/e2e-live-stack.sh')
 
@@ -45,15 +52,27 @@ test.describe('Threads mobile UX against the live backend', () => {
     await sendRootMessage(page, root)
 
     const row = page.locator('[data-message-id]').filter({ hasText: root }).first()
+    // MessageItem's reply action is hover-only; touch-only devices cannot reveal
+    // it until MessageItem exposes that action without hover.
     await row.hover()
     await row.getByTitle('Reply in thread').click({ force: true })
 
     const participants = page.getByTestId('thread-participants')
     await expect(participants).toBeVisible({ timeout: 15000 })
     await expect(participants).toContainText(liveState.admin.username)
+    await expectNoHorizontalOverflow(page)
 
     const toggle = page.getByTestId('thread-follow-toggle')
     await expect(toggle).toBeVisible()
+    for (const control of [
+      toggle,
+      page.getByLabel('Send reply'),
+      page.getByTestId('threads-button'),
+    ]) {
+      const box = await control.boundingBox()
+      expect(box?.height).toBeGreaterThanOrEqual(44)
+      expect(box?.width).toBeGreaterThanOrEqual(44)
+    }
 
     const reply = uniqueMessage('mobile thread reply')
     await page.getByLabel('Reply to thread').fill(reply)
@@ -65,6 +84,7 @@ test.describe('Threads mobile UX against the live backend', () => {
     await page.getByLabel('Send reply').click()
     const replyResponse = await replyPosted
     expect(replyResponse.ok(), `create reply failed with HTTP ${replyResponse.status()}`).toBe(true)
+    // Strict mode: optimistic reply + WS echo must resolve to exactly one row.
     await expect(page.getByText(reply, { exact: true })).toHaveCount(1, { timeout: 15000 })
 
     if ((await toggle.innerText()).trim() === 'Following') {
@@ -90,10 +110,24 @@ test.describe('Threads mobile UX against the live backend', () => {
     await page.getByTestId('threads-button').click()
     const list = page.getByTestId('thread-list-panel')
     await expect(list).toBeVisible({ timeout: 15000 })
+    await expectNoHorizontalOverflow(page)
     const item = list.locator('[data-thread-id]').filter({ hasText: root }).first()
     await expect(item).toBeVisible({ timeout: 15000 })
+    const itemBox = await item.boundingBox()
+    expect(itemBox?.height).toBeGreaterThanOrEqual(44)
+    // Backend mark-read upserts following=true, so wait for it before unfollowing.
+    const markRead = page.waitForResponse(
+      response =>
+        response.request().method() === 'PUT' &&
+        response.url().includes('/threads/') &&
+        response.url().includes('/read/'),
+      { timeout: 15000 }
+    )
     await item.click()
+    const markReadResponse = await markRead
+    expect(markReadResponse.ok()).toBe(true)
     await expect(page.getByTestId('thread-participants')).toBeVisible({ timeout: 15000 })
+    await expectNoHorizontalOverflow(page)
 
     const reopenedToggle = page.getByTestId('thread-follow-toggle')
     await expect(reopenedToggle).toHaveText('Following')
