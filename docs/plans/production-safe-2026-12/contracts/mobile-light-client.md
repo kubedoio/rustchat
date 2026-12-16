@@ -33,7 +33,7 @@ Endpoints: `POST /users/login`, `/users/logout`, OIDC authorize/callback,
 
 Endpoints: `GET /users/me/teams`, `/users/me/teams/{team_id}/channels`,
 `/users/me/channels`, `/teams/{team_id}/channels`, channel member and unread
-endpoints, `GET /users/status/ids`.
+endpoints, `POST /users/status/ids`.
 
 ### J3 — Read and send messages
 
@@ -43,7 +43,7 @@ endpoints, `GET /users/status/ids`.
 - Mark channel viewed; unread clears consistently.
 
 Endpoints: `GET /channels/{id}/posts`, `POST /posts`, `PUT /posts/{id}/patch`,
-`DELETE /posts/{id}`, `POST /channels/{id}/view`.
+`DELETE /posts/{id}`, `POST /channels/members/me/view`.
 
 ### J4 — Light interactions
 
@@ -74,7 +74,7 @@ Endpoints: `POST /posts/search`, `POST /teams/{team_id}/posts/search`.
 - Tapping a notification opens the correct channel and post.
 - Email notification preference is honoured (E1-T5).
 
-Endpoints: `POST /users/{id}/sessions` device registration path used by push,
+Endpoints: `POST /users/sessions/device` device registration path used by push,
 `PUT /users/{id}/preferences`, push proxy payload contract.
 
 ### J8 — Voice calls (light)

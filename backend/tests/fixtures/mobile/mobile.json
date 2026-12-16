@@ -1,0 +1,140 @@
+{
+  "team_response": {
+    "id": "01234567890123456789012345",
+    "create_at": 1700000000000,
+    "update_at": 1700000000000,
+    "delete_at": 0,
+    "display_name": "Mobile Team",
+    "name": "mobile-team",
+    "description": "",
+    "email": "",
+    "type": "O",
+    "company_name": "",
+    "allowed_domains": "",
+    "invite_id": "",
+    "allow_open_invite": true
+  },
+  "channel_create_request": {
+    "team_id": "__TEAM_ID__",
+    "name": "__NAME__",
+    "display_name": "__DISPLAY_NAME__",
+    "type": "O"
+  },
+  "channel_response": {
+    "id": "01234567890123456789012345",
+    "create_at": 1700000000000,
+    "update_at": 1700000000000,
+    "delete_at": 0,
+    "team_id": "01234567890123456789012345",
+    "type": "O",
+    "display_name": "Mobile Channel",
+    "name": "mobile-channel",
+    "header": "",
+    "purpose": "",
+    "last_post_at": 0,
+    "total_msg_count": 0,
+    "extra_update_at": 0,
+    "creator_id": "01234567890123456789012345"
+  },
+  "direct_channel_request": {
+    "user_ids": ["__USER_A__", "__USER_B__"]
+  },
+  "group_channel_request": {
+    "user_ids": ["__USER_A__", "__USER_B__", "__USER_C__"]
+  },
+  "channel_member_response": {
+    "channel_id": "01234567890123456789012345",
+    "user_id": "01234567890123456789012345",
+    "roles": "channel_user",
+    "last_viewed_at": 0,
+    "msg_count": 0,
+    "mention_count": 0,
+    "mention_count_root": 0,
+    "urgent_mention_count": 0,
+    "msg_count_root": 0,
+    "notify_props": {},
+    "last_update_at": 1700000000000,
+    "scheme_guest": false,
+    "scheme_user": true,
+    "scheme_admin": false
+  },
+  "unread_response": {
+    "team_id": "01234567890123456789012345",
+    "channel_id": "01234567890123456789012345",
+    "msg_count": 1,
+    "mention_count": 0,
+    "mention_count_root": 0,
+    "msg_count_root": 1,
+    "urgent_mention_count": 0
+  },
+  "team_unread_response": {
+    "team_id": "01234567890123456789012345",
+    "msg_count": 1,
+    "mention_count": 0,
+    "mention_count_root": 0,
+    "msg_count_root": 1,
+    "thread_count": 0,
+    "thread_mention_count": 0,
+    "thread_urgent_mention_count": 0
+  },
+  "status_response": {
+    "user_id": "01234567890123456789012345",
+    "status": "online",
+    "manual": false,
+    "last_activity_at": 1700000000000
+  },
+  "status_ids_request": ["__USER_A__", "__USER_B__"],
+  "status_update_request": {
+    "status": "away"
+  },
+  "status_update_response": {
+    "user_id": "01234567890123456789012345",
+    "status": "online",
+    "text": null,
+    "emoji": null,
+    "expires_at": null
+  },
+  "view_channel_request": {
+    "channel_id": "__CHANNEL_ID__",
+    "prev_channel_id": ""
+  },
+  "view_channel_response": {
+    "status": "OK",
+    "last_viewed_at_times": {}
+  },
+  "preference_update_request": [
+    {
+      "user_id": "__USER_ID__",
+      "category": "theme",
+      "name": "",
+      "value": "{\"type\":\"light\"}"
+    },
+    {
+      "user_id": "__USER_ID__",
+      "category": "notifications",
+      "name": "push",
+      "value": "all"
+    }
+  ],
+  "preference_response": {
+    "user_id": "01234567890123456789012345",
+    "category": "theme",
+    "name": "",
+    "value": "{\"type\":\"light\"}"
+  },
+  "preferences_status_response": {
+    "status": "OK"
+  },
+  "custom_status_request": {
+    "emoji": ":coffee:",
+    "text": "Focus mode",
+    "duration": "date_and_time",
+    "expires_at": "__EXPIRES_AT__"
+  },
+  "custom_status_response": {
+    "emoji": ":coffee:",
+    "text": "Focus mode",
+    "duration": "date_and_time",
+    "expires_at": "2026-01-01T00:00:00Z"
+  }
+}
