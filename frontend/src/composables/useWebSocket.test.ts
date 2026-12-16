@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
     token: 'test-token',
     user: { id: 'user-1', username: 'alice', avatar_url: '/alice.png' },
     logout: vi.fn(),
+    logoutAllInFlight: false,
     syncUserStatusSnapshot: vi.fn(),
   }
   const messageStore = {
@@ -214,6 +215,7 @@ describe('useWebSocket', () => {
     mocks.authStore.token = 'test-token'
     mocks.authStore.user = { id: 'user-1', username: 'alice', avatar_url: '/alice.png' }
     mocks.authStore.logout.mockResolvedValue(undefined)
+    mocks.authStore.logoutAllInFlight = false
     mocks.channelStore.currentChannelId = null
     mocks.channelStore.channels = []
     mocks.activityStore.filter = null
@@ -669,6 +671,27 @@ describe('useWebSocket', () => {
       expect(sock.url).toBe(wsBaseUrl())
       expect(sock.url).not.toContain('test-token')
       expect(sock.protocols).toEqual(['test-token'])
+    }
+  )
+
+  it.each([
+    [4003, 'Token version changed', 'logout_all'],
+    [4001, 'Session revoked', 'revoked'],
+    [4002, 'Account deactivated', 'deactivated'],
+  ] as const)(
+    'coordinates terminal auth close %i during logoutAllDevices as %s',
+    async (code, reason, expectedReason) => {
+      const ws = await useFreshWebSocket()
+      ws.connect()
+      const sock = FakeWebSocket.instances[0]!
+      openSocket(sock)
+      mocks.authStore.logoutAllInFlight = true
+      sock.emitClose(code, reason)
+      expect(mocks.authStore.logout).toHaveBeenCalledTimes(1)
+      expect(mocks.authStore.logout).toHaveBeenCalledWith(expectedReason)
+      expect(vi.getTimerCount()).toBe(0)
+      vi.advanceTimersByTime(120_000)
+      expect(FakeWebSocket.instances).toHaveLength(1)
     }
   )
 

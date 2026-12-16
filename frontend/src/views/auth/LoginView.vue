@@ -22,29 +22,29 @@ const error = ref('')
 const ssoProviders = ref<SsoProviderInfo[]>([])
 const noticeDismissed = ref(false)
 const dialogActionButton = ref<HTMLButtonElement | null>(null)
+const ssoButtons = ref<HTMLButtonElement[]>([])
+const loginHeading = ref<HTMLElement | null>(null)
 
 // Computed properties for auth configuration
 const enableSso = computed(() => configStore.config?.authentication?.enable_sso ?? false)
 const requireSso = computed(() => configStore.config?.authentication?.require_sso ?? false)
 const showSsoButtons = computed(() => enableSso.value && ssoProviders.value.length > 0)
 const showPasswordLogin = computed(() => !requireSso.value)
+const headingTitle = computed(() =>
+  requireSso.value && showSsoButtons.value
+    ? 'Sign in with SSO'
+    : `Sign in to ${configStore.siteConfig.site_name}`
+)
 
-type SessionNotice = readonly [title: string, message: string]
-const SESSION_NOTICES: Record<string, SessionNotice> = {
+const SESSION_NOTICES: Record<string, readonly [string, string]> = {
   expired: ['Session expired', 'Your session has expired. Please sign in again.'],
   revoked: ['Session revoked', 'Your session was revoked. Please sign in again.'],
-  deactivated: [
-    'Account deactivated',
-    'This account has been deactivated. Contact your administrator.',
-  ],
+  deactivated: ['Account deactivated', 'This account has been deactivated. Contact your admin.'],
   token_changed: [
     'Session ended after a security change',
     'Your security settings changed. Please sign in again.',
   ],
-  logout_all: [
-    'Signed out everywhere',
-    'You have been signed out on all devices. Please sign in again.',
-  ],
+  logout_all: ['Signed out everywhere', 'You were signed out on all devices. Sign in again.'],
   unauthorized: ['Session ended', 'Your session is no longer valid. Please sign in again.'],
 }
 
@@ -61,13 +61,12 @@ const sessionNotice = computed(() => {
 
 const showSessionDialog = computed(() => !!sessionNotice.value && !noticeDismissed.value)
 
-function focusDialogAction() {
-  void nextTick(() => dialogActionButton.value?.focus())
-}
-
 function dismissSessionDialog() {
   noticeDismissed.value = true
-  void nextTick(() => document.getElementById('email')?.focus())
+  void nextTick(() => {
+    const target = document.getElementById('email') ?? ssoButtons.value[0] ?? loginHeading.value
+    target?.focus()
+  })
 }
 
 function handleDialogKeydown(event: KeyboardEvent) {
@@ -83,12 +82,12 @@ function handleDialogKeydown(event: KeyboardEvent) {
 
 watch(sessionNotice, notice => {
   noticeDismissed.value = false
-  if (notice) focusDialogAction()
+  if (notice) void nextTick(() => dialogActionButton.value?.focus())
 })
 
 onMounted(async () => {
   window.addEventListener?.('keydown', handleDialogKeydown)
-  if (sessionNotice.value) focusDialogAction()
+  if (sessionNotice.value) void nextTick(() => dialogActionButton.value?.focus())
 
   // Load config first to check SSO settings
   await configStore.loadConfig()
@@ -162,8 +161,9 @@ function getProviderIconClass(providerType: string): string {
 <template>
   <AuthLayout>
     <template #title>
-      <span v-if="requireSso && showSsoButtons">Sign in with SSO</span>
-      <span v-else>Sign in to {{ configStore.siteConfig.site_name }}</span>
+      <span ref="loginHeading" tabindex="-1" class="focus:outline-none">
+        {{ headingTitle }}
+      </span>
     </template>
     <template #subtitle>
       <span v-if="requireSso && showSsoButtons">
@@ -179,7 +179,8 @@ function getProviderIconClass(providerType: string): string {
 
     <div
       v-if="sessionNotice"
-      role="alert"
+      :role="showSessionDialog ? undefined : 'alert'"
+      :aria-hidden="showSessionDialog ? 'true' : undefined"
       data-testid="session-notice"
       class="mb-5 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
     >
@@ -193,7 +194,6 @@ function getProviderIconClass(providerType: string): string {
       aria-modal="true"
       aria-labelledby="session-dialog-title"
       aria-describedby="session-dialog-message"
-      data-testid="session-dialog"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
     >
       <div class="w-full max-w-sm rounded-lg bg-white p-6 shadow-xl">
@@ -223,6 +223,7 @@ function getProviderIconClass(providerType: string): string {
         <button
           v-for="provider in ssoProviders"
           :key="provider.id"
+          ref="ssoButtons"
           class="w-full flex items-center justify-center gap-3 px-4 py-2.5 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors text-gray-700 font-medium"
           @click="loginWithSSO(provider)"
         >

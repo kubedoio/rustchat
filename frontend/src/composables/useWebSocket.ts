@@ -176,20 +176,14 @@ type TerminalAuthReason = 'expired' | 'revoked' | 'deactivated' | 'token_changed
 
 function classifyTerminalAuthClose(event: CloseEvent): TerminalAuthReason | null {
   const reason = (event.reason || '').toLowerCase()
-  // 4001 session revoked, 4002 account deactivated, 4003 token version changed:
-  // all are authoritative terminal rejections and must never reconnect. The
-  // close code is authoritative over the human-readable reason text.
+  // Terminal auth rejections: close code wins over reason text; never reconnect.
   if (event.code === 4001) return 'revoked'
   if (event.code === 4002) return 'deactivated'
   if (event.code === 4003) return 'token_changed'
   if (reason.includes('account deactivated')) return 'deactivated'
   if (reason.includes('token version changed')) return 'token_changed'
   if (reason.includes('session revoked')) return 'revoked'
-  if (
-    (event.code === 1008 && reason.includes('token')) ||
-    reason.includes('authentication token expired') ||
-    reason.includes('token expired')
-  ) {
+  if (reason.includes('token expired') || (event.code === 1008 && reason.includes('token'))) {
     return 'expired'
   }
   return null
@@ -687,7 +681,11 @@ export function useWebSocket() {
           reconnectAttempt.value = 0
           stopCountdown()
           stopStatusTimer()
-          void authStore.logout(terminalAuthReason)
+          const reason =
+            terminalAuthReason === 'token_changed' && authStore.logoutAllInFlight
+              ? 'logout_all'
+              : terminalAuthReason
+          if (authStore.token) void authStore.logout(reason)
           return
         }
 

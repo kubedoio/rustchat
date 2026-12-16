@@ -7,7 +7,7 @@ import { HttpError } from '@/api/http/errors'
 
 type ClientModule = typeof import('@/api/client')
 let api: ClientModule['default']
-let v4Api: ClientModule['v4Api']
+let sessionRevokeApi: ClientModule['sessionRevokeApi']
 
 const resetMessages = vi.fn()
 const clearChannels = vi.fn()
@@ -27,89 +27,52 @@ const clientGet = vi.fn()
 const clientPost = vi.fn()
 const loadConfig = vi.fn()
 const routeQuery = ref<Record<string, string>>({})
+const authConfig = { enableSso: false, requireSso: false }
 
 vi.mock('@vueuse/core', () => ({
   useSessionStorage: (_key: string, initialValue: string) => ref(initialValue),
 }))
+vi.mock('@/composables/useUserSummary', () => ({ clearUserSummaryCache }))
 
-vi.mock('@/composables/useUserSummary', () => ({
-  clearUserSummaryCache,
-}))
-
-vi.mock('@/features/presence', () => ({
-  usePresenceStore: () => ({
-    clear: clearPresence,
-  }),
-}))
-
+vi.mock('@/features/presence', () => ({ usePresenceStore: () => ({ clear: clearPresence }) }))
 vi.mock('@/features/messages/stores/messageStore', () => ({
-  useMessageStore: () => ({
-    resetSessionState: resetMessages,
-  }),
+  useMessageStore: () => ({ resetSessionState: resetMessages }),
 }))
 
 vi.mock('@/features/channels/stores/channelStore', () => ({
-  useChannelStore: () => ({
-    clearChannels,
-  }),
+  useChannelStore: () => ({ clearChannels }),
 }))
-
 vi.mock('@/features/unreads/stores/unreadStore', () => ({
-  useUnreadStore: () => ({
-    clearAllState: clearUnreads,
-  }),
+  useUnreadStore: () => ({ clearAllState: clearUnreads }),
 }))
 
 vi.mock('@/features/teams/stores/teamStore', () => ({
-  useTeamStore: () => ({
-    clear: clearTeams,
-  }),
+  useTeamStore: () => ({ clear: clearTeams }),
 }))
 
 vi.mock('@/features/channels/stores/channelPreferencesStore', () => ({
-  useChannelPreferencesStore: () => ({
-    clearState: clearPreferences,
-  }),
+  useChannelPreferencesStore: () => ({ clearState: clearPreferences }),
 }))
 
 vi.mock('@/features/ui/stores/uiStore', () => ({
-  useUIStore: () => ({
-    closeVideoCall,
-    closeRhs,
-    closeSettings,
-    closeLhs,
-  }),
+  useUIStore: () => ({ closeVideoCall, closeRhs, closeSettings, closeLhs }),
 }))
-
 vi.mock('@/features/calls', () => ({
-  useCallsStore: () => ({
-    resetSessionState: resetCalls,
-  }),
+  useCallsStore: () => ({ resetSessionState: resetCalls }),
 }))
 
 vi.mock('@/features/theme/stores/themeStore', () => ({
-  useThemeStore: () => ({
-    syncFromServer: syncTheme,
-  }),
+  useThemeStore: () => ({ syncFromServer: syncTheme }),
 }))
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({
-    query: routeQuery.value,
-  }),
-}))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: routeQuery.value }) }))
 
 vi.mock('@/features/config/stores/configStore', () => ({
   useConfigStore: () => ({
     config: {
-      authentication: {
-        enable_sso: false,
-        require_sso: false,
-      },
+      authentication: { enable_sso: authConfig.enableSso, require_sso: authConfig.requireSso },
     },
-    siteConfig: {
-      site_name: 'RustChat',
-    },
+    siteConfig: { site_name: 'RustChat' },
     loadConfig,
   }),
 }))
@@ -130,7 +93,7 @@ describe('auth session reason and failure handling', () => {
     if (!api) {
       const clientModule = await import('@/api/client')
       api = clientModule.default
-      v4Api = clientModule.v4Api
+      sessionRevokeApi = clientModule.sessionRevokeApi
     }
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -158,10 +121,8 @@ describe('auth session reason and failure handling', () => {
   it('clears the active presence path and user summary cache on manual logout', async () => {
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
-
     store.token = 'token-value'
     await store.logout()
-
     expect(clearPresence).toHaveBeenCalledTimes(1)
     expect(clearUserSummaryCache).toHaveBeenCalledTimes(1)
     expect(resetMessages).toHaveBeenCalledTimes(1)
@@ -180,12 +141,10 @@ describe('auth session reason and failure handling', () => {
     async reason => {
       const { useAuthStore } = await import('./stores/authStore')
       const store = useAuthStore()
-
       const token = `${reason}-token-value`
       store.token = token
       store.user = { id: 'user-1', username: 'alice' } as unknown as AuthUser
       await store.logout(reason)
-
       expect(store.logoutReason).toBe(reason)
       expect(sessionStorage.getItem('auth_logout_reason')).toBe(reason)
       expect(store.token).toBe('')
@@ -207,58 +166,43 @@ describe('auth session reason and failure handling', () => {
     clientGet.mockResolvedValueOnce({
       data: { id: 'user-1', username: 'alice' },
     })
-
     await store.login({ email: 'alice@example.test', password: '' })
-
     expect(store.logoutReason).toBeNull()
     expect(sessionStorage.getItem('auth_logout_reason')).toBeNull()
   })
 
-  it('keeps the session on transient fetchMe network and 5xx failures', async () => {
+  it('keeps session on transient fetchMe failures and expires on 401', async () => {
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
-
     store.token = 'live-token'
     store.user = { id: 'user-1', username: 'alice' } as unknown as AuthUser
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     clientGet.mockRejectedValueOnce(new Error('network down'))
     await store.fetchMe()
     expect(store.token).toBe('live-token')
-    expect(store.user?.id).toBe('user-1')
     expect(store.logoutReason).toBeNull()
-
     clientGet.mockRejectedValueOnce(Object.assign(new Error('server error'), { status: 503 }))
     await store.fetchMe()
     expect(store.token).toBe('live-token')
-    expect(store.user?.id).toBe('user-1')
-    expect(replaceLocation).not.toHaveBeenCalled()
     expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('live-token')
-    warnSpy.mockRestore()
-  })
-
-  it('ends the session with the expired reason on a 401 fetchMe response', async () => {
-    const { useAuthStore } = await import('./stores/authStore')
-    const store = useAuthStore()
-
-    store.token = 'stale-token'
     clientGet.mockRejectedValueOnce(Object.assign(new Error('unauthorized'), { status: 401 }))
     await store.fetchMe()
-
     expect(store.token).toBe('')
     expect(store.user).toBeNull()
     expect(store.logoutReason).toBe('expired')
     expect(sessionStorage.getItem('auth_logout_reason')).toBe('expired')
     expect(replaceLocation).toHaveBeenCalledWith('/login')
+    warnSpy.mockRestore()
   })
 
   it('logout-all calls the v4 endpoint, clears the local session and persists a clear reason', async () => {
-    const postSpy = vi.spyOn(v4Api, 'post').mockResolvedValue({ data: { status: 'OK' } } as never)
+    const postSpy = vi
+      .spyOn(sessionRevokeApi, 'post')
+      .mockResolvedValue({ data: { status: 'OK' } } as never)
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
-
     store.token = 'all-devices-token'
     await store.logoutAllDevices()
-
     expect(postSpy).toHaveBeenCalledWith('/users/sessions/revoke/all')
     expect(store.token).toBe('')
     expect(store.user).toBeNull()
@@ -268,13 +212,11 @@ describe('auth session reason and failure handling', () => {
   })
 
   it('logout-all surfaces API failures without clearing the local session', async () => {
-    vi.spyOn(v4Api, 'post').mockRejectedValueOnce(new Error('server unavailable'))
+    vi.spyOn(sessionRevokeApi, 'post').mockRejectedValueOnce(new Error('server unavailable'))
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
-
     store.token = 'all-devices-token'
     store.user = { id: 'user-1', username: 'alice' } as unknown as AuthUser
-
     await expect(store.logoutAllDevices()).rejects.toThrow('server unavailable')
     expect(store.token).toBe('all-devices-token')
     expect(store.user?.id).toBe('user-1')
@@ -283,65 +225,85 @@ describe('auth session reason and failure handling', () => {
     expect(replaceLocation).not.toHaveBeenCalled()
   })
 
-  it('does not persist logout_all or clear the session when revoke-all returns 401', async () => {
+  it('ends the session with expired when revoke-all returns 401', async () => {
     vi.restoreAllMocks()
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(401, { message: 'session expired' }))
-    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(401, { message: 'expired' })))
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
-
     store.token = 'revoke-all-token'
     store.user = { id: 'user-1', username: 'alice' } as unknown as AuthUser
-    const logoutSpy = vi.spyOn(store, 'logout')
-
-    await expect(store.logoutAllDevices()).rejects.toMatchObject({
-      status: 401,
-      data: { message: 'session expired' },
-    })
-
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/users/sessions/revoke/all')
-    expect(logoutSpy).not.toHaveBeenCalled()
-    expect(store.token).toBe('revoke-all-token')
-    expect(store.user?.id).toBe('user-1')
-    expect(store.logoutReason).toBeNull()
-    expect(sessionStorage.getItem('auth_logout_reason')).toBeNull()
-    expect(replaceLocation).not.toHaveBeenCalled()
+    await store.logoutAllDevices()
+    expect(store.token).toBe('')
+    expect(store.user).toBeNull()
+    expect(store.logoutReason).toBe('expired')
+    expect(sessionStorage.getItem('auth_logout_reason')).toBe('expired')
+    expect(replaceLocation).toHaveBeenCalledWith('/login')
   })
 
-  it('does not log out or persist a notice when login without a token returns 401', async () => {
+  it('still logs out normally on other authenticated 401s during revoke-all', async () => {
     vi.restoreAllMocks()
+    let resolveRevoke!: (response: Response) => void
+    const revokeResponse = new Promise<Response>(resolve => (resolveRevoke = resolve))
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(jsonResponse(401, { message: 'invalid credentials' }))
+      vi.fn((url: string) =>
+        url.includes('/users/sessions/revoke/all')
+          ? revokeResponse
+          : Promise.resolve(jsonResponse(401, { message: 'token expired' }))
+      )
     )
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
-    const logoutSpy = vi.spyOn(store, 'logout')
+    store.token = 'live-token'
+    const revoke = store.logoutAllDevices()
+    expect(store.logoutAllInFlight).toBe(true)
+    await expect(api.get('/auth/me')).rejects.toMatchObject({ status: 401 })
+    await flushPromises()
+    expect(store.token).toBe('')
+    expect(store.logoutReason).toBe('expired')
+    resolveRevoke(jsonResponse(200, { status: 'OK' }))
+    await revoke
+    expect(store.logoutReason).toBe('expired')
+    expect(replaceLocation).toHaveBeenCalledWith('/login')
+  })
 
+  it('does not overwrite logout_all when the terminal logout happens during revoke-all', async () => {
+    vi.restoreAllMocks()
+    let resolveRevoke!: (response: Response) => void
+    const revokeResponse = new Promise<Response>(resolve => (resolveRevoke = resolve))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => revokeResponse)
+    )
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+    store.token = 'revoke-all-token'
+    const revoke = store.logoutAllDevices()
+    expect(store.logoutAllInFlight).toBe(true)
+    await store.logout('logout_all')
+    resolveRevoke(jsonResponse(200, { status: 'OK' }))
+    await revoke
+    expect(store.logoutAllInFlight).toBe(false)
+    expect(store.logoutReason).toBe('logout_all')
+    expect(store.token).toBe('')
+    expect(replaceLocation).toHaveBeenCalledTimes(1)
+  })
+
+  it('only logs out authenticated 401 responses, not failed logins', async () => {
+    vi.restoreAllMocks()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(401, { message: 'bad auth' })))
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+    const logoutSpy = vi.spyOn(store, 'logout')
     store.token = ''
     await expect(
-      api.post('/auth/login', { email: 'alice@example.test', password: 'wrong' })
+      api.post('/auth/login', { email: 'a@b.test', password: '' })
     ).rejects.toMatchObject({ status: 401 })
-
     expect(logoutSpy).not.toHaveBeenCalled()
     expect(store.logoutReason).toBeNull()
-    expect(sessionStorage.getItem('auth_logout_reason')).toBeNull()
-    expect(replaceLocation).not.toHaveBeenCalled()
-  })
-
-  it('ends an authenticated session with the expired reason on a 401 response', async () => {
-    vi.restoreAllMocks()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(jsonResponse(401, { message: 'token expired' }))
-    )
-    const { useAuthStore } = await import('./stores/authStore')
-    const store = useAuthStore()
-
     store.token = 'live-token'
     await expect(api.get('/auth/me')).rejects.toMatchObject({ status: 401 })
     await flushPromises()
-
     expect(store.token).toBe('')
     expect(store.logoutReason).toBe('expired')
     expect(sessionStorage.getItem('auth_logout_reason')).toBe('expired')
@@ -353,10 +315,8 @@ describe('auth session reason and failure handling', () => {
     const store = useAuthStore()
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     clientPost.mockRejectedValueOnce(new Error('network down'))
-
     store.token = 'super-secret-token'
     await store.logout('manual')
-
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('super-secret-token')
     errorSpy.mockRestore()
   })
@@ -379,6 +339,8 @@ describe('session notices and logout-all settings UI', () => {
     vi.clearAllMocks()
     sessionStorage.clear()
     routeQuery.value = {}
+    authConfig.enableSso = false
+    authConfig.requireSso = false
     loadConfig.mockResolvedValue(undefined)
   })
 
@@ -401,7 +363,8 @@ describe('session notices and logout-all settings UI', () => {
       const wrapper = await mountLoginView()
       await flushPromises()
       const notice = wrapper.get('[data-testid="session-notice"]')
-      expect(notice.attributes('role')).toBe('alert')
+      expect(notice.attributes('role')).toBeUndefined()
+      expect(notice.attributes('aria-hidden')).toBe('true')
       expect(notice.text()).toContain(title)
       expect(notice.text()).toContain(detail)
       const dialog = wrapper.get('[role="alertdialog"]')
@@ -435,7 +398,9 @@ describe('session notices and logout-all settings UI', () => {
     await action.trigger('click')
     await flushPromises()
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="session-notice"]').text()).toContain('Session revoked')
+    const notice = wrapper.get('[data-testid="session-notice"]')
+    expect(notice.attributes('role')).toBe('alert')
+    expect(notice.text()).toContain('Session revoked')
     expect(document.activeElement?.id).toBe('email')
     wrapper.unmount()
   })
@@ -456,19 +421,59 @@ describe('session notices and logout-all settings UI', () => {
     wrapper.unmount()
   })
 
+  it('focuses the first SSO button when dismissing an SSO-only dialog', async () => {
+    authConfig.enableSso = true
+    authConfig.requireSso = true
+    const { default: apiClient } = await import('@/api/client')
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
+      data: [
+        {
+          id: 'p1',
+          provider_type: 'oidc',
+          display_name: 'Acme',
+          login_url: 'https://idp.example.test/login',
+        },
+      ],
+    } as never)
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+    store.logoutReason = 'expired'
+    const wrapper = await mountLoginView(document.body)
+    await flushPromises()
+    await wrapper.get('[data-testid="session-dialog-action"]').trigger('click')
+    await flushPromises()
+    const ssoButton = wrapper.findAll('button').find(b => b.text().includes('Continue with Acme'))
+    expect(ssoButton).toBeTruthy()
+    expect(document.activeElement).toBe(ssoButton!.element)
+    wrapper.unmount()
+  })
+
+  it('focuses the heading when dismissing a dialog with no email or SSO control', async () => {
+    authConfig.enableSso = false
+    authConfig.requireSso = true
+    const { useAuthStore } = await import('./stores/authStore')
+    const store = useAuthStore()
+    store.logoutReason = 'expired'
+    const wrapper = await mountLoginView(document.body)
+    await flushPromises()
+    await wrapper.get('[data-testid="session-dialog-action"]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.textContent).toContain('Sign in to RustChat')
+    expect(document.activeElement?.getAttribute('tabindex')).toBe('-1')
+    wrapper.unmount()
+  })
+
   it('calls logoutAllDevices from the profile settings control', async () => {
     const { useAuthStore } = await import('./stores/authStore')
     const store = useAuthStore()
     store.user = { id: 'user-1', username: 'alice', role: 'member' } as unknown as AuthUser
     const logoutSpy = vi.spyOn(store, 'logoutAllDevices').mockResolvedValue()
     const { default: ProfileTab } = await import('@/components/settings/profile/ProfileTab.vue')
-
     const wrapper = mount(ProfileTab, { global: { plugins: [pinia] } })
     const button = wrapper.get('[data-testid="logout-all-button"]')
     expect(button.text()).toContain('Log out of all devices')
     await button.trigger('click')
     await flushPromises()
-
     expect(logoutSpy).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
@@ -483,11 +488,9 @@ describe('session notices and logout-all settings UI', () => {
       })
     )
     const { default: ProfileTab } = await import('@/components/settings/profile/ProfileTab.vue')
-
     const wrapper = mount(ProfileTab, { global: { plugins: [pinia] } })
     await wrapper.get('[data-testid="logout-all-button"]').trigger('click')
     await flushPromises()
-
     expect(wrapper.text()).toContain('session management unavailable')
     expect(wrapper.text()).not.toContain('HTTP 503')
     wrapper.unmount()

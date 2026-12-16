@@ -50,11 +50,8 @@ function readStoredLogoutReason(): LogoutReason | null {
 function writeStoredLogoutReason(reason: LogoutReason | null) {
   if (typeof sessionStorage === 'undefined') return
   try {
-    if (reason && reason !== 'manual') {
-      sessionStorage.setItem(LOGOUT_REASON_STORAGE_KEY, reason)
-    } else {
-      sessionStorage.removeItem(LOGOUT_REASON_STORAGE_KEY)
-    }
+    if (reason && reason !== 'manual') sessionStorage.setItem(LOGOUT_REASON_STORAGE_KEY, reason)
+    else sessionStorage.removeItem(LOGOUT_REASON_STORAGE_KEY)
   } catch {
     // Storage can be unavailable in private browsing or tests.
   }
@@ -218,10 +215,7 @@ export const useAuthStore = defineStore('authStore', () => {
   }
 
   function setLogoutReason(reason: LogoutReason) {
-    if (reason === 'manual') {
-      clearLogoutReason()
-      return
-    }
+    if (reason === 'manual') return clearLogoutReason()
     logoutReason.value = reason
     writeStoredLogoutReason(reason)
   }
@@ -260,8 +254,7 @@ export const useAuthStore = defineStore('authStore', () => {
         await logout('expired')
         return
       }
-      // Network and 5xx failures are transient: keep the session and token so
-      // the user can continue offline or retry when the service recovers.
+      // Network/5xx failures are transient; keep the session so the user can retry.
       log.warn('Failed to fetch current user; keeping existing session', e)
     }
   }
@@ -275,8 +268,6 @@ export const useAuthStore = defineStore('authStore', () => {
     clearSelfStatusExpiryTimer()
     setLogoutReason(reason)
     try {
-      // Only notify the backend for an intentional logout; dead tokens would
-      // produce another 401 and extra noise.
       if (reason === 'manual') {
         // Ask the backend to clear the HttpOnly MMAUTHTOKEN cookie so the
         // browser stops sending it on future requests.
@@ -303,7 +294,10 @@ export const useAuthStore = defineStore('authStore', () => {
     logoutAllInFlight.value = true
     try {
       await usersApi.logoutAllSessions()
-      await logout('logout_all')
+      if (token.value) await logout('logout_all')
+    } catch (e) {
+      if (!isUnauthorizedError(e)) throw e
+      if (token.value) await logout('expired')
     } finally {
       logoutAllInFlight.value = false
     }
