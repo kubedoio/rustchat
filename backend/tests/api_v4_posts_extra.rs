@@ -336,3 +336,56 @@ async fn scheduled_post_create_requires_channel_membership() {
     .unwrap();
     assert_eq!(0, count);
 }
+
+#[tokio::test]
+async fn v4_post_search_returns_pending_post_id() {
+    let ctx = setup_mm_user().await;
+    let (team_id, channel_id) = setup_team_channel(&ctx).await;
+
+    let unique_term = format!("searchfix-{}", Uuid::new_v4());
+    let pending_post_id = format!("pending-{}", Uuid::new_v4());
+    let post_res = ctx
+        .app
+        .api_client
+        .post(format!("{}/api/v4/posts", ctx.app.address))
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .json(&json!({
+            "channel_id": channel_id.to_string(),
+            "message": unique_term,
+            "pending_post_id": pending_post_id.clone(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, post_res.status().as_u16());
+    let post_body: serde_json::Value = post_res.json().await.unwrap();
+    let post_id = post_body["id"].as_str().unwrap().to_string();
+
+    for path in [
+        format!("{}/api/v4/teams/{}/posts/search", ctx.app.address, team_id),
+        format!("{}/api/v4/posts/search", ctx.app.address),
+    ] {
+        let search_res = ctx
+            .app
+            .api_client
+            .post(path)
+            .header("Authorization", format!("Bearer {}", ctx.token))
+            .json(&json!({ "terms": unique_term }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(200, search_res.status().as_u16());
+        let search_body: serde_json::Value = search_res.json().await.unwrap();
+        let order = search_body["order"]
+            .as_array()
+            .expect("search response should include order");
+        assert!(
+            order.iter().any(|id| id.as_str() == Some(post_id.as_str())),
+            "search order should include created post"
+        );
+        assert_eq!(
+            search_body["posts"][&post_id]["pending_post_id"],
+            serde_json::Value::String(pending_post_id.clone())
+        );
+    }
+}
