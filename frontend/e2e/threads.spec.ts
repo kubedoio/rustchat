@@ -3,9 +3,10 @@ import {
   clearLiveRateLimits,
   isLiveRun,
   loadLiveState,
-  openLiveApp,
+  seedStoredToken,
   selectLiveChannel,
   uniqueMessage,
+  waitForLiveHelpers,
   type LiveState,
 } from './support/live'
 
@@ -41,7 +42,15 @@ test.describe('Threads mobile UX against the live backend', () => {
   test.beforeEach(async ({ page }) => {
     clearLiveRateLimits()
     liveState = loadLiveState()
-    await openLiveApp(page, liveState.admin.token)
+    await seedStoredToken(page, liveState.admin.token)
+    await page.goto('/')
+    await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+    await waitForLiveHelpers(page)
+    await expect(page.locator('[title="Connection: connected"]')).toBeVisible({ timeout: 30000 })
+    const generalChannel = page.locator(`[data-channel-id="${liveState.channels.general.id}"]`)
+    if (!(await generalChannel.isVisible())) {
+      await page.getByRole('button', { name: 'Toggle navigation menu' }).click()
+    }
     await selectLiveChannel(page, liveState.channels.general)
   })
 
