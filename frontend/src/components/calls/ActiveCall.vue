@@ -32,9 +32,7 @@ const isScreenSharing = computed(() => callsStore.isScreenSharing)
 const participants = computed<any[]>(() => callsStore.currentCallParticipants)
 const callFailure = computed(() => callsStore.callFailure ?? null)
 const allowVideoScreenShare = computed(() => !isMobileOrTablet.value)
-const failureActionLabel = computed(() =>
-  callFailure.value?.action === 'start' ? 'start call' : 'join call'
-)
+const handleRetry = () => callsStore.retryCall().catch(() => undefined)
 
 const showParticipants = ref(false)
 const showMenu = ref(false)
@@ -180,10 +178,8 @@ const formatDuration = (startAt: number | string | Date) => {
       </div>
       <div class="flex items-center space-x-1 shrink-0">
         <button
-          type="button"
-          class="flex items-center justify-center min-h-11 min-w-11 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 transition-colors"
+          class="p-1.5 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 transition-colors"
           :title="isExpanded ? 'Minimize' : 'Maximize'"
-          :aria-label="isExpanded ? 'Minimize call' : 'Maximize call'"
           @click="toggleExpand"
         >
           <Minimize2 v-if="isExpanded" class="w-4 h-4" />
@@ -197,7 +193,7 @@ const formatDuration = (startAt: number | string | Date) => {
       <!-- Main Area - Could show active speaker or screen share here -->
       <div class="flex-1 bg-app flex items-center justify-center relative overflow-hidden">
         <div
-          v-if="allowVideoScreenShare && screenShareStream"
+          v-if="screenShareStream"
           class="absolute inset-0 flex items-center justify-center bg-app"
         >
           <video
@@ -281,8 +277,7 @@ const formatDuration = (startAt: number | string | Date) => {
                 class="relative ml-1"
               >
                 <button
-                  type="button"
-                  class="flex items-center justify-center min-h-11 min-w-11 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                  class="flex items-center justify-center min-h-11 min-w-11 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
                   aria-label="Participant actions"
                   @click="toggleParticipantMenu(participant.session_id)"
                 >
@@ -294,16 +289,14 @@ const formatDuration = (startAt: number | string | Date) => {
                   class="absolute right-0 top-full mt-1 w-32 bg-bg-surface-2 border border-border-1 rounded shadow-xl z-50 py-1"
                 >
                   <button
-                    type="button"
-                    class="w-full min-h-11 px-3 py-1.5 text-left text-xs text-text-2 hover:bg-bg-surface-2 flex items-center"
+                    class="w-full px-3 py-1.5 text-left text-xs text-text-2 hover:bg-bg-surface-2 flex items-center"
                     @click="handleHostMute(participant.session_id)"
                   >
                     <MicOff class="w-3 h-3 mr-2" />
                     Mute
                   </button>
                   <button
-                    type="button"
-                    class="w-full min-h-11 px-3 py-1.5 text-left text-xs text-danger hover:bg-bg-surface-2 flex items-center"
+                    class="w-full px-3 py-1.5 text-left text-xs text-danger hover:bg-bg-surface-2 flex items-center"
                     @click="handleHostRemove(participant.session_id)"
                   >
                     <Trash2 class="w-3 h-3 mr-2" />
@@ -357,7 +350,6 @@ const formatDuration = (startAt: number | string | Date) => {
     >
       <!-- Mute/Unmute -->
       <button
-        type="button"
         :class="[
           'min-h-11 min-w-11 w-12 h-12 rounded-full flex items-center justify-center transition-all',
           isMuted
@@ -365,7 +357,6 @@ const formatDuration = (startAt: number | string | Date) => {
             : 'bg-bg-surface-2 text-text-1 hover:bg-bg-surface-1',
         ]"
         :title="isMuted ? 'Unmute' : 'Mute'"
-        :aria-label="isMuted ? 'Unmute' : 'Mute'"
         @click="toggleMute"
       >
         <MicOff v-if="isMuted" class="w-5 h-5" />
@@ -374,7 +365,6 @@ const formatDuration = (startAt: number | string | Date) => {
 
       <!-- Raise Hand -->
       <button
-        type="button"
         :class="[
           'min-h-11 min-w-11 rounded-full flex items-center justify-center transition-all',
           isHandRaised
@@ -382,16 +372,14 @@ const formatDuration = (startAt: number | string | Date) => {
             : 'bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1',
         ]"
         :title="isHandRaised ? 'Lower hand' : 'Raise hand'"
-        :aria-label="isHandRaised ? 'Lower hand' : 'Raise hand'"
         @click="toggleHand"
       >
         <Hand class="w-4 h-4" />
       </button>
 
-      <!-- Screen Share (desktop only; mobile light calls are audio-only) -->
+      <!-- Screen Share (desktop only) -->
       <button
         v-if="allowVideoScreenShare"
-        type="button"
         :class="[
           'min-h-11 min-w-11 rounded-full flex items-center justify-center transition-all',
           isScreenSharing
@@ -399,7 +387,6 @@ const formatDuration = (startAt: number | string | Date) => {
             : 'bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1',
         ]"
         :title="isScreenSharing ? 'Stop sharing' : 'Share screen'"
-        :aria-label="isScreenSharing ? 'Stop sharing' : 'Share screen'"
         @click="toggleScreenShare"
       >
         <Monitor class="w-4 h-4" />
@@ -408,7 +395,6 @@ const formatDuration = (startAt: number | string | Date) => {
       <!-- Participants Toggle (Expanded mode only) -->
       <button
         v-if="isExpanded"
-        type="button"
         :class="[
           'min-h-11 min-w-11 rounded-full flex items-center justify-center transition-all',
           showParticipants
@@ -416,7 +402,6 @@ const formatDuration = (startAt: number | string | Date) => {
             : 'bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1',
         ]"
         :title="showParticipants ? 'Hide participants' : 'Show participants'"
-        :aria-label="showParticipants ? 'Hide participants' : 'Show participants'"
         @click="showParticipants = !showParticipants"
       >
         <Users class="w-4 h-4" />
@@ -425,10 +410,8 @@ const formatDuration = (startAt: number | string | Date) => {
       <!-- More Options -->
       <div class="relative">
         <button
-          type="button"
           class="min-h-11 min-w-11 rounded-full flex items-center justify-center bg-bg-surface-2 text-text-3 hover:bg-bg-surface-1 transition-all"
           title="More options"
-          aria-label="More options"
           @click="showMenu = !showMenu"
         >
           <MoreVertical class="w-4 h-4" />
@@ -442,16 +425,14 @@ const formatDuration = (startAt: number | string | Date) => {
 
           <template v-if="isHost">
             <button
-              type="button"
-              class="w-full min-h-11 px-4 py-2 text-left text-sm text-text-2 hover:bg-bg-surface-2 flex items-center"
+              class="w-full px-4 py-2 text-left text-sm text-text-2 hover:bg-bg-surface-2 flex items-center"
               @click="muteAllAndCloseMenu"
             >
               <MicOff class="w-4 h-4 mr-2" />
               Mute All
             </button>
             <button
-              type="button"
-              class="w-full min-h-11 px-4 py-2 text-left text-sm text-text-2 hover:bg-bg-surface-2 flex items-center"
+              class="w-full px-4 py-2 text-left text-sm text-text-2 hover:bg-bg-surface-2 flex items-center"
               @click="ringAllAndCloseMenu"
             >
               <Bell class="w-4 h-4 mr-2" />
@@ -459,8 +440,7 @@ const formatDuration = (startAt: number | string | Date) => {
             </button>
             <div class="my-1 border-t border-border-1"></div>
             <button
-              type="button"
-              class="w-full min-h-11 px-4 py-2 text-left text-sm text-danger hover:bg-bg-surface-2 flex items-center"
+              class="w-full px-4 py-2 text-left text-sm text-danger hover:bg-bg-surface-2 flex items-center"
               @click="endCallAndCloseMenu"
             >
               <PhoneOff class="w-4 h-4 mr-2" />
@@ -477,10 +457,8 @@ const formatDuration = (startAt: number | string | Date) => {
 
       <!-- Hangup -->
       <button
-        type="button"
         class="min-h-11 min-w-11 w-12 h-12 rounded-full bg-danger hover:bg-danger/90 text-text-1 flex items-center justify-center transition-all"
         title="Leave call"
-        aria-label="Leave call"
         @click="handleHangup"
       >
         <PhoneOff class="w-5 h-5" />
@@ -494,21 +472,19 @@ const formatDuration = (startAt: number | string | Date) => {
     data-testid="call-failure"
     class="fixed bottom-4 left-4 right-4 z-50 rounded-xl border border-danger/40 bg-bg-surface-1 p-4 shadow-2xl sm:left-auto sm:w-80"
   >
-    <p class="text-sm font-medium text-text-1">Failed to {{ failureActionLabel }}</p>
+    <p class="text-sm font-medium text-text-1">
+      Failed to {{ callFailure.action === 'start' ? 'start call' : 'join call' }}
+    </p>
     <p class="mt-1 break-words text-sm text-text-2">{{ callFailure.reason }}</p>
     <div class="mt-3 flex gap-2">
       <button
-        type="button"
         class="min-h-11 flex-1 rounded-r-2 bg-brand px-3 text-sm font-medium text-brand-foreground"
-        aria-label="Retry call"
-        @click="callsStore.retryCall()"
+        @click="handleRetry"
       >
         Retry
       </button>
       <button
-        type="button"
         class="min-h-11 flex-1 rounded-r-2 border border-border-1 px-3 text-sm text-text-2"
-        aria-label="Dismiss call error"
         @click="callsStore.clearCallFailure()"
       >
         Dismiss

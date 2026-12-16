@@ -15,9 +15,31 @@ test.use({
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
   },
 })
+test.skip(({ browserName }) => browserName !== 'chromium', 'fake media flags are Chromium-only')
 
 function activeCall(page: Page) {
-  return page.locator('[data-testid="active-call"]').first()
+  return page.locator('[data-testid="active-call"]')
+}
+
+function callSignalTypes(frames: string[], channelId: string): string[] {
+  const types: string[] = []
+  for (const frame of frames) {
+    try {
+      const parsed = JSON.parse(frame) as {
+        event?: string
+        channel_id?: string
+        data?: { channel_id?: string; channel_id_raw?: string; signal?: { type?: string } }
+      }
+      if (parsed.event !== 'custom_com.mattermost.calls_signal') continue
+      const data = parsed.data ?? {}
+      const channel = data.channel_id_raw || data.channel_id || parsed.channel_id
+      const type = data.signal?.type
+      if (channel === channelId && type) types.push(type)
+    } catch {
+      // Ignore non-JSON frames.
+    }
+  }
+  return types
 }
 
 async function captureWebSocketFrames(page: Page, frames: string[]): Promise<void> {
@@ -41,11 +63,15 @@ async function openMobileContext(browser: Browser, token: string, frames: string
   return { context, page }
 }
 
-async function leaveCallViaApi(token: string, channelId: string): Promise<void> {
+async function callActionViaApi(
+  token: string,
+  channelId: string,
+  action: 'leave' | 'end'
+): Promise<void> {
   try {
     const state = loadLiveState()
     const v4Base = state.apiBase.replace(/\/api\/v1\/?$/, '/api/v4')
-    await fetch(`${v4Base}/plugins/com.mattermost.calls/calls/${channelId}/leave`, {
+    await fetch(`${v4Base}/plugins/com.mattermost.calls/calls/${channelId}/${action}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     })
@@ -77,7 +103,9 @@ test.describe('Mobile light calls against the live backend', () => {
       await selectLiveChannel(second.page, liveState.channels.general)
 
       await admin.page.getByRole('button', { name: 'Start audio call' }).click()
-      await expect(activeCall(admin.page)).toBeVisible({ timeout: 30000 })
+      await expect(activeCall(admin.page)).toHaveCount(1, { timeout: 30000 })
+      await expect(activeCall(admin.page)).toBeVisible()
+      await expect(admin.page.locator('[data-testid="call-failure"]')).toHaveCount(0)
       await expect(
         activeCall(admin.page).getByRole('button', { name: 'Share screen' })
       ).toHaveCount(0)
@@ -86,7 +114,9 @@ test.describe('Mobile light calls against the live backend', () => {
       const joinButton = second.page.getByRole('button', { name: 'Join active call' })
       await expect(joinButton).toBeVisible({ timeout: 30000 })
       await joinButton.click()
-      await expect(activeCall(second.page)).toBeVisible({ timeout: 30000 })
+      await expect(activeCall(second.page)).toHaveCount(1, { timeout: 30000 })
+      await expect(activeCall(second.page)).toBeVisible()
+      await expect(second.page.locator('[data-testid="call-failure"]')).toHaveCount(0)
       await expect(
         activeCall(second.page).getByRole('button', { name: 'Share screen' })
       ).toHaveCount(0)
@@ -94,8 +124,8 @@ test.describe('Mobile light calls against the live backend', () => {
       await expect
         .poll(
           () =>
-            [...adminFrames, ...secondFrames].some(frame =>
-              frame.includes('"event":"custom_com.mattermost.calls_signal"')
+            callSignalTypes([...adminFrames, ...secondFrames], liveState.channels.general.id).some(
+              type => ['ice-candidate', 'answer', 'connection-state'].includes(type)
             ),
           { timeout: 30000 }
         )
@@ -121,9 +151,11 @@ test.describe('Mobile light calls against the live backend', () => {
         timeout: 30000,
       })
     } finally {
+      const channelId = liveState.channels.general.id
+      await callActionViaApi(liveState.admin.token, channelId, 'end')
       await Promise.allSettled([
-        leaveCallViaApi(liveState.admin.token, liveState.channels.general.id),
-        leaveCallViaApi(liveState.secondUser.token, liveState.channels.general.id),
+        callActionViaApi(liveState.admin.token, channelId, 'leave'),
+        callActionViaApi(liveState.secondUser.token, channelId, 'leave'),
       ])
       await admin.context.close()
       await second.context.close()

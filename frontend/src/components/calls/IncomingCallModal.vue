@@ -1,54 +1,88 @@
 <script setup lang="ts">
 import { useCallsStore } from '@/features/calls'
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Phone, PhoneOff } from 'lucide-vue-next'
 
 const callsStore = useCallsStore()
 const isJoining = ref(false)
+const dialog = ref<HTMLElement | null>(null)
+let acceptToken = 0
+let restoreTarget: HTMLElement | null = null
 
 const incomingCall = computed(() => callsStore.incomingCall)
 const acceptFailure = computed(() => {
   const failure = callsStore.callFailure
-  const incoming = incomingCall.value
-  if (!failure || failure.action !== 'accept' || !incoming) return null
-  return failure.channelId === incoming.channelId ? failure.reason : null
+  return failure?.action === 'accept' && failure.channelId === incomingCall.value?.channelId
+    ? failure.reason
+    : null
 })
+
+watch(
+  [incomingCall, acceptFailure],
+  ([call, failure]) => {
+    if (!call) {
+      restoreTarget?.focus()
+      restoreTarget = null
+      return
+    }
+    if (!restoreTarget) {
+      restoreTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    }
+    void nextTick(() => {
+      const label = failure ? 'Retry accepting call' : 'Accept call'
+      dialog.value?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.focus()
+    })
+  },
+  { immediate: true }
+)
+
+const clearAcceptFailure = () => {
+  if (callsStore.callFailure?.action === 'accept') callsStore.clearCallFailure()
+}
 
 const accept = async () => {
   if (!incomingCall.value || isJoining.value) return
   const channelId = incomingCall.value.channelId
+  const token = ++acceptToken
   isJoining.value = true
   try {
-    // joinCall resolves the active call from the channel via the calls API.
     await callsStore.joinCall(channelId, 'accept')
-    callsStore.setIncomingCall(null)
+    if (token !== acceptToken) return callsStore.leaveCall()
+    if (incomingCall.value?.channelId === channelId) callsStore.setIncomingCall(null)
   } catch {
-    // The store records callFailure.reason; keep the modal open so the user
-    // can retry or decline.
+    if (token !== acceptToken) clearAcceptFailure()
   } finally {
-    isJoining.value = false
+    if (token === acceptToken) isJoining.value = false
   }
 }
 
 const decline = () => {
-  if (callsStore.callFailure?.action === 'accept') {
-    callsStore.clearCallFailure()
-  }
+  acceptToken++
+  isJoining.value = false
+  clearAcceptFailure()
   callsStore.setIncomingCall(null)
 }
+
+onBeforeUnmount(() => {
+  acceptToken++
+  restoreTarget?.focus()
+  restoreTarget = null
+  clearAcceptFailure()
+})
 </script>
 
 <template>
   <div
     v-if="incomingCall"
-    data-testid="incoming-call"
-    class="fixed top-4 right-4 left-4 sm:left-auto z-50 animate-slide-in"
+    @keydown.esc.stop="decline"
+    class="fixed top-4 right-4 z-50 animate-slide-in"
   >
     <div
-      role="dialog"
+      ref="dialog"
+      role="alertdialog"
       aria-modal="true"
       aria-labelledby="incoming-call-title"
-      class="bg-bg-surface-1 rounded-lg shadow-xl border border-border-1 p-4 w-full sm:w-72"
+      class="bg-bg-surface-1 rounded-lg shadow-xl border border-border-1 p-4 w-72"
     >
       <div class="flex items-center space-x-3 mb-4">
         <div class="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center">
@@ -71,7 +105,6 @@ const decline = () => {
 
       <button
         v-if="acceptFailure"
-        type="button"
         class="mb-3 min-h-11 w-full flex items-center justify-center px-4 py-2 rounded-md shadow-sm text-sm font-medium text-white bg-brand hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand"
         aria-label="Retry accepting call"
         :disabled="isJoining"
@@ -82,7 +115,6 @@ const decline = () => {
 
       <div class="flex space-x-3">
         <button
-          type="button"
           class="min-h-11 flex-1 flex items-center justify-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-danger hover:bg-danger/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger"
           aria-label="Decline call"
           @click="decline"
@@ -91,7 +123,6 @@ const decline = () => {
           Decline
         </button>
         <button
-          type="button"
           class="min-h-11 flex-1 flex items-center justify-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-success hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-success disabled:opacity-60"
           :aria-label="isJoining ? 'Joining call' : 'Accept call'"
           :disabled="isJoining"

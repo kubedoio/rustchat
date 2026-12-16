@@ -127,6 +127,9 @@ beforeEach(() => {
   callsStore.joinCall.mockResolvedValue(undefined)
   callsStore.retryCall.mockResolvedValue(undefined)
   callsStore.leaveCall.mockResolvedValue(undefined)
+  callsStore.setIncomingCall.mockImplementation((call: any) => {
+    callsStore.incomingCall = call
+  })
   callsStore.currentChannelCall.mockReturnValue(undefined)
   channelStore.channels = [{ id: 'ch-1', name: 'general' }]
   uiStore.rhsView = null
@@ -147,16 +150,16 @@ describe('ActiveCall mobile light-call gating', () => {
 
     expect(wrapper.find('[aria-label="Share screen"]').exists()).toBe(false)
     expect(wrapper.find('video').exists()).toBe(false)
-    expect(wrapper.find('[aria-label="Unmute"]').exists()).toBe(true)
-    expect(wrapper.find('[aria-label="Leave call"]').exists()).toBe(true)
-    expect(wrapper.find('[aria-label="Show participants"]').exists()).toBe(true)
+    expect(wrapper.find('[title="Unmute"]').exists()).toBe(true)
+    expect(wrapper.find('[title="Leave call"]').exists()).toBe(true)
+    expect(wrapper.find('[title="Show participants"]').exists()).toBe(true)
 
     for (const selector of [
-      '[aria-label="Unmute"]',
-      '[aria-label="Raise hand"]',
-      '[aria-label="Show participants"]',
-      '[aria-label="More options"]',
-      '[aria-label="Leave call"]',
+      '[title="Unmute"]',
+      '[title="Raise hand"]',
+      '[title="Show participants"]',
+      '[title="More options"]',
+      '[title="Leave call"]',
     ]) {
       const button = wrapper.find(selector)
       expect(button.exists()).toBe(true)
@@ -164,9 +167,9 @@ describe('ActiveCall mobile light-call gating', () => {
       expect(button.classes()).toContain('min-w-11')
     }
 
-    await wrapper.find('[aria-label="Unmute"]').trigger('click')
+    await wrapper.find('[title="Unmute"]').trigger('click')
     expect(callsStore.toggleMute).toHaveBeenCalledTimes(1)
-    await wrapper.find('[aria-label="Leave call"]').trigger('click')
+    await wrapper.find('[title="Leave call"]').trigger('click')
     expect(callsStore.leaveCall).toHaveBeenCalledTimes(1)
   })
 
@@ -177,7 +180,7 @@ describe('ActiveCall mobile light-call gating', () => {
     const ActiveCall = (await import('./ActiveCall.vue')).default
     const wrapper = mount(ActiveCall)
 
-    const shareButton = wrapper.find('[aria-label="Share screen"]')
+    const shareButton = wrapper.find('[title="Share screen"]')
     expect(shareButton.exists()).toBe(true)
     await shareButton.trigger('click')
     expect(callsStore.toggleScreenShare).toHaveBeenCalledTimes(1)
@@ -198,15 +201,58 @@ describe('ActiveCall mobile light-call gating', () => {
     expect(alert.text()).toContain('Failed to start call')
     expect(alert.text()).toContain('Calls are disabled in this channel')
 
-    const retry = wrapper.find('[aria-label="Retry call"]')
+    const buttons = alert.findAll('button')
+    const retry = buttons.find(button => button.text() === 'Retry')!
     expect(retry.classes()).toContain('min-h-11')
     await retry.trigger('click')
     expect(callsStore.retryCall).toHaveBeenCalledTimes(1)
 
-    const dismiss = wrapper.find('[aria-label="Dismiss call error"]')
+    const dismiss = buttons.find(button => button.text() === 'Dismiss')!
     expect(dismiss.classes()).toContain('min-h-11')
     await dismiss.trigger('click')
     expect(callsStore.clearCallFailure).toHaveBeenCalledTimes(1)
+  })
+
+  it('swallows retry rejections after the store records the failure', async () => {
+    callsStore.callFailure = { action: 'join', channelId: 'ch-1', reason: 'boom' }
+    callsStore.retryCall.mockRejectedValueOnce(new Error('still failing'))
+    const ActiveCall = (await import('./ActiveCall.vue')).default
+    const wrapper = mount(ActiveCall)
+
+    await wrapper.find('[data-testid="call-failure"] button').trigger('click')
+    await flushPromises()
+
+    expect(callsStore.retryCall).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="call-failure"]').exists()).toBe(true)
+  })
+
+  it('keeps host participant actions visible on touch and focusable', async () => {
+    callsStore.currentCall = buildCurrentCall()
+    callsStore.currentCallParticipants = [
+      buildParticipant(),
+      {
+        ...buildParticipant(),
+        session_id: 'session-2',
+        user_id: 'user-2',
+        user_id_raw: 'user-2',
+        display_name: 'Bob',
+      },
+    ]
+    const ActiveCall = (await import('./ActiveCall.vue')).default
+    const wrapper = mount(ActiveCall)
+
+    await wrapper.find('[title="Show participants"]').trigger('click')
+    const actions = wrapper.find('[aria-label="Participant actions"]')
+    expect(actions.exists()).toBe(true)
+    expect(actions.classes()).toEqual(
+      expect.arrayContaining([
+        'opacity-100',
+        'sm:opacity-0',
+        'focus:opacity-100',
+        'min-h-11',
+        'min-w-11',
+      ])
+    )
   })
 })
 
@@ -216,7 +262,7 @@ describe('IncomingCallModal', () => {
     const IncomingCallModal = (await import('./IncomingCallModal.vue')).default
     const wrapper = mount(IncomingCallModal)
 
-    const dialog = wrapper.find('[role="dialog"]')
+    const dialog = wrapper.find('[role="alertdialog"]')
     expect(dialog.exists()).toBe(true)
     expect(dialog.attributes('aria-modal')).toBe('true')
     expect(dialog.attributes('aria-labelledby')).toBe('incoming-call-title')
@@ -266,6 +312,71 @@ describe('IncomingCallModal', () => {
 
     expect(callsStore.joinCall).toHaveBeenCalledTimes(2)
     expect(callsStore.setIncomingCall).toHaveBeenCalledWith(null)
+  })
+
+  it('focuses Accept/Retry, handles Escape as decline, and restores focus', async () => {
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+    callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
+    const IncomingCallModal = (await import('./IncomingCallModal.vue')).default
+    const wrapper = mount(IncomingCallModal, { attachTo: document.body })
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.find('[aria-label="Accept call"]').element)
+
+    callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'failed' }
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.find('[aria-label="Retry accepting call"]').element)
+
+    await wrapper.trigger('keydown', { key: 'Escape' })
+    expect(callsStore.clearCallFailure).toHaveBeenCalled()
+    expect(callsStore.setIncomingCall).toHaveBeenCalledWith(null)
+    await flushPromises()
+    expect(document.activeElement).toBe(trigger)
+    wrapper.unmount()
+    trigger.remove()
+  })
+
+  it('invalidates a pending accept on decline and clears failures on unmount', async () => {
+    callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
+    let resolveJoin!: () => void
+    callsStore.joinCall.mockImplementationOnce(
+      () => new Promise<void>(resolve => (resolveJoin = resolve))
+    )
+    const IncomingCallModal = (await import('./IncomingCallModal.vue')).default
+    const wrapper = mount(IncomingCallModal)
+
+    await wrapper.find('[aria-label="Accept call"]').trigger('click')
+    expect(wrapper.find('[aria-label="Joining call"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[aria-label="Decline call"]').trigger('click')
+    expect(callsStore.setIncomingCall).toHaveBeenCalledWith(null)
+    resolveJoin()
+    await flushPromises()
+    expect(callsStore.leaveCall).toHaveBeenCalledTimes(1)
+
+    callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-3' }
+    await wrapper.vm.$nextTick()
+    callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'late failure' }
+    wrapper.unmount()
+    expect(callsStore.clearCallFailure).toHaveBeenCalled()
+  })
+
+  it('clears a late accept failure when join rejects after decline', async () => {
+    callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
+    let rejectJoin!: (error: Error) => void
+    callsStore.joinCall.mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (rejectJoin = reject))
+    )
+    const IncomingCallModal = (await import('./IncomingCallModal.vue')).default
+    const wrapper = mount(IncomingCallModal)
+
+    await wrapper.find('[aria-label="Accept call"]').trigger('click')
+    await wrapper.find('[aria-label="Decline call"]').trigger('click')
+    callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'late failure' }
+    rejectJoin(new Error('late failure'))
+    await flushPromises()
+
+    expect(callsStore.clearCallFailure).toHaveBeenCalled()
   })
 })
 

@@ -25,7 +25,6 @@
         </h2>
         <div class="absolute top-0 right-0 pt-4 pr-4 z-10">
           <button
-            type="button"
             class="flex items-center justify-center min-h-11 min-w-11 bg-gray-800/50 rounded-full text-white hover:text-gray-200 focus:outline-none"
             aria-label="Close video call"
             @click="close"
@@ -62,9 +61,7 @@
           class="flex h-full w-full flex-col items-center justify-center gap-3 bg-bg-surface-1 p-6 text-center"
         >
           <h3 class="text-base font-semibold text-text-1">Video calls are unavailable on mobile</h3>
-          <p class="text-sm text-text-2">
-            Mobile light calls support audio only. Join from a desktop browser for video.
-          </p>
+          <p class="text-sm text-text-2">Audio-only mobile calls. Use desktop for video.</p>
         </div>
       </div>
     </div>

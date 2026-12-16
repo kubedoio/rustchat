@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useCallsStore } from './callsStore'
+import { useBreakpoints } from '../../../composables/useBreakpoints'
 
 const mocks = vi.hoisted(() => ({
   handlers: {} as Record<string, (data: unknown) => void | Promise<void>>,
@@ -233,6 +234,60 @@ describe('callsStore failure state and retry', () => {
     expect(store.currentCall?.channelId).toBe('ch-1')
   })
 
+  it('clears stale failures on successful leave/end and tears down after a failed leave', async () => {
+    const store = useCallsStore()
+    await store.startCall('ch-1')
+    store.callFailure = { action: 'join', channelId: 'ch-1', reason: 'stale' }
+    await store.leaveCall()
+    expect(store.callFailure).toBeNull()
+    expect(store.currentCall).toBeNull()
+    expect(mocks.callsApi.leaveCall).toHaveBeenCalledWith('ch-1')
+
+    await store.startCall('ch-1')
+    store.callFailure = { action: 'start', channelId: 'ch-1', reason: 'stale' }
+    await store.endCall()
+    expect(store.callFailure).toBeNull()
+    expect(store.currentCall).toBeNull()
+
+    await store.startCall('ch-1')
+    mocks.callsApi.leaveCall.mockRejectedValueOnce(new Error('Network down'))
+    await store.leaveCall()
+    expect(store.currentCall).toBeNull()
+    expect(mocks.toast.error).toHaveBeenCalledWith('Failed to leave call', 'Network down')
+    await store.startCall('ch-1')
+    mocks.callsApi.endCall.mockRejectedValueOnce(new Error('Not host'))
+    await store.endCall()
+    expect(store.currentCall).toBeNull()
+    expect(mocks.toast.error).toHaveBeenCalledWith('Failed to end call', 'Not host')
+  })
+
+  it('cleans up the previous call when retry fails and keeps the updated failure', async () => {
+    const store = useCallsStore()
+    mocks.callsApi.joinCall.mockRejectedValueOnce(new Error('No active call'))
+    await expect(store.joinCall('ch-1')).rejects.toThrow('No active call')
+    const stalePc = new FakePeerConnection()
+    store.currentCall = {
+      channelId: 'ch-1',
+      call: buildCallState('ch-1'),
+      mySessionId: 'session-1',
+      peerConnection: stalePc as any,
+      screenSender: null,
+      localStream: null,
+      screenStream: null,
+      remoteStreams: new Map(),
+    }
+    mocks.callsApi.joinCall.mockRejectedValueOnce(new Error('Still failing'))
+    await expect(store.retryCall()).rejects.toThrow('Still failing')
+    expect(stalePc.close).toHaveBeenCalled()
+    expect(store.currentCall).toBeNull()
+    expect(store.callFailure).toEqual({
+      action: 'join',
+      channelId: 'ch-1',
+      reason: 'Still failing',
+    })
+    expect(mocks.callsApi.joinCall).toHaveBeenCalledTimes(2)
+  })
+
   it('clears failure state explicitly', async () => {
     const store = useCallsStore()
     mocks.callsApi.startCall.mockRejectedValueOnce(new Error('Calls plugin not available'))
@@ -294,11 +349,9 @@ describe('callsStore signaling event handling', () => {
       channel_id_raw: 'ch-1',
       signal: { type: 'error', message: 'SFU unavailable' },
     })
-    expect(store.callFailure).toEqual({
-      action: 'join',
-      channelId: 'ch-1',
-      reason: 'SFU unavailable',
-    })
+    expect(store.callFailure).toBeNull()
+    expect(store.currentCall).not.toBeNull()
+    expect(mocks.toast.error).toHaveBeenCalledWith('Call error', 'SFU unavailable')
   })
 
   it('queues ice candidates that arrive before the remote answer is applied', async () => {
@@ -326,6 +379,41 @@ describe('callsStore signaling event handling', () => {
       sdpMLineIndex: 0,
     })
   })
+
+  it('queues ice candidates during renegotiation until the new answer is applied', async () => {
+    const store = useCallsStore()
+    await store.startCall('ch-1')
+    const pc = FakePeerConnection.instances[FakePeerConnection.instances.length - 1]!
+    const order: string[] = []
+    pc.setRemoteDescription = vi.fn(async (desc: unknown) => {
+      order.push('remote')
+      pc.remoteDescription = desc
+    })
+    pc.addIceCandidate = vi.fn(async () => {
+      order.push('ice')
+    })
+    mocks.callsApi.sendOffer.mockImplementationOnce(async () => {
+      await mocks.handlers['custom_com.mattermost.calls_signal']!({
+        channel_id_raw: 'ch-1',
+        signal: {
+          type: 'ice-candidate',
+          candidate: 'candidate:renegotiate',
+          sdp_mid: '0',
+          sdp_mline_index: 0,
+        },
+      })
+      return { data: { sdp: 'answer-sdp', type_: 'answer' } }
+    })
+
+    await store.toggleScreenShare()
+
+    expect(pc.addIceCandidate).toHaveBeenCalledWith({
+      candidate: 'candidate:renegotiate',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    })
+    expect(order).toEqual(['remote', 'ice'])
+  })
 })
 
 describe('callsStore mobile screen-share gating', () => {
@@ -351,6 +439,35 @@ describe('callsStore mobile screen-share gating', () => {
     expect(store.isScreenSharing).toBe(false)
   })
 
+  it('stops an existing screen share on mobile without requesting capture', async () => {
+    mockViewport(false)
+    const store = useCallsStore()
+    const pc = new FakePeerConnection()
+    const track = new FakeTrack('video')
+    const replaceTrack = vi.fn(async () => {})
+    store.currentCall = {
+      channelId: 'ch-1',
+      call: buildCallState('ch-1'),
+      mySessionId: 'session-1',
+      peerConnection: pc as any,
+      screenSender: { replaceTrack } as any,
+      localStream: null,
+      screenStream: new FakeStream([track]) as any,
+      remoteStreams: new Map(),
+    }
+    store.isScreenSharing = true
+
+    await store.toggleScreenShare()
+
+    expect(getDisplayMedia).not.toHaveBeenCalled()
+    expect(track.stop).toHaveBeenCalled()
+    expect(replaceTrack).toHaveBeenCalledWith(null)
+    expect(mocks.callsApi.toggleScreenShare).toHaveBeenCalledWith('ch-1')
+    expect(mocks.callsApi.sendOffer).toHaveBeenCalled()
+    expect(store.currentCall?.screenStream).toBeNull()
+    expect(store.isScreenSharing).toBe(false)
+  })
+
   it('keeps screen sharing available on desktop viewports', async () => {
     mockViewport(true)
     const store = useCallsStore()
@@ -371,5 +488,12 @@ describe('callsStore mobile screen-share gating', () => {
     expect(getDisplayMedia).toHaveBeenCalledTimes(1)
     expect(mocks.callsApi.toggleScreenShare).toHaveBeenCalledWith('ch-1')
     expect(store.isScreenSharing).toBe(true)
+  })
+
+  it('aligns mobile/tablet gating with the desktop breakpoint at fractional widths', () => {
+    mockViewport(false)
+    const { isDesktop, isMobileOrTablet } = useBreakpoints()
+    expect(isDesktop.value).toBe(false)
+    expect(isMobileOrTablet.value).toBe(true)
   })
 })
