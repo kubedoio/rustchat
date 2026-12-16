@@ -825,7 +825,7 @@ so run the object commands in a one-off client container on that network
 cd /opt/rustchat
 set -a; . ./.env; set +a     # interactive shell only; the scheduler loads .env itself
 export NETWORK="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}_default"
-export CLIENT_IMAGE="pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
+export CLIENT_IMAGE="mirror.gcr.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
 export S3_ENDPOINT_INTERNAL="http://rustfs:9000"
 export BUCKET="${RUSTCHAT_S3_BUCKET:-rustchat-uploads}"
 # Confirm the names if the directory is not the Compose project name:

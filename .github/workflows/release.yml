@@ -166,7 +166,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: mirror.gcr.io/pgvector/pgvector:pg16
         env:
           # Trust auth for the throwaway release-check database: no
           # credentials exist to leak (the service is only reachable from the
@@ -182,7 +182,7 @@ jobs:
       # Same digest-pinned RustFS pair as docker-compose.prod.yml, so a release
       # proves both recovery legs: database dump/restore and object fetch.
       rustfs:
-        image: rustfs/rustfs:1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
+        image: ghcr.io/rustfs/rustfs:1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
         env:
           RUSTFS_ACCESS_KEY: rustchat-release-check
           RUSTFS_SECRET_KEY: rustchat-release-check-secret
@@ -225,7 +225,7 @@ jobs:
             -e RUSTCHAT_S3_ENDPOINT -e RUSTCHAT_S3_BUCKET \
             -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
             --entrypoint bash \
-            pgvector/pgvector:pg16 scripts/backup-restore-check.sh --with-objects
+            mirror.gcr.io/pgvector/pgvector:pg16 scripts/backup-restore-check.sh --with-objects
 
   docker-release:
     name: Build and push release images

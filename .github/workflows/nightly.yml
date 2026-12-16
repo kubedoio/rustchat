@@ -92,7 +92,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: mirror.gcr.io/pgvector/pgvector:pg16
         env:
           # Trust auth for the throwaway nightly database; reachable only from
           # the job runner.
@@ -106,7 +106,7 @@ jobs:
           --health-retries 5
       # Same digest-pinned RustFS pair as docker-compose.prod.yml.
       rustfs:
-        image: rustfs/rustfs:1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
+        image: ghcr.io/rustfs/rustfs:1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f
         env:
           RUSTFS_ACCESS_KEY: rustchat-drill
           RUSTFS_SECRET_KEY: rustchat-drill-secret

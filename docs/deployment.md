@@ -68,7 +68,7 @@ ${RUSTCHAT_IMAGE_PREFIX:-ghcr.io/kubedoio/rustchat}-push-proxy:${RUSTCHAT_VERSIO
   repository `VERSION` file; set it explicitly to control upgrades.
 - `RUSTCHAT_IMAGE_PREFIX` points at a registry mirror or namespace (default
   `ghcr.io/kubedoio/rustchat`).
-- PostgreSQL (`pgvector/pgvector:pg16`), Redis (`redis:7-alpine`), and RustFS
+- PostgreSQL (`mirror.gcr.io/pgvector/pgvector:pg16`), Redis (`public.ecr.aws/docker/library/redis:7-alpine`), and RustFS
   are pinned by version tag **and** `@sha256:` digest.
 
 There is no local `build:` path in the production file; run `pull` before
@@ -290,7 +290,7 @@ client container and database commands use `docker compose exec`. From
 cd /opt/rustchat
 set -a; . ./.env; set +a
 NETWORK="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}_default"   # see: docker network ls
-CLIENT_IMAGE="pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
+CLIENT_IMAGE="mirror.gcr.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
 BUCKET="${RUSTCHAT_S3_BUCKET:-rustchat-uploads}"
 ```
 
