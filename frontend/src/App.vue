@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, watch, computed, defineAsyncComponent } from 'vue'
+import { ref, onMounted, onUnmounted, watch, computed, defineAsyncComponent } from 'vue'
 import { useRoute } from 'vue-router'
 import ToastManager from './components/ui/ToastManager.vue'
 import ConnectionStatusBar from './components/ui/ConnectionStatusBar.vue'
@@ -11,6 +11,10 @@ import { useWebSocket } from './composables/useWebSocket'
 import { useSingleActiveTab } from './composables/useSingleActiveTab'
 import { useUIStore } from './features/ui/stores/uiStore'
 import { useAuthStore } from './features/auth/stores/authStore'
+import { useChannelStore } from '@/features/channels/stores/channelStore'
+import { usePreferencesStore } from './features/preferences/stores/preferencesStore'
+import * as notificationDeepLink from './features/notifications/deepLink'
+import { syncCurrentDevice } from './features/notifications/deviceRegistration'
 import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
 import ActiveCall from './components/calls/ActiveCall.vue'
 import IncomingCallModal from './components/calls/IncomingCallModal.vue'
@@ -26,6 +30,8 @@ const toastManagerRef = ref(null)
 const { register } = useToast()
 const ui = useUIStore()
 const authStore = useAuthStore()
+const channelStore = useChannelStore()
+const preferencesStore = usePreferencesStore()
 const unreadStore = useUnreadStore()
 const configStore = useConfigStore()
 const route = useRoute()
@@ -49,13 +55,70 @@ function handleRefreshPage() {
   window.location.reload()
 }
 
+let pendingDeepLink: notificationDeepLink.NotificationTarget | null = null
+function watchNotificationPermission() {
+  if (!navigator.permissions?.query) return
+  void navigator.permissions
+    .query({ name: 'notifications' })
+    .then(status => (status.onchange = () => void syncNotificationDevice()))
+    .catch(() => {})
+}
+async function syncNotificationDevice() {
+  if (!authStore.token || !preferencesStore.preferences) return
+  const permission = typeof Notification === 'undefined' ? 'denied' : Notification.permission
+  const prefs = preferencesStore.preferences
+  await syncCurrentDevice({ token: authStore.token, preferences: prefs, permission })
+}
+
+async function applyPendingDeepLink() {
+  const target = pendingDeepLink
+  if (!target || !authStore.isAuthenticated || !channelStore.getChannelById(target.channelId))
+    return
+  pendingDeepLink = null
+  channelStore.selectChannel(target.channelId)
+  if (target.postId) await notificationDeepLink.focusDeepLinkPost(target.postId)
+}
+
+function ingestDeepLinkTarget() {
+  const fromRoute = notificationDeepLink.resolveNotificationTarget(route.fullPath)
+  const stored = notificationDeepLink.consumePendingTarget()
+  const target = fromRoute ?? stored
+  if (!target) return
+  if (!authStore.isAuthenticated) {
+    notificationDeepLink.storePendingTarget(target)
+    return
+  }
+  const current = pendingDeepLink
+  if (current?.channelId === target.channelId && current?.postId === target.postId) return
+  pendingDeepLink = target
+  void applyPendingDeepLink()
+}
+
+watch(() => route.fullPath, ingestDeepLinkTarget, { immediate: true })
+watch(
+  () => channelStore.channels.map(channel => channel.id).join(','),
+  () => void applyPendingDeepLink(),
+  { immediate: true }
+)
+watch(
+  [() => authStore.isAuthenticated, () => preferencesStore.preferences],
+  ([isAuthenticated]) => {
+    if (isAuthenticated) void syncNotificationDevice()
+  },
+  { immediate: true }
+)
+
 onMounted(async () => {
   if (toastManagerRef.value) {
     register(toastManagerRef.value)
   }
+  window.addEventListener('focus', syncNotificationDevice)
+  watchNotificationPermission()
   await configStore.fetchPublicConfig()
   configStore.initSync()
 })
+
+onUnmounted(() => window.removeEventListener('focus', syncNotificationDevice))
 
 // Connect realtime only when this tab is the active tab for the session.
 watch(

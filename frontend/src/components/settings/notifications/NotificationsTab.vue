@@ -6,6 +6,7 @@ import { v4Api } from '../../../api/client'
 import SettingItemMax from '../SettingItemMax.vue'
 import { useAuthStore } from '../../../features/auth/stores/authStore'
 import { usePreferencesStore } from '../../../features/preferences/stores/preferencesStore'
+import { syncCurrentDevice } from '../../../features/notifications/deviceRegistration'
 import { useToast } from '../../../composables/useToast'
 
 const preferencesStore = usePreferencesStore()
@@ -203,6 +204,11 @@ async function savePreference(updates: Record<string, unknown>) {
   saving.value = true
   try {
     await preferencesStore.updatePreferences(updates)
+    await syncCurrentDevice({
+      token: authStore.token,
+      preferences: preferencesStore.preferences,
+      permission: typeof Notification === 'undefined' ? 'denied' : Notification.permission,
+    })
     expandedRow.value = null
   } finally {
     saving.value = false
@@ -217,6 +223,11 @@ async function requestNotificationPermission() {
 
   try {
     notificationPermission.value = await Notification.requestPermission()
+    await syncCurrentDevice({
+      token: authStore.token,
+      preferences: preferencesStore.preferences,
+      permission: notificationPermission.value,
+    })
 
     if (notificationPermission.value === 'granted') {
       toast.success('Permission granted', 'Desktop notifications are now enabled')

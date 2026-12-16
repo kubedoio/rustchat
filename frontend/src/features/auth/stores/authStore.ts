@@ -28,6 +28,7 @@ import { useChannelPreferencesStore } from '@/features/channels/stores/channelPr
 import { useUIStore } from '../../ui/stores/uiStore'
 import { useCallsStore } from '@/features/calls'
 import { sessionRevokeApi } from '@/api/client'
+import { detachCurrentDevice } from '@/features/notifications/deviceRegistration'
 
 export type LogoutReason =
   'manual' | 'expired' | 'revoked' | 'deactivated' | 'token_changed' | 'unauthorized' | 'logout_all'
@@ -268,6 +269,9 @@ export const useAuthStore = defineStore('authStore', () => {
     clearSelfStatusExpiryTimer()
     setLogoutReason(reason)
     try {
+      if (token.value) {
+        await detachCurrentDevice({ token: token.value })
+      }
       if (reason === 'manual') {
         // Ask the backend to clear the HttpOnly MMAUTHTOKEN cookie so the
         // browser stops sending it on future requests.
