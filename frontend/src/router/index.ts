@@ -39,12 +39,8 @@ const router = createRouter({
     },
     {
       path: '/',
+      alias: '/channels/:channelId',
       name: 'dashboard',
-      component: () => import('../views/main/ChannelView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/channels/:channelId',
       component: () => import('../views/main/ChannelView.vue'),
       meta: { requiresAuth: true },
     },

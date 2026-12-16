@@ -103,7 +103,7 @@ export const useAuthStore = defineStore('authStore', () => {
   const logoutReason = ref<LogoutReason | null>(readStoredLogoutReason())
   let tokenExpiryTimer: ReturnType<typeof setTimeout> | null = null
   const statusExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  let isLoggingOut = false
+  const isLoggingOut = ref(false)
   const logoutAllInFlight = ref(false)
 
   function clearTokenExpiryTimer() {
@@ -261,15 +261,15 @@ export const useAuthStore = defineStore('authStore', () => {
   }
 
   async function logout(reason: LogoutReason = 'manual') {
-    if (isLoggingOut) {
+    if (isLoggingOut.value) {
       return
     }
-    isLoggingOut = true
+    isLoggingOut.value = true
     clearTokenExpiryTimer()
     clearSelfStatusExpiryTimer()
     setLogoutReason(reason)
     try {
-      if (token.value) await detachCurrentDevice({ token: token.value }).catch(() => {})
+      if (token.value && !logoutAllInFlight.value) await detachCurrentDevice({ token: token.value })
       if (reason === 'manual') {
         // Ask the backend to clear the HttpOnly MMAUTHTOKEN cookie so the
         // browser stops sending it on future requests.
@@ -288,13 +288,14 @@ export const useAuthStore = defineStore('authStore', () => {
         window.location.replace('/login')
       }
     } finally {
-      isLoggingOut = false
+      isLoggingOut.value = false
     }
   }
 
   async function logoutAllDevices() {
     logoutAllInFlight.value = true
     try {
+      if (token.value) await detachCurrentDevice({ token: token.value })
       await sessionRevokeApi.post<{ status: string }>('/users/sessions/revoke/all')
       if (token.value) await logout('logout_all')
     } catch (e) {
@@ -389,6 +390,7 @@ export const useAuthStore = defineStore('authStore', () => {
     isInitializing,
     logoutReason,
     logoutAllInFlight,
+    isLoggingOut,
 
     // Getters
     isAuthenticated,
