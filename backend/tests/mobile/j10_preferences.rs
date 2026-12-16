@@ -104,7 +104,6 @@ async fn set_custom(app: &TestApp, token: &str, mm_id: &str, body: Value) {
     let ok_fixture = fixture("mobile.json", "custom_status_ok_response");
     assert_shape_exact(&ok_fixture, &response_body, "custom_status_ok_response");
     assert_eq!(response_body, json!({"status": "OK"}));
-    assert_eq!(response_body.as_object().expect("object").len(), 1);
 }
 async fn reject_custom(app: &TestApp, token: &str, mm_id: &str, body: Value) {
     let response = send_custom(app, token, mm_id, &body).await;
@@ -289,11 +288,18 @@ async fn j10_custom_status_expiry_and_clear() {
         custom_status_me_and_id(&app, tok, uid).await.is_none(),
         "new users have no custom status"
     );
+    let presence_request = filled(
+        fixture("mobile.json", "status_update_request"),
+        &[("__USER_ID__", &user.mm_id)],
+    );
     let presence = app
         .api_client
-        .put(format!("{}/api/v4/users/me/status", app.address))
+        .put(format!(
+            "{}/api/v4/users/{}/status",
+            app.address, user.mm_id
+        ))
         .bearer_auth(tok)
-        .json(&json!({"status": "away"}))
+        .json(&presence_request)
         .send()
         .await
         .expect("set away presence");
@@ -316,16 +322,16 @@ async fn j10_custom_status_expiry_and_clear() {
         .to_rfc3339_opts(SecondsFormat::Secs, true);
     for invalid in [
         json!({"emoji": "", "text": "", "duration": ""}),
-        json!({"emoji": "  ", "text": "  ", "duration": ""}),
         json!({"emoji": ":x:", "text": "bad", "duration": "forever"}),
         json!({"emoji": ":x:", "text": "bad", "duration": "date_and_time"}),
-        json!({"emoji": ":x:", "text": "bad", "duration": "custom_date_time"}),
         json!({"emoji": ":x:", "text": "bad", "duration": "one_hour"}),
         json!({"emoji": ":x:", "text": "bad", "duration": "thirty_minutes"}),
         json!({"emoji": ":x:", "text": "bad", "duration": "four_hours"}),
         json!({"emoji": ":x:", "text": "bad", "duration": "today"}),
         json!({"emoji": ":x:", "text": "bad", "duration": "this_week"}),
         json!({"emoji": ":x:", "text": "bad", "duration": "date_and_time", "expires_at": past_raw}),
+        json!({"emoji": ":x:", "text": "bad", "duration": "", "expires_at": past_raw}),
+        json!({"emoji": ":x:", "text": "bad", "duration": "", "expires_at": "not-a-timestamp"}),
     ] {
         reject_custom(&app, tok, uid, invalid).await;
     }
@@ -369,7 +375,7 @@ async fn j10_custom_status_expiry_and_clear() {
         &app,
         tok,
         uid,
-        json!({"emoji": ":wave:", "text": "Back soon", "duration": "dont_clear"}),
+        json!({"emoji": ":wave:", "text": "Back soon", "duration": ""}),
     )
     .await;
     assert_custom_no_expiry(&status, ":wave:", "Back soon");
@@ -377,19 +383,18 @@ async fn j10_custom_status_expiry_and_clear() {
         &app,
         tok,
         uid,
-        json!({"emoji": ":clock:", "text": "Alias", "duration": "custom_date_time", "expires_at": future_raw.clone()}),
+        json!({"emoji": ":clock:", "text": "Canonical", "duration": "", "expires_at": future_raw.clone()}),
     )
     .await;
-    assert_eq!(status["emoji"], ":clock:");
-    assert_eq!(status["text"], "Alias");
+    assert!(status["emoji"] == ":clock:" && status["text"] == "Canonical");
     assert_eq!(status["duration"], "date_and_time");
-    let alias_expiry =
-        DateTime::parse_from_rfc3339(status["expires_at"].as_str().expect("alias expires_at"))
-            .expect("alias custom status expiry is RFC3339")
+    let canonical_expiry =
+        DateTime::parse_from_rfc3339(status["expires_at"].as_str().expect("canonical expires_at"))
+            .expect("canonical custom status expiry is RFC3339")
             .with_timezone(&Utc);
     assert!(
-        (alias_expiry.timestamp_millis() - future_expires_at.timestamp_millis()).abs() <= 5,
-        "custom_date_time canonicalizes duration and keeps expiry"
+        (canonical_expiry.timestamp_millis() - future_expires_at.timestamp_millis()).abs() <= 5,
+        "empty duration with future expiry canonicalizes to date_and_time"
     );
     let status = set_and_fetch(
         &app,

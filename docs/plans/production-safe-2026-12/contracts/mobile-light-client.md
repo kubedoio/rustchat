@@ -35,29 +35,42 @@ Endpoints: `POST /users/login`, `/users/logout`, OIDC authorize/callback,
 
 Endpoints: `GET /users/me/teams`, `/users/me/teams/{team_id}/channels`,
 `/users/me/channels`, `/teams/{team_id}/channels`, channel member and unread
-endpoints, `POST /users/status/ids`.
+endpoints, `GET/PUT /users/{user_id}/status`, `POST /users/status/ids`.
 
 Custom status is exposed on user profiles: `GET /users/me` and
 `GET /users/{user_id}` return `props["customStatus"]` as a JSON-encoded string
 with exact keys `emoji`, `text`, `duration`, and `expires_at` (RFC3339;
-`0001-01-01T00:00:00Z` when there is no expiry). When unset or expired, `props`
-is `{}` and `customStatus` is absent.
+`0001-01-01T00:00:00Z` when there is no expiry). RustChat implementation
+behavior: when custom status is unset or expired, profiles clear/omit
+`customStatus` and return `props: {}` (Mattermost stores an empty
+`customStatus` string instead).
 
-Status reads and writes (`GET/PUT /users/me/status`,
-`GET/PUT /users/{user_id}/status`, `POST /users/status/ids`) return
+Status reads and writes (`GET/PUT /users/{user_id}/status`,
+`POST /users/status/ids`, plus the RustChat convenience alias
+`GET/PUT /users/me/status`; Mattermost v9.5 uses the per-user route) return
 `{user_id,status,manual,last_activity_at,dnd_end_time}` only; they never include
-`text`, `emoji`, or `expires_at`.
+`text`, `emoji`, or `expires_at`. `PUT /users/{user_id}/status` requires a body
+with `user_id` matching the URL user id and a presence `status`. Known
+limitation: `UserStatusResponse.dnd_end_time` is currently always `0`; timed DND
+end-time persistence is not implemented (no schema migration).
 
 `PUT /users/{user_id}/status/custom` accepts
-`{emoji,text,duration,expires_at}`, validates that emoji or text is non-empty,
-accepts durations `""`, `thirty_minutes`, `one_hour`, `four_hours`, `today`,
-`this_week`, and `date_and_time` (with aliases `dont_clear` -> `""` and
-`custom_date_time` -> `date_and_time`), requires a future RFC3339 `expires_at`
-when duration is non-empty, allows empty emoji when text is set (no default
-emoji), truncates text to 100 runes, and returns `200 {"status":"OK"}`.
+`{emoji,text,duration,expires_at}` and returns `200 {"status":"OK"}`. It
+rejects empty emoji and text, allows empty emoji when text is set (no default
+emoji), and truncates text to 100 runes. Canonical durations are `""`,
+`thirty_minutes`, `one_hour`, `four_hours`, `today`, `this_week`, and
+`date_and_time`. RustChat compatibility aliases (not Mattermost v9.5; v9.5
+rejects them) map `dont_clear` -> `""` and `custom_date_time` ->
+`date_and_time`. Non-empty valid durations require a future RFC3339
+`expires_at`; any past or non-RFC3339 `expires_at` is rejected regardless of
+duration, while `duration: ""` with a future `expires_at` canonicalizes to
+`date_and_time`. RustChat also rejects whitespace-only custom status emoji/text
+(stricter than Mattermost v9.5's exact-empty check).
 `DELETE /users/{user_id}/status/custom` clears the status and returns
-`200 {"status":"OK"}`. `GET /users/{user_id}/status/custom/recent` returns
-status objects with the same four keys, deduped by text and capped at 5 entries.
+`200 {"status":"OK"}`. `GET /users/{user_id}/status/custom/recent` is a RustChat
+extension (Mattermost stores recent statuses in preference
+`custom_status/recent_custom_statuses`); it returns status objects with the
+same four keys, deduped by text and capped at 5 entries.
 Create endpoints `POST /channels`, `POST /channels/direct`, `POST /channels/group`,
 and `POST /channels/{channel_id}/members` return `201 Created`; D/G channel
 objects report `team_id: ""` while O/P retain the team id.

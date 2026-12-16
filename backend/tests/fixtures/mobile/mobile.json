@@ -86,6 +86,7 @@
   },
   "status_ids_request": ["__USER_A__", "__USER_B__"],
   "status_update_request": {
+    "user_id": "__USER_ID__",
     "status": "away"
   },
   "status_update_response": {

@@ -317,14 +317,15 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         .expect("unread JSON");
     assert_eq!(unread_after_view["msg_count"], 0);
 
+    let presence_request = filled(
+        fixture("mobile.json", "status_update_request"),
+        &[("__USER_ID__", &a.mm_id)],
+    );
     let set_presence = app
         .api_client
         .put(format!("{}/api/v4/users/{}/status", app.address, a.mm_id))
         .bearer_auth(&token_a)
-        .json(&filled(
-            fixture("mobile.json", "status_update_request"),
-            &[],
-        ))
+        .json(&presence_request)
         .send()
         .await
         .expect("update presence");
@@ -341,25 +342,31 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
     assert_eq!(set_presence_body["status"], "away");
     assert_eq!(set_presence_body["dnd_end_time"], 0);
 
-    let rich_status = app
+    let custom_status = app
         .api_client
-        .put(format!("{}/api/v4/users/me/status", app.address))
+        .put(format!(
+            "{}/api/v4/users/{}/status/custom",
+            app.address, a.mm_id
+        ))
         .bearer_auth(&token_a)
-        .json(&json!({
-            "status": "away",
-            "text": "On call",
-            "emoji": ":phone:",
-            "duration": "dont_clear",
-        }))
+        .json(&json!({"emoji": ":phone:", "text": "On call", "duration": ""}))
         .send()
         .await
-        .expect("update status with custom text");
-    assert_eq!(StatusCode::OK, rich_status.status());
-    let rich_body: Value = rich_status.json().await.expect("status JSON");
-    assert_status_payload(&status_update_fixture, &rich_body, "rich_status_update");
-    assert_eq!(rich_body["user_id"], a.mm_id);
-    assert_eq!(rich_body["status"], "away");
-    assert_eq!(rich_body["dnd_end_time"], 0);
+        .expect("update custom status");
+    assert_eq!(StatusCode::OK, custom_status.status());
+    let custom_status_body: Value = custom_status.json().await.expect("custom status JSON");
+    let custom_ok_fixture = fixture("mobile.json", "custom_status_ok_response");
+    assert_shape(
+        &custom_ok_fixture,
+        &custom_status_body,
+        "custom_status_ok_response",
+    );
+    assert_no_extra_top_level_keys(
+        &custom_ok_fixture,
+        &custom_status_body,
+        "custom_status_ok_response",
+    );
+    assert_eq!(custom_status_body, json!({"status": "OK"}));
 
     // Custom status is exposed on user profiles via props.customStatus.
     let me_body = fetch_json(&app, "/api/v4/users/me", &token_a).await;
@@ -381,12 +388,26 @@ async fn j2_unread_mentions_status_ids_and_channel_view() {
         .expect("my status");
     assert_eq!(StatusCode::OK, my_status.status());
     let my_status_body: Value = my_status.json().await.expect("my status JSON");
-    assert_status_payload(&status_fixture, &my_status_body, "status_response");
-    assert_eq!(my_status_body["user_id"], a.mm_id);
-    assert_eq!(my_status_body["status"], "away");
-    assert_eq!(my_status_body["manual"], true);
-    assert!(my_status_body["last_activity_at"].as_i64().unwrap_or(0) > 0);
-    assert_eq!(my_status_body["dnd_end_time"], 0);
+    let user_status = app
+        .api_client
+        .get(format!("{}/api/v4/users/{}/status", app.address, a.mm_id))
+        .bearer_auth(&token_a)
+        .send()
+        .await
+        .expect("user status");
+    assert_eq!(StatusCode::OK, user_status.status());
+    let user_status_body: Value = user_status.json().await.expect("user status JSON");
+    for (label, body) in [
+        ("status_response", &my_status_body),
+        ("user_status_response", &user_status_body),
+    ] {
+        assert_status_payload(&status_fixture, body, label);
+        assert_eq!(body["user_id"], a.mm_id);
+        assert_eq!(body["status"], "away");
+        assert_eq!(body["manual"], true);
+        assert_eq!(body["dnd_end_time"], 0);
+        assert!(body["last_activity_at"].as_i64().unwrap_or(0) > 0);
+    }
 
     let status_ids_request = filled(
         fixture("mobile.json", "status_ids_request"),
