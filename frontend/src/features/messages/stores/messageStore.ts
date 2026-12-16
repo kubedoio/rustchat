@@ -863,6 +863,51 @@ export const useMessageStore = defineStore('messageStore', () => {
     })
   }
 
+  function restoreReaction(
+    postId: string,
+    reactionKey: string,
+    snapshot: MessageReaction | null,
+    priorIndex: number,
+    actingUserId: string
+  ) {
+    const targetKey = getReactionEmojiKey(reactionKey)
+    visitLoadedMessages(message => {
+      if (message.id !== postId) return
+      const currentIndex = message.reactions.findIndex(
+        reaction => getReactionEmojiKey(reaction.emoji) === targetKey
+      )
+      const current = currentIndex === -1 ? null : message.reactions[currentIndex]
+      if (!current && !snapshot) return
+
+      if (!snapshot) {
+        if (!current) return
+        const remainingUsers = current.users.filter(user => user !== actingUserId)
+        if (remainingUsers.length === 0) {
+          message.reactions.splice(currentIndex, 1)
+        } else {
+          current.users = remainingUsers
+          current.count = remainingUsers.length
+        }
+        return
+      }
+
+      const snapshotUsers = snapshot.users || []
+      const remoteUsers = (current?.users || []).filter(
+        user => user !== actingUserId && !snapshotUsers.includes(user)
+      )
+      const mergedUsers = Array.from(new Set([...snapshotUsers, ...remoteUsers]))
+      const buckets = [...message.reactions]
+      if (currentIndex !== -1) buckets.splice(currentIndex, 1)
+      const insertIndex = Math.min(Math.max(priorIndex, 0), buckets.length)
+      buckets.splice(insertIndex, 0, {
+        ...snapshot,
+        users: [...mergedUsers],
+        count: mergedUsers.length > 0 ? mergedUsers.length : snapshot.count,
+      })
+      message.reactions = buckets
+    })
+  }
+
   // Feature store compatibility actions
   function setMessages(channelId: string, messages: Message[]) {
     messagesByChannel.value[channelId] = mergePending(messagesByChannel.value[channelId], messages)
@@ -1118,6 +1163,7 @@ export const useMessageStore = defineStore('messageStore', () => {
     handleMessageDelete,
     handleReactionAdded,
     handleReactionRemoved,
+    restoreReaction,
     clearMessages,
     resetSessionState,
     pinMessage,

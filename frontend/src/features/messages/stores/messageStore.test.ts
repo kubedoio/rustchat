@@ -302,3 +302,148 @@ describe('message send resilience', () => {
     ])
   })
 })
+
+describe('message reaction scoped restore', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  function makeReactions() {
+    return [
+      { emoji: '❤️', apiKey: 'heart', count: 1, users: ['user-a'] },
+      { emoji: '👍', apiKey: '+1', count: 1, users: ['user-a'] },
+      { emoji: '😄', apiKey: 'smile', count: 1, users: ['user-a'] },
+    ]
+  }
+
+  it('restores only the target bucket across channel and thread caches without clobbering concurrent state', () => {
+    const store = useMessageStore()
+    const unrelatedChannel = buildMessage({
+      id: 'post-2',
+      reactions: [{ emoji: '👍', apiKey: '+1', count: 1, users: ['user-z'] }],
+    })
+    const unrelatedReply = buildMessage({
+      id: 'post-3',
+      reactions: [{ emoji: '👍', apiKey: '+1', count: 1, users: ['user-y'] }],
+    })
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({ id: 'post-1', reactions: makeReactions() }),
+      unrelatedChannel,
+    ]
+    store.repliesByThread['root-1'] = [
+      buildMessage({ id: 'post-1', reactions: makeReactions() }),
+      unrelatedReply,
+    ]
+    const snapshot = { emoji: '👍', apiKey: '+1', count: 1, users: ['user-a'] }
+
+    store.handleReactionRemoved({
+      post_id: 'post-1',
+      user_id: 'user-a',
+      emoji_name: '+1',
+    })
+    store.handleReactionAdded({
+      post_id: 'post-1',
+      user_id: 'user-c',
+      emoji_name: '+1',
+    })
+    store.handleReactionAdded({
+      post_id: 'post-1',
+      user_id: 'user-c',
+      emoji_name: 'heart',
+    })
+    store.restoreReaction('post-1', '👍', snapshot, 1, 'user-a')
+
+    const expected = [
+      { emoji: '❤️', apiKey: 'heart', count: 2, users: ['user-a', 'user-c'] },
+      { emoji: '👍', apiKey: '+1', count: 2, users: ['user-a', 'user-c'] },
+      { emoji: '😄', apiKey: 'smile', count: 1, users: ['user-a'] },
+    ]
+    const channelReactions = store.messagesByChannel['channel-1']?.[0]?.reactions || []
+    const threadReactions = store.repliesByThread['root-1']?.[0]?.reactions || []
+    expect(channelReactions).toEqual(expected)
+    expect(threadReactions).toEqual(expected)
+    expect(store.messagesByChannel['channel-1']?.[1]?.reactions).toEqual([
+      { emoji: '👍', apiKey: '+1', count: 1, users: ['user-z'] },
+    ])
+    expect(store.repliesByThread['root-1']?.[1]?.reactions).toEqual([
+      { emoji: '👍', apiKey: '+1', count: 1, users: ['user-y'] },
+    ])
+    expect(snapshot.users).toEqual(['user-a'])
+    expect(channelReactions[1]?.users).not.toBe(snapshot.users)
+    expect(threadReactions[1]?.users).not.toBe(snapshot.users)
+    expect(channelReactions[1]?.users).not.toBe(threadReactions[1]?.users)
+    channelReactions[1]?.users.push('user-mutated')
+    expect(threadReactions[1]?.users).toEqual(['user-a', 'user-c'])
+    expect(snapshot.users).toEqual(['user-a'])
+  })
+
+  it('restores a removed only-me bucket at its prior index without dropping sibling buckets', () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({ id: 'post-1', reactions: makeReactions() }),
+    ]
+    store.repliesByThread['root-1'] = [buildMessage({ id: 'post-1', reactions: makeReactions() })]
+    const snapshot = { emoji: '👍', apiKey: '+1', count: 1, users: ['user-a'] }
+
+    store.handleReactionRemoved({ post_id: 'post-1', user_id: 'user-a', emoji_name: '+1' })
+    store.restoreReaction('post-1', '👍', snapshot, 1, 'user-a')
+
+    const expected = [
+      { emoji: '❤️', apiKey: 'heart', count: 1, users: ['user-a'] },
+      { emoji: '👍', apiKey: '+1', count: 1, users: ['user-a'] },
+      { emoji: '😄', apiKey: 'smile', count: 1, users: ['user-a'] },
+    ]
+    expect(store.messagesByChannel['channel-1']?.[0]?.reactions).toEqual(expected)
+    expect(store.repliesByThread['root-1']?.[0]?.reactions).toEqual(expected)
+  })
+
+  it('restores a null snapshot by removing only the acting user and keeping concurrent remote users', () => {
+    const store = useMessageStore()
+    store.messagesByChannel['channel-1'] = [
+      buildMessage({
+        id: 'post-1',
+        reactions: [{ emoji: '❤️', apiKey: 'heart', count: 1, users: ['user-a'] }],
+      }),
+    ]
+    store.repliesByThread['root-1'] = [
+      buildMessage({
+        id: 'post-1',
+        reactions: [{ emoji: '❤️', apiKey: 'heart', count: 1, users: ['user-a'] }],
+      }),
+    ]
+    store.messagesByChannel['channel-2'] = [
+      buildMessage({
+        id: 'post-2',
+        reactions: [{ emoji: '❤️', apiKey: 'heart', count: 1, users: ['user-a'] }],
+      }),
+    ]
+    store.repliesByThread['root-2'] = [
+      buildMessage({
+        id: 'post-2',
+        reactions: [{ emoji: '❤️', apiKey: 'heart', count: 1, users: ['user-a'] }],
+      }),
+    ]
+
+    store.handleReactionAdded({ post_id: 'post-1', user_id: 'user-a', emoji_name: '+1' })
+    store.handleReactionAdded({ post_id: 'post-1', user_id: 'user-b', emoji_name: '+1' })
+    store.handleReactionAdded({ post_id: 'post-2', user_id: 'user-a', emoji_name: '+1' })
+    store.restoreReaction('post-1', '👍', null, -1, 'user-a')
+    store.restoreReaction('post-2', '👍', null, -1, 'user-a')
+
+    for (const reactions of [
+      store.messagesByChannel['channel-1']?.[0]?.reactions,
+      store.repliesByThread['root-1']?.[0]?.reactions,
+    ]) {
+      expect(reactions).toEqual([
+        { emoji: '❤️', apiKey: 'heart', count: 1, users: ['user-a'] },
+        { emoji: '👍', apiKey: '+1', count: 1, users: ['user-b'] },
+      ])
+    }
+    for (const reactions of [
+      store.messagesByChannel['channel-2']?.[0]?.reactions,
+      store.repliesByThread['root-2']?.[0]?.reactions,
+    ]) {
+      expect(reactions).toEqual([{ emoji: '❤️', apiKey: 'heart', count: 1, users: ['user-a'] }])
+    }
+  })
+})
