@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from '@playwright/test'
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import {
   clearLiveRateLimits,
   isLiveRun,
@@ -21,25 +21,37 @@ function activeCall(page: Page) {
   return page.locator('[data-testid="active-call"]')
 }
 
-function callSignalTypes(frames: string[], channelId: string): string[] {
-  const types: string[] = []
+interface CallSignal {
+  channel: string
+  type: string
+  payload: Record<string, unknown>
+}
+
+function callSignals(frames: string[]): CallSignal[] {
+  const signals: CallSignal[] = []
   for (const frame of frames) {
     try {
       const parsed = JSON.parse(frame) as {
         event?: string
         channel_id?: string
-        data?: { channel_id?: string; channel_id_raw?: string; signal?: { type?: string } }
+        data?: {
+          channel_id?: string
+          channel_id_raw?: string
+          signal?: Record<string, unknown>
+        }
       }
       if (parsed.event !== 'custom_com.mattermost.calls_signal') continue
       const data = parsed.data ?? {}
       const channel = data.channel_id_raw || data.channel_id || parsed.channel_id
-      const type = data.signal?.type
-      if (channel === channelId && type) types.push(type)
+      const signal = data.signal
+      if (channel && typeof signal?.type === 'string') {
+        signals.push({ channel, type: signal.type, payload: signal })
+      }
     } catch {
       // Ignore non-JSON frames.
     }
   }
-  return types
+  return signals
 }
 
 async function captureWebSocketFrames(page: Page, frames: string[]): Promise<void> {
@@ -52,11 +64,17 @@ async function captureWebSocketFrames(page: Page, frames: string[]): Promise<voi
   })
 }
 
-async function openMobileContext(browser: Browser, token: string, frames: string[]) {
+async function openMobileContext(
+  browser: Browser,
+  token: string,
+  frames: string[],
+  contexts: BrowserContext[]
+) {
   const context = await browser.newContext({
     viewport: MOBILE_VIEWPORT,
     permissions: ['microphone'],
   })
+  contexts.push(context)
   const page = await context.newPage()
   await captureWebSocketFrames(page, frames)
   await openLiveApp(page, token)
@@ -68,15 +86,17 @@ async function callActionViaApi(
   channelId: string,
   action: 'leave' | 'end'
 ): Promise<void> {
-  try {
-    const state = loadLiveState()
-    const v4Base = state.apiBase.replace(/\/api\/v1\/?$/, '/api/v4')
-    await fetch(`${v4Base}/plugins/com.mattermost.calls/calls/${channelId}/${action}`, {
+  const state = loadLiveState()
+  const v4Base = state.apiBase.replace(/\/api\/v1\/?$/, '/api/v4')
+  const response = await fetch(
+    `${v4Base}/plugins/com.mattermost.calls/calls/${channelId}/${action}`,
+    {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    })
-  } catch {
-    // Best-effort cleanup for failed runs; the UI assertions cover the main flow.
+    }
+  )
+  if (!response.ok) {
+    console.warn(`Calls cleanup ${action} failed with HTTP ${response.status}`)
   }
 }
 
@@ -95,10 +115,16 @@ test.describe('Mobile light calls against the live backend', () => {
   }) => {
     const adminFrames: string[] = []
     const secondFrames: string[] = []
-    const admin = await openMobileContext(browser, liveState.admin.token, adminFrames)
-    const second = await openMobileContext(browser, liveState.secondUser.token, secondFrames)
+    const contexts: BrowserContext[] = []
 
     try {
+      const admin = await openMobileContext(browser, liveState.admin.token, adminFrames, contexts)
+      const second = await openMobileContext(
+        browser,
+        liveState.secondUser.token,
+        secondFrames,
+        contexts
+      )
       await selectLiveChannel(admin.page, liveState.channels.general)
       await selectLiveChannel(second.page, liveState.channels.general)
 
@@ -124,9 +150,17 @@ test.describe('Mobile light calls against the live backend', () => {
       await expect
         .poll(
           () =>
-            callSignalTypes([...adminFrames, ...secondFrames], liveState.channels.general.id).some(
-              type => ['ice-candidate', 'answer', 'connection-state'].includes(type)
-            ),
+            callSignals([...adminFrames, ...secondFrames]).some(signal => {
+              if (signal.channel !== liveState.channels.general.id) return false
+              if (signal.type === 'answer') {
+                return typeof signal.payload.sdp === 'string' && signal.payload.sdp.length > 0
+              }
+              return (
+                signal.type === 'ice-candidate' &&
+                typeof signal.payload.candidate === 'string' &&
+                signal.payload.candidate.length > 0
+              )
+            }),
           { timeout: 30000 }
         )
         .toBe(true)
@@ -152,13 +186,12 @@ test.describe('Mobile light calls against the live backend', () => {
       })
     } finally {
       const channelId = liveState.channels.general.id
-      await callActionViaApi(liveState.admin.token, channelId, 'end')
       await Promise.allSettled([
+        callActionViaApi(liveState.admin.token, channelId, 'end'),
         callActionViaApi(liveState.admin.token, channelId, 'leave'),
         callActionViaApi(liveState.secondUser.token, channelId, 'leave'),
       ])
-      await admin.context.close()
-      await second.context.close()
+      await Promise.allSettled(contexts.map(context => context.close()))
     }
   })
 })

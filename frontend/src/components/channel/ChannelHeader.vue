@@ -48,8 +48,6 @@ const isInCurrentCall = computed(() => {
   return callsStore.isInCall && callsStore.currentCall?.channelId === props.channelId
 })
 
-const logCallFailure = (error: unknown) => log.debug('Call action failed', error)
-
 const startNativeCall = async () => {
   if (!props.channelId) return
 
@@ -59,15 +57,15 @@ const startNativeCall = async () => {
   }
 
   if (hasActiveCall.value) {
-    await Promise.resolve(callsStore.joinCall(props.channelId)).catch(logCallFailure)
+    await Promise.resolve(callsStore.joinCall(props.channelId)).catch(() => undefined)
   } else {
-    await Promise.resolve(callsStore.startCall(props.channelId)).catch(logCallFailure)
+    await Promise.resolve(callsStore.startCall(props.channelId)).catch(() => undefined)
   }
 }
 
 const joinExistingCall = async () => {
   if (hasActiveCall.value && props.channelId) {
-    await Promise.resolve(callsStore.joinCall(props.channelId)).catch(logCallFailure)
+    await Promise.resolve(callsStore.joinCall(props.channelId)).catch(() => undefined)
   }
 }
 

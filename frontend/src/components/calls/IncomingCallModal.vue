@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useCallsStore } from '@/features/calls'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { Phone, PhoneOff } from 'lucide-vue-next'
 
 const callsStore = useCallsStore()
@@ -11,34 +11,33 @@ let restoreTarget: HTMLElement | null = null
 
 const incomingCall = computed(() => callsStore.incomingCall)
 const acceptFailure = computed(() => {
-  const failure = callsStore.callFailure
-  return failure?.action === 'accept' && failure.channelId === incomingCall.value?.channelId
-    ? failure.reason
-    : null
+  const f = callsStore.callFailure
+  return f?.action === 'accept' && f.channelId === incomingCall.value?.channelId ? f.reason : null
 })
-
-watch(
-  [incomingCall, acceptFailure],
-  ([call, failure]) => {
-    if (!call) {
-      restoreTarget?.focus()
-      restoreTarget = null
-      return
-    }
-    if (!restoreTarget) {
-      restoreTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    }
-    void nextTick(() => {
-      const label = failure ? 'Retry accepting call' : 'Accept call'
-      dialog.value?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.focus()
-    })
-  },
-  { immediate: true }
-)
-
-const clearAcceptFailure = () => {
-  if (callsStore.callFailure?.action === 'accept') callsStore.clearCallFailure()
+const clearFailure = (channelId = incomingCall.value?.channelId) => {
+  if (callsStore.callFailure?.action === 'accept' && callsStore.callFailure.channelId === channelId)
+    callsStore.clearCallFailure()
 }
+const resetFocus = () => (restoreTarget?.focus(), (restoreTarget = null))
+const onKeydown = (event: KeyboardEvent) => {
+  if (!incomingCall.value) return
+  if (event.key === 'Escape') return decline()
+  if (event.key !== 'Tab' || !dialog.value) return
+  const items = Array.from(dialog.value.querySelectorAll<HTMLElement>('button:not([disabled])'))
+  if (!items.length) return
+  event.preventDefault()
+  const step = event.shiftKey ? -1 : 1
+  const index = items.indexOf(document.activeElement as HTMLElement)
+  items[(index + step + items.length) % items.length]?.focus()
+}
+document.addEventListener('keydown', onKeydown)
+watchEffect(async () => {
+  if (!incomingCall.value) return resetFocus()
+  const label = isJoining.value ? 'Decline' : acceptFailure.value ? 'Retry' : 'Accept'
+  restoreTarget ??= document.activeElement as HTMLElement | null
+  await nextTick()
+  dialog.value?.querySelector<HTMLButtonElement>(`[aria-label^="${label}"]`)?.focus()
+})
 
 const accept = async () => {
   if (!incomingCall.value || isJoining.value) return
@@ -47,36 +46,32 @@ const accept = async () => {
   isJoining.value = true
   try {
     await callsStore.joinCall(channelId, 'accept')
-    if (token !== acceptToken) return callsStore.leaveCall()
+    if (token !== acceptToken)
+      return callsStore.currentCall?.channelId === channelId ? callsStore.leaveCall() : undefined
     if (incomingCall.value?.channelId === channelId) callsStore.setIncomingCall(null)
   } catch {
-    if (token !== acceptToken) clearAcceptFailure()
-  } finally {
-    if (token === acceptToken) isJoining.value = false
+    if (token !== acceptToken) clearFailure(channelId)
   }
+  if (token === acceptToken) isJoining.value = false
 }
 
 const decline = () => {
   acceptToken++
   isJoining.value = false
-  clearAcceptFailure()
+  clearFailure()
   callsStore.setIncomingCall(null)
 }
 
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown)
   acceptToken++
-  restoreTarget?.focus()
-  restoreTarget = null
-  clearAcceptFailure()
+  resetFocus()
+  clearFailure()
 })
 </script>
 
 <template>
-  <div
-    v-if="incomingCall"
-    @keydown.esc.stop="decline"
-    class="fixed top-4 right-4 z-50 animate-slide-in"
-  >
+  <div v-if="incomingCall" class="fixed top-4 right-4 z-50 animate-slide-in">
     <div
       ref="dialog"
       role="alertdialog"

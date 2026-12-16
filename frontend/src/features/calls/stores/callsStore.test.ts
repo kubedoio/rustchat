@@ -44,7 +44,6 @@ class FakeTrack {
   enabled = true
   id = 'track-1'
   stop = vi.fn()
-
   constructor(kind = 'audio') {
     this.kind = kind
   }
@@ -52,23 +51,10 @@ class FakeTrack {
 
 class FakeStream {
   id = 'local-stream'
-  tracks: FakeTrack[]
-
-  constructor(tracks: FakeTrack[] = [new FakeTrack()]) {
-    this.tracks = tracks
-  }
-
-  getTracks() {
-    return this.tracks
-  }
-
-  getAudioTracks() {
-    return this.tracks.filter(track => track.kind === 'audio')
-  }
-
-  getVideoTracks() {
-    return this.tracks.filter(track => track.kind === 'video')
-  }
+  constructor(public tracks: FakeTrack[] = [new FakeTrack()]) {}
+  getTracks = () => this.tracks
+  getAudioTracks = () => this.tracks.filter(track => track.kind === 'audio')
+  getVideoTracks = () => this.tracks.filter(track => track.kind === 'video')
 }
 
 class FakePeerConnection {
@@ -88,7 +74,6 @@ class FakePeerConnection {
   })
   close = vi.fn()
   getTransceivers = vi.fn(() => [])
-
   constructor() {
     FakePeerConnection.instances.push(this)
   }
@@ -97,22 +82,14 @@ class FakePeerConnection {
 function buildCallState(channelId = 'ch-1') {
   return {
     id: 'call-1',
-    id_raw: 'call-1',
     channel_id: channelId,
-    channel_id_raw: channelId,
     start_at: Date.now(),
     owner_id: 'user-1',
-    owner_id_raw: 'user-1',
     host_id: 'user-1',
-    host_id_raw: 'user-1',
     sessions: {
       'session-1': {
         session_id: 'session-1',
-        session_id_raw: 'session-1',
         user_id: 'user-1',
-        user_id_raw: 'user-1',
-        username: 'alice',
-        display_name: 'Alice',
         unmuted: false,
         raised_hand: 0,
       },
@@ -136,6 +113,26 @@ function mockViewport(isDesktop: boolean) {
   )
 }
 
+function setUpCall(pc = new FakePeerConnection(), extra: Record<string, unknown> = {}) {
+  const store = useCallsStore()
+  store.currentCall = {
+    channelId: 'ch-1',
+    call: buildCallState('ch-1'),
+    mySessionId: 'session-1',
+    peerConnection: pc as any,
+    screenSender: null,
+    localStream: null,
+    screenStream: null,
+    remoteStreams: new Map(),
+    ...extra,
+  } as any
+  return { store, pc }
+}
+
+const signalHandler = () => mocks.handlers['custom_com.mattermost.calls_signal']!
+const emitSignal = (signal: Record<string, unknown>, channel = 'ch-1') =>
+  signalHandler()({ channel_id_raw: channel, signal })
+
 let getUserMedia: ReturnType<typeof vi.fn>
 let getDisplayMedia: ReturnType<typeof vi.fn>
 
@@ -145,7 +142,6 @@ beforeEach(() => {
   Object.keys(mocks.handlers).forEach(key => delete mocks.handlers[key])
   vi.clearAllMocks()
   FakePeerConnection.instances = []
-
   getUserMedia = vi.fn(async () => new FakeStream())
   getDisplayMedia = vi.fn(async () => new FakeStream([new FakeTrack('video')]))
   Object.defineProperty(navigator, 'mediaDevices', {
@@ -166,7 +162,6 @@ beforeEach(() => {
     }
   )
   mockViewport(true)
-
   mocks.callsApi.getConfig.mockResolvedValue({
     data: {
       ICEServersConfigs: [],
@@ -192,12 +187,10 @@ beforeEach(() => {
 })
 
 describe('callsStore failure state and retry', () => {
-  it('records an explicit reason for a failed start and retries the start', async () => {
+  it('records a start failure, retries it, and clears stale failures on leave/end', async () => {
     const store = useCallsStore()
     mocks.callsApi.startCall.mockRejectedValueOnce(new Error('Calls are disabled in this channel'))
-
     await expect(store.startCall('ch-1')).rejects.toThrow('Calls are disabled in this channel')
-
     expect(store.callFailure).toEqual({
       action: 'start',
       channelId: 'ch-1',
@@ -208,35 +201,11 @@ describe('callsStore failure state and retry', () => {
       'Failed to start call',
       'Calls are disabled in this channel'
     )
-
     await store.retryCall()
-
     expect(mocks.callsApi.startCall).toHaveBeenCalledTimes(2)
     expect(store.callFailure).toBeNull()
     expect(store.currentCall?.channelId).toBe('ch-1')
-  })
 
-  it('records join and accept failures and retries with the same action', async () => {
-    const store = useCallsStore()
-    mocks.callsApi.joinCall.mockRejectedValueOnce(new Error('Channel not found'))
-
-    await expect(store.joinCall('ch-1', 'accept')).rejects.toThrow('Channel not found')
-    expect(store.callFailure).toEqual({
-      action: 'accept',
-      channelId: 'ch-1',
-      reason: 'Channel not found',
-    })
-    expect(mocks.toast.error).toHaveBeenCalledWith('Failed to accept call', 'Channel not found')
-
-    await store.retryCall()
-    expect(mocks.callsApi.joinCall).toHaveBeenCalledTimes(2)
-    expect(store.callFailure).toBeNull()
-    expect(store.currentCall?.channelId).toBe('ch-1')
-  })
-
-  it('clears stale failures on successful leave/end and tears down after a failed leave', async () => {
-    const store = useCallsStore()
-    await store.startCall('ch-1')
     store.callFailure = { action: 'join', channelId: 'ch-1', reason: 'stale' }
     await store.leaveCall()
     expect(store.callFailure).toBeNull()
@@ -248,7 +217,26 @@ describe('callsStore failure state and retry', () => {
     await store.endCall()
     expect(store.callFailure).toBeNull()
     expect(store.currentCall).toBeNull()
+  })
 
+  it('records join and accept failures and retries with the same action', async () => {
+    const store = useCallsStore()
+    mocks.callsApi.joinCall.mockRejectedValueOnce(new Error('Channel not found'))
+    await expect(store.joinCall('ch-1', 'accept')).rejects.toThrow('Channel not found')
+    expect(store.callFailure).toEqual({
+      action: 'accept',
+      channelId: 'ch-1',
+      reason: 'Channel not found',
+    })
+    expect(mocks.toast.error).toHaveBeenCalledWith('Failed to accept call', 'Channel not found')
+    await store.retryCall()
+    expect(mocks.callsApi.joinCall).toHaveBeenCalledTimes(2)
+    expect(store.callFailure).toBeNull()
+    expect(store.currentCall?.channelId).toBe('ch-1')
+  })
+
+  it('tears down after failed leave/end and reports the explicit reason', async () => {
+    const store = useCallsStore()
     await store.startCall('ch-1')
     mocks.callsApi.leaveCall.mockRejectedValueOnce(new Error('Network down'))
     await store.leaveCall()
@@ -261,21 +249,69 @@ describe('callsStore failure state and retry', () => {
     expect(mocks.toast.error).toHaveBeenCalledWith('Failed to end call', 'Not host')
   })
 
+  it('uses HttpError payload messages for start, join, accept, leave and end failures', async () => {
+    const store = useCallsStore()
+    const apiError = (message: string) => ({ status: 400, data: { message } })
+    mocks.callsApi.startCall.mockRejectedValueOnce(apiError('Start denied'))
+    await expect(store.startCall('ch-1')).rejects.toMatchObject({ status: 400 })
+    expect(store.callFailure?.reason).toBe('Start denied')
+    expect(mocks.toast.error).toHaveBeenLastCalledWith('Failed to start call', 'Start denied')
+
+    mocks.callsApi.joinCall.mockRejectedValueOnce({
+      status: 403,
+      data: { error: { message: 'Join denied' } },
+    })
+    await expect(store.joinCall('ch-1', 'accept')).rejects.toMatchObject({ status: 403 })
+    expect(store.callFailure).toEqual({
+      action: 'accept',
+      channelId: 'ch-1',
+      reason: 'Join denied',
+    })
+    expect(mocks.toast.error).toHaveBeenLastCalledWith('Failed to accept call', 'Join denied')
+
+    await store.startCall('ch-1')
+    mocks.callsApi.leaveCall.mockRejectedValueOnce(apiError('Leave denied'))
+    await store.leaveCall()
+    expect(mocks.toast.error).toHaveBeenLastCalledWith('Failed to leave call', 'Leave denied')
+
+    await store.startCall('ch-1')
+    mocks.callsApi.endCall.mockRejectedValueOnce({
+      status: 403,
+      data: { error: { message: 'End denied' } },
+    })
+    await store.endCall()
+    expect(mocks.toast.error).toHaveBeenLastCalledWith('Failed to end call', 'End denied')
+  })
+
+  it('propagates non-404 load failures instead of converting them to no-active-call', async () => {
+    const store = useCallsStore()
+    const loadError = { status: 500, data: { message: 'Backend down' } }
+    mocks.callsApi.getCallForChannel.mockRejectedValueOnce(loadError)
+    await expect(store.joinCall('ch-1')).rejects.toMatchObject({ status: 500 })
+    expect(store.callFailure).toEqual({
+      action: 'join',
+      channelId: 'ch-1',
+      reason: 'Backend down',
+    })
+
+    mocks.callsApi.getCallForChannel.mockRejectedValueOnce(loadError)
+    await expect(store.startCall('ch-1')).rejects.toMatchObject({ status: 500 })
+    expect(store.callFailure).toEqual({
+      action: 'start',
+      channelId: 'ch-1',
+      reason: 'Backend down',
+    })
+
+    mocks.callsApi.getCallForChannel.mockRejectedValueOnce({ status: 404, data: {} })
+    await expect(store.joinCall('ch-1')).rejects.toThrow('No active call in this channel')
+  })
+
   it('cleans up the previous call when retry fails and keeps the updated failure', async () => {
     const store = useCallsStore()
     mocks.callsApi.joinCall.mockRejectedValueOnce(new Error('No active call'))
     await expect(store.joinCall('ch-1')).rejects.toThrow('No active call')
     const stalePc = new FakePeerConnection()
-    store.currentCall = {
-      channelId: 'ch-1',
-      call: buildCallState('ch-1'),
-      mySessionId: 'session-1',
-      peerConnection: stalePc as any,
-      screenSender: null,
-      localStream: null,
-      screenStream: null,
-      remoteStreams: new Map(),
-    }
+    setUpCall(stalePc)
     mocks.callsApi.joinCall.mockRejectedValueOnce(new Error('Still failing'))
     await expect(store.retryCall()).rejects.toThrow('Still failing')
     expect(stalePc.close).toHaveBeenCalled()
@@ -293,7 +329,6 @@ describe('callsStore failure state and retry', () => {
     mocks.callsApi.startCall.mockRejectedValueOnce(new Error('Calls plugin not available'))
     await expect(store.startCall('ch-1')).rejects.toThrow('Calls plugin not available')
     expect(store.callFailure).not.toBeNull()
-
     store.clearCallFailure()
     expect(store.callFailure).toBeNull()
   })
@@ -301,54 +336,28 @@ describe('callsStore failure state and retry', () => {
 
 describe('callsStore signaling event handling', () => {
   it('handles ice-candidate signals, ignores unrelated signals, and surfaces error signals', async () => {
-    const store = useCallsStore()
     const pc = new FakePeerConnection()
     pc.remoteDescription = { type: 'answer' }
-    store.currentCall = {
-      channelId: 'ch-1',
-      call: buildCallState('ch-1'),
-      mySessionId: 'session-1',
-      peerConnection: pc as any,
-      screenSender: null,
-      localStream: null,
-      screenStream: null,
-      remoteStreams: new Map(),
-    }
-    const handler = mocks.handlers['custom_com.mattermost.calls_signal']
-    expect(handler).toBeDefined()
-
-    await handler({
-      channel_id_raw: 'ch-1',
-      signal: {
-        type: 'ice-candidate',
-        candidate: 'candidate:1',
-        sdp_mid: '0',
-        sdp_mline_index: 0,
-      },
+    const { store } = setUpCall(pc)
+    expect(signalHandler()).toBeDefined()
+    await emitSignal({
+      type: 'ice-candidate',
+      candidate: 'candidate:1',
+      sdp_mid: '0',
+      sdp_mline_index: 0,
     })
     expect(pc.addIceCandidate).toHaveBeenCalledWith({
       candidate: 'candidate:1',
       sdpMid: '0',
       sdpMLineIndex: 0,
     })
-
     pc.addIceCandidate.mockClear()
-    await handler({
-      channel_id_raw: 'other-channel',
-      signal: { type: 'ice-candidate', candidate: 'candidate:2' },
-    })
-    await handler({ channel_id_raw: 'ch-1', signal: { type: 'answer', sdp: 'answer' } })
-    await handler({
-      channel_id_raw: 'ch-1',
-      signal: { type: 'connection-state', state: 'ready' },
-    })
+    await emitSignal({ type: 'ice-candidate', candidate: 'candidate:2' }, 'other-channel')
+    await emitSignal({ type: 'answer', sdp: 'answer' })
+    await emitSignal({ type: 'connection-state', state: 'ready' })
     expect(pc.addIceCandidate).not.toHaveBeenCalled()
     expect(store.callFailure).toBeNull()
-
-    await handler({
-      channel_id_raw: 'ch-1',
-      signal: { type: 'error', message: 'SFU unavailable' },
-    })
+    await emitSignal({ type: 'error', message: 'SFU unavailable' })
     expect(store.callFailure).toBeNull()
     expect(store.currentCall).not.toBeNull()
     expect(mocks.toast.error).toHaveBeenCalledWith('Call error', 'SFU unavailable')
@@ -357,21 +366,16 @@ describe('callsStore signaling event handling', () => {
   it('queues ice candidates that arrive before the remote answer is applied', async () => {
     const store = useCallsStore()
     mocks.callsApi.sendOffer.mockImplementationOnce(async () => {
-      await mocks.handlers['custom_com.mattermost.calls_signal']!({
-        channel_id_raw: 'ch-1',
-        signal: {
-          type: 'ice-candidate',
-          candidate: 'candidate:queued',
-          sdp_mid: '0',
-          sdp_mline_index: 0,
-        },
+      await emitSignal({
+        type: 'ice-candidate',
+        candidate: 'candidate:queued',
+        sdp_mid: '0',
+        sdp_mline_index: 0,
       })
       return { data: { sdp: 'answer-sdp', type_: 'answer' } }
     })
-
     await store.startCall('ch-1')
-
-    const pc = FakePeerConnection.instances[FakePeerConnection.instances.length - 1]!
+    const pc = FakePeerConnection.instances.at(-1)!
     expect(pc.setRemoteDescription).toHaveBeenCalled()
     expect(pc.addIceCandidate).toHaveBeenCalledWith({
       candidate: 'candidate:queued',
@@ -383,7 +387,7 @@ describe('callsStore signaling event handling', () => {
   it('queues ice candidates during renegotiation until the new answer is applied', async () => {
     const store = useCallsStore()
     await store.startCall('ch-1')
-    const pc = FakePeerConnection.instances[FakePeerConnection.instances.length - 1]!
+    const pc = FakePeerConnection.instances.at(-1)!
     const order: string[] = []
     pc.setRemoteDescription = vi.fn(async (desc: unknown) => {
       order.push('remote')
@@ -393,20 +397,15 @@ describe('callsStore signaling event handling', () => {
       order.push('ice')
     })
     mocks.callsApi.sendOffer.mockImplementationOnce(async () => {
-      await mocks.handlers['custom_com.mattermost.calls_signal']!({
-        channel_id_raw: 'ch-1',
-        signal: {
-          type: 'ice-candidate',
-          candidate: 'candidate:renegotiate',
-          sdp_mid: '0',
-          sdp_mline_index: 0,
-        },
+      await emitSignal({
+        type: 'ice-candidate',
+        candidate: 'candidate:renegotiate',
+        sdp_mid: '0',
+        sdp_mline_index: 0,
       })
       return { data: { sdp: 'answer-sdp', type_: 'answer' } }
     })
-
     await store.toggleScreenShare()
-
     expect(pc.addIceCandidate).toHaveBeenCalledWith({
       candidate: 'candidate:renegotiate',
       sdpMid: '0',
@@ -414,26 +413,42 @@ describe('callsStore signaling event handling', () => {
     })
     expect(order).toEqual(['remote', 'ice'])
   })
+
+  it('clears queued ice candidates when renegotiation fails or aborts', async () => {
+    const store = useCallsStore()
+    await store.startCall('ch-1')
+    const pc = FakePeerConnection.instances.at(-1)!
+    mocks.callsApi.sendOffer.mockImplementationOnce(async () => {
+      await emitSignal({
+        type: 'ice-candidate',
+        candidate: 'candidate:stale',
+        sdp_mid: '0',
+        sdp_mline_index: 0,
+      })
+      throw new Error('Aborted')
+    })
+    await store.toggleScreenShare()
+    expect(store.isScreenSharing).toBe(false)
+    await emitSignal({
+      type: 'ice-candidate',
+      candidate: 'candidate:fresh',
+      sdp_mid: '0',
+      sdp_mline_index: 0,
+    })
+    expect(pc.addIceCandidate).toHaveBeenCalledTimes(1)
+    expect(pc.addIceCandidate).toHaveBeenCalledWith({
+      candidate: 'candidate:fresh',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    })
+  })
 })
 
 describe('callsStore mobile screen-share gating', () => {
   it('never requests getDisplayMedia on mobile viewports', async () => {
     mockViewport(false)
-    const store = useCallsStore()
-    const pc = new FakePeerConnection()
-    store.currentCall = {
-      channelId: 'ch-1',
-      call: buildCallState('ch-1'),
-      mySessionId: 'session-1',
-      peerConnection: pc as any,
-      screenSender: null,
-      localStream: null,
-      screenStream: null,
-      remoteStreams: new Map(),
-    }
-
+    const { store } = setUpCall()
     await store.toggleScreenShare()
-
     expect(getDisplayMedia).not.toHaveBeenCalled()
     expect(mocks.callsApi.toggleScreenShare).not.toHaveBeenCalled()
     expect(store.isScreenSharing).toBe(false)
@@ -441,24 +456,14 @@ describe('callsStore mobile screen-share gating', () => {
 
   it('stops an existing screen share on mobile without requesting capture', async () => {
     mockViewport(false)
-    const store = useCallsStore()
-    const pc = new FakePeerConnection()
     const track = new FakeTrack('video')
     const replaceTrack = vi.fn(async () => {})
-    store.currentCall = {
-      channelId: 'ch-1',
-      call: buildCallState('ch-1'),
-      mySessionId: 'session-1',
-      peerConnection: pc as any,
-      screenSender: { replaceTrack } as any,
-      localStream: null,
-      screenStream: new FakeStream([track]) as any,
-      remoteStreams: new Map(),
-    }
+    const { store } = setUpCall(new FakePeerConnection(), {
+      screenSender: { replaceTrack },
+      screenStream: new FakeStream([track]),
+    })
     store.isScreenSharing = true
-
     await store.toggleScreenShare()
-
     expect(getDisplayMedia).not.toHaveBeenCalled()
     expect(track.stop).toHaveBeenCalled()
     expect(replaceTrack).toHaveBeenCalledWith(null)
@@ -470,21 +475,8 @@ describe('callsStore mobile screen-share gating', () => {
 
   it('keeps screen sharing available on desktop viewports', async () => {
     mockViewport(true)
-    const store = useCallsStore()
-    const pc = new FakePeerConnection()
-    store.currentCall = {
-      channelId: 'ch-1',
-      call: buildCallState('ch-1'),
-      mySessionId: 'session-1',
-      peerConnection: pc as any,
-      screenSender: null,
-      localStream: null,
-      screenStream: null,
-      remoteStreams: new Map(),
-    }
-
+    const { store } = setUpCall()
     await store.toggleScreenShare()
-
     expect(getDisplayMedia).toHaveBeenCalledTimes(1)
     expect(mocks.callsApi.toggleScreenShare).toHaveBeenCalledWith('ch-1')
     expect(store.isScreenSharing).toBe(true)

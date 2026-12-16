@@ -5,8 +5,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const breakpointState = {
   isMobile: ref(false),
-  isTablet: ref(false),
-  isDesktop: ref(true),
   isMobileOrTablet: ref(false),
 }
 
@@ -110,8 +108,6 @@ function buildParticipant() {
 beforeEach(() => {
   vi.clearAllMocks()
   breakpointState.isMobile.value = false
-  breakpointState.isTablet.value = false
-  breakpointState.isDesktop.value = true
   breakpointState.isMobileOrTablet.value = false
   callsStore.currentCall = null
   callsStore.currentCallParticipants = []
@@ -155,6 +151,7 @@ describe('ActiveCall mobile light-call gating', () => {
     expect(wrapper.find('[title="Show participants"]').exists()).toBe(true)
 
     for (const selector of [
+      '[title="Minimize"]',
       '[title="Unmute"]',
       '[title="Raise hand"]',
       '[title="Show participants"]',
@@ -253,6 +250,15 @@ describe('ActiveCall mobile light-call gating', () => {
         'min-w-11',
       ])
     )
+    await actions.trigger('click')
+    const moderation = wrapper.find('.absolute.right-0')
+    expect(moderation.classes()).toContain('[&_button]:min-h-11')
+    expect(moderation.findAll('button').map(item => item.text())).toEqual(['Mute', 'Remove'])
+
+    await wrapper.find('[title="More options"]').trigger('click')
+    const overflow = wrapper.find('.absolute.bottom-full')
+    expect(overflow.classes()).toContain('[&_button]:min-h-11')
+    expect(overflow.findAll('button')).toHaveLength(3)
   })
 })
 
@@ -314,7 +320,7 @@ describe('IncomingCallModal', () => {
     expect(callsStore.setIncomingCall).toHaveBeenCalledWith(null)
   })
 
-  it('focuses Accept/Retry, handles Escape as decline, and restores focus', async () => {
+  it('traps focus, handles document Escape, restores focus, and tracks joining focus', async () => {
     const trigger = document.createElement('button')
     document.body.appendChild(trigger)
     trigger.focus()
@@ -324,11 +330,24 @@ describe('IncomingCallModal', () => {
     await flushPromises()
     expect(document.activeElement).toBe(wrapper.find('[aria-label="Accept call"]').element)
 
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    expect(document.activeElement).toBe(wrapper.find('[aria-label="Decline call"]').element)
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })
+    )
+    expect(document.activeElement).toBe(wrapper.find('[aria-label="Accept call"]').element)
+
     callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'failed' }
     await flushPromises()
     expect(document.activeElement).toBe(wrapper.find('[aria-label="Retry accepting call"]').element)
 
-    await wrapper.trigger('keydown', { key: 'Escape' })
+    callsStore.joinCall.mockImplementationOnce(() => new Promise<void>(() => undefined))
+    await wrapper.find('[aria-label="Retry accepting call"]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.find('[aria-label="Decline call"]').element)
+
+    ;(document.activeElement as HTMLElement).blur()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(callsStore.clearCallFailure).toHaveBeenCalled()
     expect(callsStore.setIncomingCall).toHaveBeenCalledWith(null)
     await flushPromises()
@@ -339,6 +358,7 @@ describe('IncomingCallModal', () => {
 
   it('invalidates a pending accept on decline and clears failures on unmount', async () => {
     callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
+    callsStore.currentCall = buildCurrentCall()
     let resolveJoin!: () => void
     callsStore.joinCall.mockImplementationOnce(
       () => new Promise<void>(resolve => (resolveJoin = resolve))
@@ -354,6 +374,19 @@ describe('IncomingCallModal', () => {
     await flushPromises()
     expect(callsStore.leaveCall).toHaveBeenCalledTimes(1)
 
+    callsStore.currentCall = { ...buildCurrentCall(), channelId: 'other-channel' }
+    let resolveOther!: () => void
+    callsStore.incomingCall = { channelId: 'ch-2', callerId: 'user-2' }
+    callsStore.joinCall.mockImplementationOnce(
+      () => new Promise<void>(resolve => (resolveOther = resolve))
+    )
+    await wrapper.vm.$nextTick()
+    await wrapper.find('[aria-label="Accept call"]').trigger('click')
+    await wrapper.find('[aria-label="Decline call"]').trigger('click')
+    resolveOther()
+    await flushPromises()
+    expect(callsStore.leaveCall).toHaveBeenCalledTimes(1)
+
     callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-3' }
     await wrapper.vm.$nextTick()
     callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'late failure' }
@@ -361,22 +394,29 @@ describe('IncomingCallModal', () => {
     expect(callsStore.clearCallFailure).toHaveBeenCalled()
   })
 
-  it('clears a late accept failure when join rejects after decline', async () => {
-    callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
-    let rejectJoin!: (error: Error) => void
-    callsStore.joinCall.mockImplementationOnce(
-      () => new Promise<void>((_, reject) => (rejectJoin = reject))
-    )
+  it('clears a late accept failure only for the matching channel', async () => {
     const IncomingCallModal = (await import('./IncomingCallModal.vue')).default
-    const wrapper = mount(IncomingCallModal)
-
-    await wrapper.find('[aria-label="Accept call"]').trigger('click')
-    await wrapper.find('[aria-label="Decline call"]').trigger('click')
-    callsStore.callFailure = { action: 'accept', channelId: 'ch-1', reason: 'late failure' }
-    rejectJoin(new Error('late failure'))
-    await flushPromises()
-
+    const acceptAndReject = async (failChannel: string) => {
+      callsStore.incomingCall = { channelId: 'ch-1', callerId: 'user-2' }
+      let rejectJoin!: (error: Error) => void
+      callsStore.joinCall.mockImplementationOnce(
+        () => new Promise<void>((_, reject) => (rejectJoin = reject))
+      )
+      const wrapper = mount(IncomingCallModal)
+      await wrapper.find('[aria-label="Accept call"]').trigger('click')
+      await wrapper.find('[aria-label="Decline call"]').trigger('click')
+      callsStore.callFailure = { action: 'accept', channelId: failChannel, reason: 'late' }
+      rejectJoin(new Error('late'))
+      await flushPromises()
+      return wrapper
+    }
+    const first = await acceptAndReject('other-channel')
+    expect(callsStore.clearCallFailure).not.toHaveBeenCalled()
+    first.unmount()
+    callsStore.clearCallFailure.mockClear()
+    const second = await acceptAndReject('ch-1')
     expect(callsStore.clearCallFailure).toHaveBeenCalled()
+    second.unmount()
   })
 })
 
@@ -398,6 +438,29 @@ describe('VideoCallModal mobile gating', () => {
     expect(close.classes()).toContain('min-w-11')
     await close.trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('focuses the close button, traps Tab, closes on Escape, and restores focus', async () => {
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+    const VideoCallModal = (await import('../modals/VideoCallModal.vue')).default
+    const wrapper = mount(VideoCallModal, {
+      props: { isOpen: true, url: null },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    const close = wrapper.find('[aria-label="Close video call"]')
+    expect(document.activeElement).toBe(close.element)
+    await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(close.element)
+    await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    await wrapper.setProps({ isOpen: false })
+    await flushPromises()
+    expect(document.activeElement).toBe(trigger)
+    wrapper.unmount()
+    trigger.remove()
   })
 
   it('keeps the embedded iframe available on desktop', async () => {

@@ -30,9 +30,7 @@ const isMuted = computed(() => callsStore.isMuted)
 const isHandRaised = computed(() => callsStore.isHandRaised)
 const isScreenSharing = computed(() => callsStore.isScreenSharing)
 const participants = computed<any[]>(() => callsStore.currentCallParticipants)
-const callFailure = computed(() => callsStore.callFailure ?? null)
 const allowVideoScreenShare = computed(() => !isMobileOrTablet.value)
-const handleRetry = () => callsStore.retryCall().catch(() => undefined)
 
 const showParticipants = ref(false)
 const showMenu = ref(false)
@@ -178,7 +176,7 @@ const formatDuration = (startAt: number | string | Date) => {
       </div>
       <div class="flex items-center space-x-1 shrink-0">
         <button
-          class="p-1.5 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 transition-colors"
+          class="flex items-center justify-center min-h-11 min-w-11 text-text-3 hover:text-text-1 rounded hover:bg-bg-surface-1 transition-colors"
           :title="isExpanded ? 'Minimize' : 'Maximize'"
           @click="toggleExpand"
         >
@@ -286,7 +284,7 @@ const formatDuration = (startAt: number | string | Date) => {
 
                 <div
                   v-if="participantMenuOpen === participant.session_id"
-                  class="absolute right-0 top-full mt-1 w-32 bg-bg-surface-2 border border-border-1 rounded shadow-xl z-50 py-1"
+                  class="absolute right-0 top-full mt-1 w-32 bg-bg-surface-2 border border-border-1 rounded shadow-xl z-50 py-1 [&_button]:min-h-11"
                 >
                   <button
                     class="w-full px-3 py-1.5 text-left text-xs text-text-2 hover:bg-bg-surface-2 flex items-center"
@@ -419,7 +417,7 @@ const formatDuration = (startAt: number | string | Date) => {
 
         <div
           v-if="showMenu"
-          class="absolute bottom-full mb-2 right-0 w-48 bg-bg-surface-2 border border-border-1 rounded-lg shadow-xl py-1 z-50"
+          class="absolute bottom-full mb-2 right-0 w-48 bg-bg-surface-2 border border-border-1 rounded-lg shadow-xl py-1 z-50 [&_button]:min-h-11"
         >
           <div class="fixed inset-0 z-[-1]" @click="showMenu = false"></div>
 
@@ -467,19 +465,19 @@ const formatDuration = (startAt: number | string | Date) => {
   </div>
 
   <div
-    v-if="!activeCall && callFailure && callFailure.action !== 'accept'"
+    v-if="!activeCall && callsStore.callFailure && callsStore.callFailure.action !== 'accept'"
     role="alert"
     data-testid="call-failure"
     class="fixed bottom-4 left-4 right-4 z-50 rounded-xl border border-danger/40 bg-bg-surface-1 p-4 shadow-2xl sm:left-auto sm:w-80"
   >
     <p class="text-sm font-medium text-text-1">
-      Failed to {{ callFailure.action === 'start' ? 'start call' : 'join call' }}
+      Failed to {{ callsStore.callFailure.action === 'start' ? 'start call' : 'join call' }}
     </p>
-    <p class="mt-1 break-words text-sm text-text-2">{{ callFailure.reason }}</p>
+    <p class="mt-1 break-words text-sm text-text-2">{{ callsStore.callFailure.reason }}</p>
     <div class="mt-3 flex gap-2">
       <button
         class="min-h-11 flex-1 rounded-r-2 bg-brand px-3 text-sm font-medium text-brand-foreground"
-        @click="handleRetry"
+        @click="callsStore.retryCall().catch(() => undefined)"
       >
         Retry
       </button>

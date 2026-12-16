@@ -5,6 +5,8 @@
     aria-labelledby="video-call-title"
     role="dialog"
     aria-modal="true"
+    @keydown.esc.stop="close"
+    @keydown.tab="cycleFocus"
   >
     <div
       class="flex items-end justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0"
@@ -25,6 +27,7 @@
         </h2>
         <div class="absolute top-0 right-0 pt-4 pr-4 z-10">
           <button
+            ref="closeButton"
             class="flex items-center justify-center min-h-11 min-w-11 bg-gray-800/50 rounded-full text-white hover:text-gray-200 focus:outline-none"
             aria-label="Close video call"
             @click="close"
@@ -69,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { normalizeSafeHttpUrl } from '../../utils/safeUrl'
 import { useBreakpoints } from '../../composables/useBreakpoints'
 
@@ -85,6 +88,27 @@ const allowVideoCall = computed(() => !isMobileOrTablet.value)
 const emit = defineEmits<{
   (e: 'close'): void
 }>()
+
+const closeButton = ref<HTMLButtonElement | null>(null)
+let restoreTarget: HTMLElement | null = null
+const restoreFocus = () => (restoreTarget?.focus(), (restoreTarget = null))
+
+watchEffect(async () => {
+  if (!props.isOpen) return restoreFocus()
+  restoreTarget ??= document.activeElement as HTMLElement | null
+  await nextTick()
+  closeButton.value?.focus()
+})
+onBeforeUnmount(restoreFocus)
+
+const cycleFocus = (event: KeyboardEvent) => {
+  const root = event.currentTarget as HTMLElement
+  const items = Array.from(root.querySelectorAll<HTMLElement>('button, iframe'))
+  if (items.length < 2) return
+  event.preventDefault()
+  const i = items.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1)
+  items[(i + items.length) % items.length]?.focus()
+}
 
 const close = () => {
   emit('close')
