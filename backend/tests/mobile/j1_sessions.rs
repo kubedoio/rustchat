@@ -128,7 +128,10 @@ async fn j1_session_list_revoke_and_logout_all() {
         }
         let object = session.as_object().expect("session object");
         for secret in ["token", "token_hash", "token_prefix", "secret"] {
-            assert!(!object.contains_key(secret), "session leaks {secret}");
+            assert!(
+                !object.contains_key(secret),
+                "session response must not leak token metadata"
+            );
         }
     }
     assert!(saw_b_session, "v1 login session is listed");
