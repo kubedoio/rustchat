@@ -27,15 +27,24 @@ watch(isMobile, mobile => {
   }
 })
 
-// Close mobile sidebar when channel changes
+// Close mobile sidebar when the user switches channels. Skip the initial
+// auto-selection that happens while mounting the drawer (null -> general), so
+// opening the drawer on a cold shell doesn't immediately close it again.
 watch(
   () => channelStore.currentChannelId,
-  () => {
-    if (isMobile.value && ui.isLhsOpen) {
+  (newId, oldId) => {
+    if (isMobile.value && ui.isLhsOpen && newId !== oldId && oldId !== null) {
       ui.closeLhs()
     }
   }
 )
+
+function handleMobileDrawerClick(event: MouseEvent): void {
+  const target = event.target
+  if (target instanceof Element && target.closest('[data-channel-id]')) {
+    ui.closeLhs()
+  }
+}
 </script>
 
 <template>
@@ -75,6 +84,7 @@ watch(
       <div
         v-if="showMobileSidebar"
         class="fixed top-0 bottom-0 left-0 z-50 flex max-w-full overflow-hidden shadow-2xl"
+        @click="handleMobileDrawerClick"
       >
         <TeamRail class="h-full border-r border-border-1 bg-bg-surface-2" />
         <ChannelSidebar
