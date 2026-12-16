@@ -157,9 +157,13 @@ test.describe('Mobile light calls against the live backend', () => {
       ).toHaveCount(0)
       await expect(admin.page.locator('video')).toHaveCount(0)
 
-      const joinButton = second.page.getByRole('button', { name: 'Join active call' })
-      await expect(joinButton).toBeVisible({ timeout: 30000 })
-      await joinButton.click()
+      // The incoming alertdialog is the canonical accept path and overlays the
+      // ChannelHeader Join button on mobile.
+      const incomingCallDialog = second.page.getByRole('alertdialog', { name: 'Incoming Call' })
+      await expect(incomingCallDialog).toBeVisible({ timeout: 30000 })
+      const acceptButton = incomingCallDialog.getByRole('button', { name: 'Accept call' })
+      await expect(acceptButton).toBeVisible()
+      await acceptButton.click()
       await expect(activeCall(second.page)).toHaveCount(1, { timeout: 30000 })
       await expect(activeCall(second.page)).toBeVisible()
       await expect(second.page.locator('[data-testid="call-failure"]')).toHaveCount(0)
