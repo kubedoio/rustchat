@@ -27,13 +27,21 @@ watch(isMobile, mobile => {
   }
 })
 
-// Close mobile sidebar when the user switches channels. Skip the initial
-// auto-selection that happens while mounting the drawer (null -> general), so
-// opening the drawer on a cold shell doesn't immediately close it again.
+// Close mobile sidebar on channel changes, but consume a one-shot guard for
+// the very first null -> channel auto-selection (which can happen while
+// mounting the drawer on a cold shell) so the drawer doesn't immediately close.
+let hasSeenChannelSelection = false
 watch(
   () => channelStore.currentChannelId,
   (newId, oldId) => {
-    if (isMobile.value && ui.isLhsOpen && newId !== oldId && oldId !== null) {
+    if (!hasSeenChannelSelection && oldId === null && newId !== null) {
+      hasSeenChannelSelection = true
+      return
+    }
+    if (newId !== null) {
+      hasSeenChannelSelection = true
+    }
+    if (isMobile.value && ui.isLhsOpen) {
       ui.closeLhs()
     }
   }

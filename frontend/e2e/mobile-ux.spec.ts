@@ -265,7 +265,16 @@ test.describe('Mobile channel and composer baseline against the live backend', (
     await expect(channelItem).toBeVisible()
     await expectNoHorizontalOverflow(page, 'mobile navigation drawer open')
 
+    // Mounting the drawer can auto-select the default channel (null -> general).
+    // Wait for that selection to settle and verify it didn't close the drawer.
+    await expect(page.locator('[aria-label="Breadcrumb"] [aria-current="location"]')).toContainText(
+      state.channels.general.display_name || state.channels.general.name,
+      { timeout: 15000 }
+    )
+    await expect(channelItem).toBeVisible()
+
     await selectLiveChannel(page, state.channels.general)
+    await expect(channelItem).toBeHidden()
     await expectNoHorizontalOverflow(page, 'channel view')
 
     const headerControls: Array<[Locator, string]> = [
