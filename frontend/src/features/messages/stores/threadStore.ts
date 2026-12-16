@@ -25,6 +25,7 @@ export interface ThreadState {
   error: string | null
   replyError: string | null
   followError: string | null
+  detailError: string | null
 }
 
 export const useThreadStore = defineStore('thread', () => {
@@ -41,7 +42,7 @@ export const useThreadStore = defineStore('thread', () => {
   const isSending = ref(false)
   const draft = ref('')
   // prettier-ignore
-  const error = ref<string | null>(null), replyError = ref<string | null>(null), followError = ref<string | null>(null)
+  const error = ref<string | null>(null), replyError = ref<string | null>(null), followError = ref<string | null>(null), detailError = ref<string | null>(null)
 
   let loadToken = 0
   let pendingReply: { rootId: string; message: string; id: string } | null = null
@@ -54,7 +55,7 @@ export const useThreadStore = defineStore('thread', () => {
   async function openThread(postId: string): Promise<void> {
     postId = nid(postId) ?? postId
     const same = isOpen.value && parentPostId.value === postId
-    if (same && !error.value && (parentPost.value || isLoading.value)) return
+    if (same && !error.value && !detailError.value && (parentPost.value || isLoading.value)) return
     if (isOpen.value) closeThread()
     const token = ++loadToken
     isOpen.value = true
@@ -66,7 +67,8 @@ export const useThreadStore = defineStore('thread', () => {
     try {
       const response = await threadService.getThread(postId, { limit: 50 })
       if (token !== loadToken) return
-      const detail = team ? (await threadsApi.get(postId, team).catch(() => null))?.data : null
+      // prettier-ignore
+      const detail = team ? await threadsApi.get(postId, team).then(r => r.data).catch(e => { if (token === loadToken) detailError.value = getApiErrorMessage(e) || 'Failed to load follow state'; return null }) : null
       if (token !== loadToken) return
       isFollowing.value = Boolean(detail?.is_following)
       parentPost.value = response.posts[postId] || null
@@ -104,7 +106,7 @@ export const useThreadStore = defineStore('thread', () => {
     replies.value = []
     participants.value = []
     isFollowing.value = false
-    error.value = replyError.value = followError.value = null
+    error.value = replyError.value = followError.value = detailError.value = null
     hasMore.value = false
     cursor.value = null
     draft.value = ''
@@ -167,7 +169,7 @@ export const useThreadStore = defineStore('thread', () => {
   // prettier-ignore
   async function setFollow(following: boolean): Promise<void> {
     const rootId = parentPostId.value, team = teamId()
-    if (!rootId || !team || isUpdatingFollow.value) return
+    if (!rootId || !team || isUpdatingFollow.value || detailError.value) return
     isUpdatingFollow.value = true; followError.value = null
     try { const res = following ? await threadsApi.follow(rootId, team) : await threadsApi.unfollow(rootId, team); if (parentPostId.value === rootId) isFollowing.value = res?.data?.is_following ?? following }
     catch (error) { if (parentPostId.value === rootId) followError.value = getApiErrorMessage(error) || 'Failed to update follow state' } finally { isUpdatingFollow.value = false }
@@ -230,6 +232,7 @@ export const useThreadStore = defineStore('thread', () => {
     error,
     replyError,
     followError,
+    detailError,
     replyCount,
     openThread,
     closeThread,

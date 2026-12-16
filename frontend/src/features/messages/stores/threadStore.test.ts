@@ -210,6 +210,55 @@ describe('threadStore', () => {
     expect(markReadCalls()).toHaveLength(1)
   })
 
+  it('surfaces follow-state failures without hiding content and retries', async () => {
+    const original = v4Api.get.getMockImplementation()!
+    let fail = true
+    v4Api.get.mockImplementation((url: string) => {
+      if (fail && url.includes(`/threads/${rootId}`)) {
+        fail = false
+        return Promise.reject(new Error('detail down'))
+      }
+      return original(url)
+    })
+    const store = useThreadStore()
+    await store.openThread(rootId)
+    expect(store.detailError).toBe('detail down')
+    expect(store.parentPost?.message).toBe(`Root ${rootId}`)
+    expect(store.replies).toHaveLength(1)
+    expect(store.isFollowing).toBe(false)
+    expect(markReadCalls()).toHaveLength(1)
+    await store.setFollow(true)
+    expect(v4Api.put.mock.calls.filter(([url]) => String(url).endsWith('/following'))).toHaveLength(
+      0
+    )
+    await store.openThread(rootId)
+    expect(store.detailError).toBeNull()
+    await store.setFollow(true)
+    expect(store.isFollowing).toBe(true)
+  })
+
+  it('ignores stale detail failures after switching threads', async () => {
+    const detail = deferred<any>()
+    let started!: () => void
+    const detailStarted = new Promise<void>(resolve => (started = resolve))
+    const original = v4Api.get.getMockImplementation()!
+    v4Api.get.mockImplementation((url: string) => {
+      if (url === `/users/me/teams/team-1/threads/${rootId}`) {
+        started()
+        return detail.promise
+      }
+      return original(url)
+    })
+    const store = useThreadStore()
+    const loadA = store.openThread(rootId)
+    await detailStarted
+    await store.openThread(otherRootId)
+    detail.reject(new Error('stale detail failure'))
+    await loadA
+    expect(store.parentPostId).toBe(otherRootId)
+    expect(store.detailError).toBeNull()
+  })
+
   it('ignores stale load responses after switching threads', async () => {
     const first = deferred<any>()
     const second = deferred<any>()

@@ -209,7 +209,6 @@ describe('ThreadPanel mobile UX', () => {
     }
     setupApi()
   })
-
   it('hydrates participants/following via v4 and exposes accessible touch controls', async () => {
     const wrapper = await mountThreadPanel()
 
@@ -228,8 +227,16 @@ describe('ThreadPanel mobile UX', () => {
     const send = wrapper.get('button[aria-label="Send reply"]')
     expect(send.classes()).toEqual(expect.arrayContaining(['min-h-11', 'min-w-11']))
     expect(wrapper.get('[data-testid="thread-follow-toggle"]').classes()).toContain('min-h-11')
+    const store = useThreadStore()
+    const loadMore = vi.spyOn(store, 'loadMoreReplies').mockResolvedValue(undefined)
+    store.hasMore = true
+    await flushPromises()
+    const more = wrapper.get('[data-testid="load-more-replies"]')
+    expect(more.text()).toBe('Load more replies')
+    expect(more.classes()).toContain('min-h-11')
+    await more.trigger('click')
+    expect(loadMore).toHaveBeenCalledOnce()
   })
-
   it('falls back to nickname, team member, and self names for participants', async () => {
     teamStore.members = [{ user_id: 'u-1', username: 'member-alice' }]
     v4Api.get.mockImplementation((url: string) => {
@@ -257,7 +264,6 @@ describe('ThreadPanel mobile UX', () => {
     expect(participants).toContain('self')
     expect(participants).toContain('member-alice')
   })
-
   it('wires follow/unfollow to v4 and surfaces follow errors separately', async () => {
     const wrapper = await mountThreadPanel()
     const getToggle = () => wrapper.get('[data-testid="thread-follow-toggle"]')
@@ -281,7 +287,6 @@ describe('ThreadPanel mobile UX', () => {
     expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
     expect(wrapper.get('[role="alert"]').text()).toContain('follow denied')
   })
-
   it('disables follow with an explanation when no team is available', async () => {
     teamStore.currentTeamId = null
     channelStore.currentChannel = { id: 'ch-1', team_id: undefined }
@@ -296,7 +301,17 @@ describe('ThreadPanel mobile UX', () => {
       0
     )
   })
-
+  it('disables follow and retries when detail fails', async () => {
+    // prettier-ignore
+    v4Api.get.mockImplementationOnce(v4Api.get.getMockImplementation()!).mockRejectedValueOnce(new Error('detail down'))
+    const wrapper = await mountThreadPanel()
+    const toggle = wrapper.get('[data-testid="thread-follow-toggle"]')
+    expect([toggle.text(), toggle.attributes('disabled')]).toEqual(['Unavailable', ''])
+    expect(wrapper.get('[role="alert"]').text()).toContain('detail down')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="thread-follow-toggle"]').text()).toBe('Follow')
+  })
   it('shows list loading, empty, and error states', async () => {
     uiStore.rhsContextId = null
     const pending = deferred<any>()
@@ -315,7 +330,6 @@ describe('ThreadPanel mobile UX', () => {
     const failed = await mountThreadPanel()
     expect(failed.get('[role="alert"]').text()).toContain('list failed')
   })
-
   it('opens a normalized thread from the list and selects its channel', async () => {
     uiStore.rhsContextId = null
     const original = v4Api.get.getMockImplementation()!
@@ -352,7 +366,6 @@ describe('ThreadPanel mobile UX', () => {
     expect(uiStore.openRhs).toHaveBeenCalledWith('thread', rootId)
     expect(wrapper.text()).toContain('Root message')
   })
-
   it('sends replies via v4 POST /posts and renders the reply exactly once', async () => {
     setupApi(false)
     const wrapper = await mountThreadPanel()
@@ -375,7 +388,6 @@ describe('ThreadPanel mobile UX', () => {
       (wrapper.get('textarea[aria-label="Reply to thread"]').element as HTMLTextAreaElement).value
     ).toBe('')
   })
-
   it('keeps the draft, reuses pending_post_id, and retries a failed reply from UI', async () => {
     setupApi(false)
     v4Api.post.mockRejectedValueOnce(new Error('network down'))
@@ -401,7 +413,6 @@ describe('ThreadPanel mobile UX', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect((input.element as HTMLTextAreaElement).value).toBe('')
   })
-
   it('shows a thread load error with a retry button that reloads', async () => {
     const original = v4Api.get.getMockImplementation()!
     let fail = true
@@ -426,7 +437,6 @@ describe('ThreadPanel mobile UX', () => {
     expect(wrapper.text()).toContain('Root message')
     expect(markReadCalls()).toHaveLength(1)
   })
-
   it('parses stringified WS posts, filters by thread/channel, dedupes, and deletes', async () => {
     const wrapper = await mountThreadPanel()
     const listener = (event: string) =>
@@ -471,7 +481,6 @@ describe('ThreadPanel mobile UX', () => {
     expect(websocket.offEvent).toHaveBeenCalledWith('posted', posted)
     expect(websocket.offEvent).toHaveBeenCalledWith('post_deleted', deleted)
   })
-
   it('ignores channel changes in the watcher and does not duplicate requests or mark-read', async () => {
     await mountThreadPanel()
     expect(postsGetCalls()).toHaveLength(1)

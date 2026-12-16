@@ -68,27 +68,20 @@ const replies = computed(() => {
 // prettier-ignore
 async function loadList() {
   if (!tid.value) return
+  // Initial page only (page 0, 50 items); list pagination UI is not implemented yet.
   ls.loading = true; ls.error = null
   try { ls.items = (await threadsApi.list(tid.value, { page: 0, per_page: 50 })).data?.threads.map(t => normalizeIdsDeep(t)) || [] }
   catch (e) { ls.error = (e as Error).message || 'Failed to load threads' } finally { ls.loading = false }
 }
 
-const openThread = (t: any) => {
-  if (t.post?.channel_id) channelStore.selectChannel(t.post.channel_id)
-  uiStore.openRhs('thread', t.id)
-}
+// prettier-ignore
+const openThread = (t: any) => { if (t.post?.channel_id) channelStore.selectChannel(t.post.channel_id); uiStore.openRhs('thread', t.id) }
 // prettier-ignore
 const retryLoad = () => { const id = uiStore.rhsContextId || store.parentPostId; if (id) void store.openThread(id) }
-const handlePosted = (data: unknown) => {
-  const post = parseWsPost(data)
-  if (!post || post.root_post_id !== store.parentPostId) return
-  if (post.channel_id !== store.parentPost?.channel_id) return
-  store.onNewReply(post)
-}
-const handleDeleted = (data: unknown) => {
-  const post = parseWsPost(data)
-  if (post) store.onPostDeleted(post.id)
-}
+// prettier-ignore
+const handlePosted = (data: unknown) => { const post = parseWsPost(data); if (!post || post.root_post_id !== store.parentPostId || post.channel_id !== store.parentPost?.channel_id) return; store.onNewReply(post) }
+// prettier-ignore
+const handleDeleted = (data: unknown) => { const post = parseWsPost(data); if (post) store.onPostDeleted(post.id) }
 
 watch(
   () => [uiStore.rhsContextId, uiStore.rhsView] as const,
@@ -184,9 +177,9 @@ function handleKeydown(e: KeyboardEvent) {
     <!-- prettier-ignore -->
     <div v-if="store.participants.length" data-testid="thread-participants" class="flex gap-2 p-2">
       <span class="flex-1 truncate">{{ store.participants.map(pName).join(', ') }}</span>
-      <button data-testid="thread-follow-toggle" class="min-h-11 min-w-11 px-3" :aria-pressed="store.isFollowing" :disabled="store.isUpdatingFollow || !tid" :title="tid ? undefined : 'No team available'" @click="store.setFollow(!store.isFollowing)">{{ !tid ? 'No team' : store.isFollowing ? 'Following' : 'Follow' }}</button>
+      <button data-testid="thread-follow-toggle" class="min-h-11 min-w-11 px-3" :aria-pressed="store.isFollowing" :disabled="store.isUpdatingFollow || !tid || !!store.detailError" :title="!tid ? 'No team available' : store.detailError ? store.detailError : undefined" @click="store.setFollow(!store.isFollowing)">{{ !tid ? 'No team' : store.detailError ? 'Unavailable' : store.isFollowing ? 'Following' : 'Follow' }}</button>
     </div>
-    <p v-if="store.followError" role="alert" class="p-2 text-danger">{{ store.followError }}</p>
+    <p v-if="store.followError || store.detailError" role="alert" class="p-2 text-danger">{{ store.detailError || store.followError }} <button v-if="store.detailError" class="min-h-11 min-w-11 underline" @click="retryLoad">Retry</button></p>
     <!-- prettier-ignore -->
     <p v-if="store.error" role="alert" class="p-2 text-danger">{{ store.error }} <button class="min-h-11 min-w-11 underline" @click="retryLoad">Retry</button></p>
 
@@ -250,6 +243,8 @@ function handleKeydown(e: KeyboardEvent) {
           </div>
         </div>
       </div>
+      <!-- prettier-ignore -->
+      <button v-if="store.hasMore" type="button" data-testid="load-more-replies" class="min-h-11 w-full rounded-lg border border-border-dim p-3" :disabled="store.isLoading" :aria-busy="store.isLoading" @click="store.loadMoreReplies()">{{ store.isLoading ? 'Loading...' : 'Load more replies' }}</button>
     </div>
 
     <!-- Reply Composer -->
