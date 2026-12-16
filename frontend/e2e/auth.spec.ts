@@ -5,8 +5,8 @@ import {
   liveCredentials,
   loadLiveState,
   mintLiveToken,
-  openLiveApp,
   seedStoredToken,
+  waitForLiveHelpers,
   type LiveState,
 } from './support/live'
 
@@ -256,10 +256,6 @@ test.describe('Authentication against the live backend', () => {
         constructor(url: string | URL, protocols?: string | string[]) {
           super(url, protocols)
           bump('__e2e_ws_created')
-          this.addEventListener('close', event => {
-            bump('__e2e_ws_closed')
-            sessionStorage.setItem('__e2e_ws_last_close', String(event.code))
-          })
         }
       }
 
@@ -270,6 +266,7 @@ test.describe('Authentication against the live backend', () => {
 
     await page.goto('/')
     await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+    await expect(page.locator('[title="Connection: connected"]')).toBeVisible({ timeout: 15000 })
 
     await expect(page).toHaveURL('/login', { timeout: 25000 })
 
@@ -280,8 +277,11 @@ test.describe('Authentication against the live backend', () => {
       page.evaluate(k => Number(sessionStorage.getItem(k) || '0'), key)
 
     expect(await wsCount('__e2e_ws_created')).toBeGreaterThan(0)
-    expect(await wsCount('__e2e_ws_closed')).toBeGreaterThan(0)
 
+    // Expired logout skips /auth/logout and navigates immediately, so the page
+    // can unload before the browser dispatches the socket close event. Server
+    // close code 1008 is covered by the test above; here we assert the socket
+    // was created and that logout never triggers a reconnect.
     const createdAfterLogout = await wsCount('__e2e_ws_created')
     await page.waitForTimeout(3000)
     expect(await wsCount('__e2e_ws_created')).toBe(createdAfterLogout)
@@ -358,7 +358,11 @@ test.describe('Mobile auth and session journeys against the live backend', () =>
     const newSessionId = sessionsAfter.find(id => !sessionsBefore.includes(id))
     expect(newSessionId).toBeTruthy()
 
-    await openLiveApp(page, freshLogin.token)
+    await seedStoredToken(page, freshLogin.token)
+    await page.goto('/')
+    await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
+    await waitForLiveHelpers(page)
+    await expect(page.locator('[title="Connection: connected"]')).toBeVisible({ timeout: 30000 })
     expectNoTokenLeak(page, freshLogin.token, leaks)
 
     const revoke = await fetch(`${v4Base(state)}/users/me/sessions/revoke`, {
