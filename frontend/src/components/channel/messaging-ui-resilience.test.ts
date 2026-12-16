@@ -37,6 +37,40 @@ const channelStore = reactive({
   currentChannel: { name: 'general', display_name: 'General' },
 })
 const teamStore = { currentTeamId: null as string | null }
+const threadStore = reactive({
+  parentPostId: 'root-1' as string | null,
+  parentPost: {
+    id: 'root-1',
+    channel_id: 'ch1',
+    user_id: 'u1',
+    username: 'alice',
+    message: 'root message',
+    created_at: '2026-01-15T10:30:00.000Z',
+    updated_at: '2026-01-15T10:30:00.000Z',
+    is_pinned: false,
+    seq: 1,
+  },
+  replies: [] as Record<string, unknown>[],
+  participants: [] as { id: string; username?: string }[],
+  isLoading: false,
+  isSending: false,
+  error: null as string | null,
+  replyError: null as string | null,
+  followError: null as string | null,
+  detailError: null as string | null,
+  isFollowing: false,
+  isUpdatingFollow: false,
+  hasMore: false,
+  draft: '',
+  openThread: vi.fn(),
+  closeThread: vi.fn(),
+  setDraft: vi.fn(),
+  sendReply: vi.fn(),
+  setFollow: vi.fn(),
+  loadMoreReplies: vi.fn(),
+  onNewReply: vi.fn(),
+  onPostDeleted: vi.fn(),
+})
 const preferencesStore = reactive({
   preferences: { send_on_ctrl_enter: false, enable_post_formatting: false },
   fetchPreferences: vi.fn(),
@@ -48,7 +82,26 @@ vi.mock('@vueuse/core', async () => {
   const { ref: vueRef } = await import('vue')
   return { useStorage: (_key: string, value: unknown) => vueRef(value) }
 })
-vi.mock('@/features/messages/stores/messageStore', () => ({ useMessageStore: () => messageStore }))
+vi.mock('@/features/messages/stores/messageStore', () => ({
+  useMessageStore: () => messageStore,
+  postToMessage: (post: Record<string, any>) => ({
+    id: post.id,
+    channelId: post.channel_id,
+    userId: post.user_id,
+    username: post.username || 'alice',
+    content: post.message,
+    timestamp: post.created_at,
+    reactions: [],
+    isPinned: Boolean(post.is_pinned),
+    isSaved: Boolean(post.is_saved),
+    status: 'delivered',
+    clientMsgId: post.client_msg_id,
+    seq: post.seq ?? 0,
+  }),
+}))
+vi.mock('@/features/messages/stores/threadStore', () => ({
+  useThreadStore: () => threadStore,
+}))
 vi.mock('../../features/auth/stores/authStore', () => ({ useAuthStore: () => authStore }))
 vi.mock('@/features/unreads/stores/unreadStore', () => ({ useUnreadStore: () => unreadStore }))
 vi.mock('../../features/ui/stores/uiStore', () => ({ useUIStore: () => uiStore }))
@@ -78,7 +131,12 @@ vi.mock('../../api/agents', () => ({
 }))
 vi.mock('../../api/threads', () => ({ threadsApi: { markAsRead: vi.fn() } }))
 vi.mock('../../composables/useWebSocket', () => ({
-  useWebSocket: () => ({ connectionStatus, sendMessage }),
+  useWebSocket: () => ({
+    connectionStatus,
+    sendMessage,
+    onEvent: vi.fn(),
+    offEvent: vi.fn(),
+  }),
 }))
 vi.mock('../../composables/useToast', () => ({ useToast: () => toast }))
 vi.mock('../../composables/useComposerDraft', () => ({
