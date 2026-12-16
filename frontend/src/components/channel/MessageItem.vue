@@ -366,6 +366,7 @@ async function toggleReaction(emoji: string) {
   <!-- System Message -->
   <div
     v-if="isSystemMessage"
+    :data-message-id="message.id"
     class="flex items-center px-3 py-1 hover:bg-bg-app/50 transition-standard"
   >
     <div class="flex items-center text-xs text-text-3 italic w-full">
@@ -380,6 +381,7 @@ async function toggleReaction(emoji: string) {
   <!-- Video Call Message -->
   <div
     v-else-if="isVideoCall"
+    :data-message-id="message.id"
     class="flex items-start group px-3 py-2 hover:bg-bg-app/50 transition-standard relative"
   >
     <div class="shrink-0 select-none mr-3 mt-1">
@@ -438,6 +440,7 @@ async function toggleReaction(emoji: string) {
   <!-- Calls Plugin Message -->
   <div
     v-else-if="isCallsProtocol"
+    :data-message-id="message.id"
     class="flex items-center px-3 py-1 hover:bg-bg-app/50 transition-standard group"
   >
     <div class="flex items-center text-[13px] text-text-3 w-full">
@@ -464,6 +467,7 @@ async function toggleReaction(emoji: string) {
   <!-- Regular Message -->
   <div
     v-else
+    :data-message-id="message.id"
     class="flex items-start group transition-standard relative px-2 sm:px-3 py-1 hover:bg-bg-app/30"
     :class="[
       uiStore.density === 'compact' ? 'py-0.5' : 'py-1',

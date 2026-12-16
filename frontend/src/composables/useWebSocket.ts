@@ -8,6 +8,7 @@ import { usePresenceStore } from '../features/presence'
 import type { PresenceStatus } from '../core/entities/User'
 import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
 import { useChannelStore } from '@/features/channels/stores/channelStore'
+import { notifyPerm, showDesktopNotification } from '@/features/notifications/notificationRuntime'
 import { useActivityStore } from '@/features/activity/stores/activityStore'
 import { transformActivity } from '@/features/activity/activityMapper'
 import { useToast } from './useToast'
@@ -895,13 +896,16 @@ export function useWebSocket() {
           const channelName = channel?.name || 'Unknown Channel'
           const senderName = post.username || 'Someone'
           const title = `#${channelName} - ${senderName}`
+          const target = { channelId: post.channel_id, postId: post.id }
 
+          if (typeof Notification === 'undefined') break
           if (Notification.permission === 'granted') {
-            new Notification(title, { body: post.message, icon: '/favicon.ico' })
+            showDesktopNotification(title, post.message, target)
           } else if (Notification.permission !== 'denied') {
             Notification.requestPermission().then(p => {
               if (p === 'granted') {
-                new Notification(title, { body: post.message, icon: '/favicon.ico' })
+                notifyPerm()
+                showDesktopNotification(title, post.message, target)
               }
             })
           }

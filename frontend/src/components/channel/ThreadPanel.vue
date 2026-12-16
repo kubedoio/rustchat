@@ -214,6 +214,7 @@ function handleKeydown(e: KeyboardEvent) {
         v-for="reply in replies"
         v-else
         :key="reply.id"
+        :data-message-id="reply.id"
         class="flex items-start space-x-3 group relative transition-all"
       >
         <RcAvatar
