@@ -12,9 +12,11 @@
 
 **Not started — issue [#419](https://github.com/kubedoio/rustchat/issues/419) remains open.**
 
-All tasks E6-T1 through E6-T8 and the P4 gate are pending. E6 depends on E2
+All tasks E6-T1 through E6-T9 and the P4 gate are pending. E6 depends on E2
 (staging enablement/P2) and E3 (24-hour staging burn-in/P3), both of which are
-still awaiting staging evidence.
+still awaiting staging evidence. CI live-spec list and
+`frontend/e2e/quarantine.json` `expectedTests` wiring is tracked as E6-T9
+(human/infra-owned) in the implementation plan.
 
 ## Tasks
 
@@ -46,7 +48,8 @@ still awaiting staging evidence.
   `frontend/src/composables/useWebSocket.ts`,
   `frontend/e2e/composer.spec.ts`, `websocket-disconnection.spec.ts`.
 - **Deliverable:** optimistic send with `client_msg_id`, retry, dedupe, paging,
-  reconnect + `resync_required` snapshot refresh, background/foreground.
+  reconnect + `resync_required` snapshot refresh, background/foreground,
+  online/offline state and banner (offline banner is owned by T4, not T8).
 - **Tests:** E2E with network flap; duplicate send produces one post.
 - **Risk:** standard/elevated.
 
@@ -77,11 +80,21 @@ still awaiting staging evidence.
 - **Risk:** elevated.
 
 ### E6-T8 — Mobile UX baseline
-- **Scope:** `frontend/src/**` layout/responsive only.
+- **Scope:** `frontend/src/**` layout/responsive only; excludes
+  `ConnectionStatusBar.vue` offline-banner work (owned by T4).
 - **Deliverable:** 390×844 no horizontal scroll; primary actions reachable;
-  touch targets ≥44px; offline banner; basic screen-reader labels on J1–J3.
-- **Tests:** Playwright viewport assertions; axe smoke on login/channel.
+  touch targets ≥44px; basic screen-reader labels on J1–J3. Offline banner is
+  owned by T4, not this task.
+- **Tests:** Playwright viewport assertions; axe smoke on login/channel;
+  offline-banner verification is T4's responsibility.
 - **Risk:** standard.
+
+### E6-T9 — CI live-spec and quarantine wiring (human/infra-owned)
+- **Scope:** `.github/workflows/ci.yml` explicit live-spec list and
+  `frontend/e2e/quarantine.json` `expectedTests` after spec PRs merge.
+- **Deliverable:** every new mobile live spec wired into `frontend-e2e-live`
+  with exact `expectedTests` reconciliation; details in the implementation plan.
+- **Risk:** human/infra review required; not frontend-agent.
 
 ## Exit checklist
 
@@ -93,4 +106,5 @@ still awaiting staging evidence.
 - [ ] T6 push/deep links
 - [ ] T7 voice calls
 - [ ] T8 mobile UX baseline
+- [ ] T9 mobile live-spec CI/quarantine wiring (human/infra-owned)
 - [ ] P4 gate demonstrated

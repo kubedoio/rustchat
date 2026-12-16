@@ -4,7 +4,8 @@
 **Contract:** [mobile-light-client](../contracts/mobile-light-client.md)
 **Exit gate:** P4 — the ten light-client journeys pass against a real backend in CI.
 **Owner:** orchestrator; one subagent per task, reviewed before PR creation.
-**Baseline:** `main` @ `8d65a5c5` (E1–E5 code complete; v0.6.1).
+**Baseline:** `main` @ `8d65a5c5` (E1/E4/E5 completed; E2/E3 code complete
+but P2/P3 staging evidence pending; v0.6.1).
 
 ## 1. Goal
 
@@ -37,7 +38,7 @@ no admin console, no offline write queue beyond optimistic send + retry, no i18n
 | T5 | ThreadPanel has no participants/follow/list and uses legacy store; v4 search exists but SPA uses global v1 search without team scope or pagination; reactions/edit/delete/pin UI exists without member E2E or optimistic rollback | Thread participants/follow/list UX, team-scoped paged search, member pin + interaction E2E, reaction failure rollback |
 | T6 | Backend device registration and push dispatch exist; SPA has no device registration, notification click routing, post focus or deep-link route resolution; push-proxy lacks payload/deep-link assertions | Register/detach device from SPA, notification click deep links, cold-start route resolution, push-proxy payload tests, manual device checklist |
 | T7 | Call lifecycle/signaling backend exists; SPA exposes video/screen share on all viewports; call failures only toast; controls below 44px and weak dialog semantics | Mobile light-call gating, explicit failure reason/retry, dialog/aria/touch targets, two-client E2E coverage |
-| T8 | Responsive shell exists; no mobile Playwright assertions; no offline banner; no axe smoke; several primary touch targets <44px; overflow risks | 390x844 viewport/overflow/primary-action assertions, >=44px targets, accessible labels, offline banner, honest axe/accessibility smoke |
+| T8 | Responsive shell exists; no mobile Playwright assertions; no axe smoke; several primary touch targets <44px; overflow risks (offline banner is owned by T4a) | 390x844 viewport/overflow/primary-action assertions, >=44px targets, accessible labels, honest axe/accessibility smoke; offline banner excluded (T4a) |
 | P4 | P2 staging evidence (`AUTH_SESSION_ENFORCEMENT=on`) and P3 24h burn-in evidence remain external and unexecuted | Keep P4 unchecked and report the external gates explicitly |
 
 ## 3. Decisions
@@ -51,9 +52,11 @@ no admin console, no offline write queue beyond optimistic send + retry, no i18n
   `POST /users/status/ids` (not GET), `/channels/members/me/view` (not
   `/channels/{id}/view`), and `/users/sessions/device` for push registration.
 - **D2 — One journey-to-test map.** The suite exposes modules by journey group
-  and a checked-in mapping table in the plan/epic status note so every J1–J10
-  has an identifiable test. Acceptance criterion 5 is tested explicitly by
-  exercising multiple journeys with a revoked token and asserting denial.
+  and a checked-in canonical journey-to-test map in
+  `backend/tests/mobile/main.rs` (module index/table) so every J1–J10 has an
+  identifiable test; plan/epic status notes link to it rather than duplicate it.
+  Acceptance criterion 5 is tested explicitly by exercising multiple journeys
+  with a revoked token and asserting denial.
 - **D3 — SPA keeps working v1 endpoints where migration is not required, but
   new mobile features use v4.** Threads, team-scoped search, device
   registration and notification deep links use v4. Existing SPA auth, message,
@@ -107,8 +110,21 @@ no admin console, no offline write queue beyond optimistic send + retry, no i18n
 - **D11 — Path and approval boundaries.** Frontend tasks stay in
   `frontend/src/**` and `frontend/e2e/**`; backend tests stay in
   `backend/tests/**` plus fixture files under `tools/mm-compat/` if needed.
-  Any required edit under `backend/src/api/v4/**` is prepared as an elevated
-  compat-reviewer change with the approval called out; no subagent merges.
+  `.github/workflows/**` and `scripts/**` are outside frontend-agent allowed
+  paths; workflow/live-suite wiring edits require human/infra review and are
+  tracked as E6-T9. `frontend/e2e/quarantine.json` is inside frontend allowed
+  paths, but `expectedTests` is a suite-wide count reconciled as described in
+  D12/T9. Any required edit under `backend/src/api/v4/**` is prepared as an
+  elevated compat-reviewer change with the approval called out; no subagent
+  merges.
+- **D12 — Live-spec CI wiring is a human/infra-owned integration step.** The
+  `frontend-e2e-live` job in `.github/workflows/ci.yml` runs an explicit
+  live-spec list twice, and `scripts/check-e2e-results.mjs` enforces exact
+  `expectedTests` from `frontend/e2e/quarantine.json` on each run. New specs
+  created by frontend tasks are not wired by frontend-agent PRs; E6-T9
+  (orchestrator + human/infra) owns adding every spec to the workflow list and
+  updating `expectedTests` together after specs land, with task PRs updating
+  `expectedTests` only when editing a spec already in the wired list.
 
 ## 4. Delivery order
 
@@ -129,6 +145,7 @@ no admin console, no offline write queue beyond optimistic send + retry, no i18n
 | 3 | T4b | `prod-safe/E6/T4b-reconnect-e2e` | Network flap, dedupe, paging, background E2E |
 | 4 | T1c | `prod-safe/E6/T1c-mobile-contract-threads-push-calls` | J5–J8 journeys + push-proxy payload tests + manual checklist |
 | 4 | T6b | `prod-safe/E6/T6b-push-payload-docs` | Push-proxy/deep-link assertions + manual device checklist |
+| 5 | T9 | `prod-safe/E6/T9-ci-live-wiring` | Human/infra-owned wiring of all mobile live specs into CI and `quarantine.json` `expectedTests` (after all spec PRs merge) |
 
 Rules for every wave: branch from current `origin/main`; keep disjoint files;
 use subagents; run targeted tests; run a review subagent loop and fix findings
@@ -149,8 +166,10 @@ Redis, S3), registers/login users, creates teams/channels, and records/asserts
 MM-shaped request/response bodies. Cover J1 (login, OIDC where test harness
 supports it, logout, logout-all, expiry/revocation across journeys), J2
 (teams/channels/public/private/DM/GM, unread/mentions, status/ids, channel
-list), J10 (preferences, theme, custom status with expiry). Add the
-journey-to-test mapping and fix contract route wording where D1 applies.
+list), J10 (preferences, theme, custom status with expiry). Add the canonical
+journey-to-test map in `backend/tests/mobile/main.rs` (module index/table
+covering J1–J10; plan/epic notes link to it) and fix contract route wording
+where D1 applies.
 
 **Acceptance:** `cargo test --test mobile` (or the declared target) passes
 against local/CI services; no mocks; revoked-session multi-journey rejection is
@@ -168,7 +187,8 @@ across modules under the target if needed); maintainer review.
 **Files:** `frontend/src/features/auth/**`, `frontend/src/api/client.ts`,
 `frontend/src/api/users.ts`, `frontend/src/composables/useWebSocket.ts` and
 tests, `frontend/src/router/index.ts`, `frontend/src/views/auth/LoginView.vue`,
-`frontend/e2e/auth.spec.ts`, new session E2E helper/spec.
+`frontend/e2e/auth.spec.ts` (existing CI live spec), new session E2E
+helper/spec (`frontend/e2e/session.spec.ts`).
 
 **Changes:** classify WS close codes 4001/4002/4003 and 1008 token expiry as
 terminal auth failure; stop reconnect; propagate logout reason through the HTTP
@@ -179,7 +199,10 @@ Playwright coverage for login/logout/expiry/revoked/logout-all.
 
 **Acceptance:** unit tests for close codes/reason/modal/API; live E2E mobile
 flow (or recorded as live-stack-dependent if services unavailable locally, but
-spec and CI job wiring included); no token leakage assertions.
+spec included); any test-count delta in already-wired `auth.spec.ts` updates
+`frontend/e2e/quarantine.json` `expectedTests` in the T2 PR; new
+`session.spec.ts` is reported with its test count for E6-T9 wiring and makes no
+`.github/workflows/**` edit (D12); no token leakage assertions.
 
 **Validation:** `npm run test:unit -- auth` (or targeted vitest paths),
 `npm run lint`, `npm run build`, targeted Playwright with live stack when
@@ -203,7 +226,9 @@ Add unit and live E2E coverage for open thread, participants, reply, follow /
 unfollow.
 
 **Acceptance:** unit tests and E2E spec; no legacy duplicate thread store paths
-left unhandled; no backend v4 change unless a documented gap is reported.
+left unhandled; no backend v4 change unless a documented gap is reported; report
+`frontend/e2e/threads.spec.ts` test count for E6-T9 CI wiring (spec is unwired
+until T9; no `.github/workflows/**` edit per D12).
 
 **Validation:** targeted vitest, lint, build, targeted Playwright live when
 available.
@@ -223,7 +248,9 @@ unadvertised filters (D5). Update docs to state the manifest's partial search
 scope and remove misleading global v1 search behavior from the mobile path.
 
 **Acceptance:** unit tests for page/page-scoping/termination/membership error
-handling; live E2E for team-scoped search and pagination.
+handling; live E2E for team-scoped search and pagination; report
+`frontend/e2e/search.spec.ts` (exists, currently not in CI live list) test count
+for E6-T9 wiring; no `.github/workflows/**` edit (D12).
 
 **Validation:** targeted vitest, lint, build, targeted Playwright live when
 available.
@@ -247,7 +274,9 @@ by the call path; add two-client live E2E for join/leave/mute and signal event
 where the stack supports it.
 
 **Acceptance:** unit tests for mobile gating/failure retry/aria; E2E spec (or
-documented capture limitation) and backend signaling tests untouched.
+documented capture limitation) and backend signaling tests untouched; report
+`frontend/e2e/calls-mobile.spec.ts` test count for E6-T9 wiring (spec is
+unwired until T9; no `.github/workflows/**` edit per D12).
 
 **Validation:** targeted vitest, lint, build, live E2E when available.
 
@@ -271,7 +300,9 @@ or stored pending target); add route-resolution tests and E2E; document
 
 **Acceptance:** unit tests for device registration payload/lifecycle and deep
 link resolution; E2E route resolution; manual device checklist recorded as
-external/open if no device environment.
+external/open if no device environment; report
+`frontend/e2e/notification-deeplink.spec.ts` test count for E6-T9 wiring (spec
+is unwired until T9; no `.github/workflows/**` edit per D12).
 
 **Validation:** targeted vitest, lint, build, targeted Playwright when
 available.
@@ -281,21 +312,24 @@ available.
 ### E6-T8 — Mobile UX baseline
 
 **Files:** layout/responsive components (`AppShell.vue`, `ComposerActions.vue`,
-`ComposerToolbar.vue`, `BaseInput.vue`, `ConnectionStatusBar.vue` if not
-claimed by T4), new `frontend/e2e/mobile-ux.spec.ts`, unit tests for touch/aria
-where practical. Do not touch `ChannelHeader.vue` or `LoginView.vue` (owned by
-T7/T2) in this task.
+`ComposerToolbar.vue`, `BaseInput.vue`), new `frontend/e2e/mobile-ux.spec.ts`,
+unit tests for touch/aria where practical. Do not touch
+`ConnectionStatusBar.vue` (offline banner owned by T4a), `ChannelHeader.vue`
+(owned by T7) or `LoginView.vue` (owned by T2) in this task.
 
 **Changes:** raise primary touch targets to >=44px; remove/fix horizontal
 overflow risks at 390x844; add explicit aria labels/roles for J1–J3 primary
 controls; add Playwright mobile-viewport viewport/no-horizontal-scroll/primary
 action reachability assertions; add built-in accessible-name checks on login
-and channel views. Offline banner behavior is implemented with T4a; this task
-verifies its mobile presentation. Record axe dependency as D9 gated follow-up
-unless maintainer approval is granted.
+and channel views. Offline banner implementation and mobile-presentation
+verification are T4a's responsibility in Wave 2 (with live coverage in T4b);
+T8 excludes offline banner work and verification. Record axe dependency as D9
+gated follow-up unless maintainer approval is granted.
 
 **Acceptance:** mobile-vitest/Playwright baseline passes; no new dependencies;
-touch/overflow/primary-action criteria covered.
+touch/overflow/primary-action criteria covered; offline banner not in T8 scope
+(T4a owns it); report `frontend/e2e/mobile-ux.spec.ts` test count for E6-T9
+wiring (spec is unwired until T9; no `.github/workflows/**` edit per D12).
 
 **Validation:** targeted vitest, lint, build, mobile Playwright spec.
 
@@ -311,11 +345,14 @@ touch/overflow/primary-action criteria covered.
 targeted e2e helper changes only if needed.
 
 **Changes:** failed send shows retry action; automatic retry on reconnect when
-online; queued/offline state visible; optimistic/failed messages preserved
-across resync/refetch and reconciled by `client_msg_id`; duplicate send does not
-create a duplicate local/server post; listen to online/offline and
-visibilitychange to reconnect/refresh; ensure resync snapshot updates unread
-channel state without dropping pending sends.
+online; queued/offline state visible; implement the online/offline banner
+(including mobile presentation) and verify it in T4a tests, with live
+network-flap/banner E2E in T4b after this lands (T8 does not cover offline
+banner); optimistic/failed messages preserved across resync/refetch and
+reconciled by `client_msg_id`; duplicate send does not create a duplicate
+local/server post; listen to online/offline and visibilitychange to
+reconnect/refresh; ensure resync snapshot updates unread channel state without
+dropping pending sends.
 
 **Acceptance:** unit tests for retry/queue/dedupe/resync preservation; existing
 unit suite passes; E2E resilience spec added in T4b after this lands.
@@ -361,7 +398,9 @@ status updates/expiry; add unit + live E2E coverage for unread/mentions clearing
 on view, live rename/archive/restore, presence/custom status.
 
 **Acceptance:** unit tests and live E2E; unread source of truth consistent
-across sidebar/header/read actions; no dead handler drift.
+across sidebar/header/read actions; no dead handler drift; report
+`frontend/e2e/channels-unread-presence.spec.ts` test count for E6-T9 wiring
+(spec is unwired until T9; no `.github/workflows/**` edit per D12).
 
 **Validation:** targeted vitest, lint, build, live Playwright when available.
 
@@ -380,7 +419,9 @@ member for react/unreact, edit own, delete own, pin/unpin, image preview, and
 non-member pin denial at API boundary where covered. Keep endpoint alignment
 decision D3 (no mass v1->v4 migration).
 
-**Acceptance:** unit tests for rollback/error; live E2E member interactions.
+**Acceptance:** unit tests for rollback/error; live E2E member interactions;
+report `frontend/e2e/light-interactions.spec.ts` test count for E6-T9 wiring
+(spec is unwired until T9; no `.github/workflows/**` edit per D12).
 
 **Validation:** targeted vitest, lint, build, live Playwright when available.
 
@@ -399,7 +440,11 @@ live-stack APIs; ensure deterministic rate-limit cleanup and mobile viewport
 coverage where appropriate.
 
 **Acceptance:** live E2E specs pass in CI/live stack; tests do not rely on
-store-mutating test helpers for browser network behavior.
+store-mutating test helpers for browser network behavior; any test-count deltas
+in already-wired `composer.spec.ts`/`websocket-disconnection.spec.ts` update
+`frontend/e2e/quarantine.json` `expectedTests` in the T4b PR; report new
+`mobile-resilience.spec.ts` count for E6-T9 wiring and make no
+`.github/workflows/**` edit (D12).
 
 **Validation:** targeted live Playwright when stack available; lint/build; note
 local stack limitations honestly.
@@ -427,12 +472,70 @@ touched, `cargo fmt`, `clippy`.
 
 **Risk/approvals:** elevated; push-proxy elevated review if touched.
 
+### E6-T9 — CI live-spec and quarantine wiring (human/infra-owned)
+
+**Owner:** orchestrator + human/infra reviewer; not frontend-agent
+(`.github/workflows/**` and `scripts/**` are outside frontend-agent allowed
+paths per D11/D12).
+
+**Timing:** Wave 5, after the live-spec PRs above have merged and before P4
+evidence is evaluated. Incremental wiring between waves is allowed only if
+done by the same human/infra owner; the task is complete only when every spec
+below is wired and counted.
+
+**Files:** `.github/workflows/ci.yml` (explicit live-spec list in the
+`frontend-e2e-live` job and, only if needed, backend mobile target wiring),
+`frontend/e2e/quarantine.json` (`expectedTests` and valid quarantine entries),
+`scripts/**` only if result-count tooling needs repair.
+
+**Changes:** the observed `frontend-e2e-live` job runs an explicit spec list
+(`e2e/auth.spec.ts`, `e2e/composer.spec.ts`, `e2e/settings_parity.spec.ts`,
+`e2e/dm-consistency.spec.ts`, `e2e/websocket-disconnection.spec.ts`) twice via
+`scripts/e2e-live-stack.sh`; `scripts/check-e2e-results.mjs` fails unless the
+reported test count equals `frontend/e2e/quarantine.json` `expectedTests`
+exactly and every skip is quarantined with owner, ISO expiry, and issue/reason.
+Add every new mobile live spec to the workflow list and set `expectedTests` to
+the exact total for the expanded list in the same PR:
+
+| Task/PR | Spec(s) | CI wiring state after task PR |
+|---|---|---|
+| T2 | `e2e/auth.spec.ts` (existing, wired) + new `e2e/session.spec.ts` | any `auth.spec.ts` count delta updates `expectedTests` in the T2 PR; `session.spec.ts` wired by T9 |
+| T5a | new `e2e/threads.spec.ts` | wired by T9 |
+| T5b | `e2e/search.spec.ts` (exists, currently not in live list) | wired by T9 |
+| T7 | new `e2e/calls-mobile.spec.ts` | wired by T9 |
+| T6 | new `e2e/notification-deeplink.spec.ts` | wired by T9 |
+| T8 | new `e2e/mobile-ux.spec.ts` | wired by T9 |
+| T3 | new `e2e/channels-unread-presence.spec.ts` | wired by T9 |
+| T5c | new `e2e/light-interactions.spec.ts` | wired by T9 |
+| T4b | `e2e/composer.spec.ts` + `e2e/websocket-disconnection.spec.ts` (existing, wired) + new `e2e/mobile-resilience.spec.ts` | any existing-spec count deltas update `expectedTests` in the T4b PR; `mobile-resilience.spec.ts` wired by T9 |
+
+Each frontend task PR reports exact spec paths and test-count deltas and makes
+no `.github/workflows/**` edit. T9 verifies that `backend/tests/mobile/` is
+executed by backend integration CI (`cargo test --no-fail-fast` auto-discovers
+integration targets; add an explicit command only if needed, with human/infra
+review) and records results for `node scripts/check-e2e-quarantine.mjs`,
+`node scripts/test-e2e-results-checker.mjs`, and the live suite.
+
+**Acceptance:** `frontend-e2e-live` runs every new mobile live spec in CI;
+`frontend/e2e/quarantine.json` `expectedTests` matches the selected-suite count
+on both runs; no unquarantined skips; all new specs have green CI evidence.
+
+**Validation:** `node scripts/check-e2e-quarantine.mjs`;
+`node scripts/test-e2e-results-checker.mjs`; CI `frontend-e2e-live` (or
+`scripts/e2e-live-stack.sh run -- <full spec list>` locally); `git diff --check`.
+
+**Risk/approvals:** human/infra review required (workflow/CI); frontend-agent
+does not edit `.github/workflows/**` or merge.
+
 ## 6. Evidence and exit handling
 
 Each task report records exact commands/results, files, contract clauses,
 approvals, and limitations. The orchestrator runs review loops against each PR
 and fixes findings before merge. P4 remains unchecked until:
 
+- E6-T9 has wired every new mobile live spec into `frontend-e2e-live` and
+  reconciled `frontend/e2e/quarantine.json` `expectedTests` with green CI
+  evidence;
 - the automated J1–J10 suite and mobile E2E evidence are green in CI;
 - P2 staging evidence (`AUTH_SESSION_ENFORCEMENT=on`, HTTP <=1s / WS <=5s) and
   P3 24h burn-in (`REALTIME_REPLAY_ENABLED=true`, metrics) are available;
