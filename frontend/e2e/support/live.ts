@@ -341,10 +341,15 @@ export async function markAllLiveRead(user: Pick<LiveUser, 'token'>): Promise<vo
 export async function sendLiveMessage(
   user: Pick<LiveUser, 'token'>,
   channelId: string,
-  message: string
+  message: string,
+  rootId?: string
 ): Promise<{ id: string; channel_id: string; message: string }> {
+  const body =
+    rootId === undefined
+      ? { channel_id: channelId, message }
+      : { channel_id: channelId, message, root_post_id: rootId }
   return await liveApi(user, `/channels/${channelId}/posts`, {
     method: 'POST',
-    body: { channel_id: channelId, message },
+    body,
   })
 }

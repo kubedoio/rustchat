@@ -101,7 +101,7 @@ pub struct ThreadSnapshotRow {
 /// Repository for post-related database operations
 #[derive(Debug, Clone)]
 pub struct PostRepository {
-    db: PgPool,
+    pub(super) db: PgPool,
 }
 
 impl PostRepository {
@@ -111,7 +111,7 @@ impl PostRepository {
     }
 
     /// Common SELECT columns for post queries with user JOIN
-    const POST_COLUMNS: &'static str = r#"
+    pub(super) const POST_COLUMNS: &'static str = r#"
         p.id, p.channel_id, p.user_id, p.root_post_id, p.message,
         COALESCE(p.props, '{}'::jsonb) as props,
         COALESCE(p.file_ids, '{}'::uuid[]) as file_ids,
@@ -292,70 +292,6 @@ impl PostRepository {
         ))
         .bind(channel_id)
         .bind(since)
-        .bind(limit)
-        .fetch_all(&self.db)
-        .await?;
-
-        Ok(rows.into_iter().map(Into::into).collect())
-    }
-
-    /// List posts before a timestamp with pagination
-    ///
-    /// Used for infinite scroll "load older messages" functionality.
-    /// Returns posts with created_at < before, ordered newest first.
-    pub async fn list_before(
-        &self,
-        channel_id: Uuid,
-        before: DateTime<Utc>,
-        limit: i64,
-    ) -> ApiResult<Vec<PostWithUser>> {
-        let rows = sqlx::query_as::<_, PostWithUserRow>(&format!(
-            r#"
-                SELECT {}
-                FROM posts p
-                LEFT JOIN users u ON p.user_id = u.id
-                WHERE p.channel_id = $1
-                  AND p.deleted_at IS NULL
-                  AND p.created_at < $2
-                ORDER BY p.created_at DESC
-                LIMIT $3
-                "#,
-            Self::POST_COLUMNS
-        ))
-        .bind(channel_id)
-        .bind(before)
-        .bind(limit)
-        .fetch_all(&self.db)
-        .await?;
-
-        Ok(rows.into_iter().map(Into::into).collect())
-    }
-
-    /// List posts after a timestamp with pagination
-    ///
-    /// Used for "load newer messages" functionality.
-    /// Returns posts with created_at > after, ordered oldest first.
-    pub async fn list_after(
-        &self,
-        channel_id: Uuid,
-        after: DateTime<Utc>,
-        limit: i64,
-    ) -> ApiResult<Vec<PostWithUser>> {
-        let rows = sqlx::query_as::<_, PostWithUserRow>(&format!(
-            r#"
-                SELECT {}
-                FROM posts p
-                LEFT JOIN users u ON p.user_id = u.id
-                WHERE p.channel_id = $1
-                  AND p.deleted_at IS NULL
-                  AND p.created_at > $2
-                ORDER BY p.created_at ASC
-                LIMIT $3
-                "#,
-            Self::POST_COLUMNS
-        ))
-        .bind(channel_id)
-        .bind(after)
         .bind(limit)
         .fetch_all(&self.db)
         .await?;
@@ -2454,7 +2390,7 @@ impl PostRepository {
 /// This struct maps directly to the SQL query results. We use this as an
 /// intermediate to handle the Option<> wrapping that comes from LEFT JOIN.
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct PostWithUserRow {
+pub(super) struct PostWithUserRow {
     // Post fields
     pub id: Uuid,
     pub channel_id: Uuid,

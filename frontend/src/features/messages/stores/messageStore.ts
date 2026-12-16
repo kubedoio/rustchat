@@ -37,8 +37,9 @@ export interface Message {
   files?: { id: string; name: string; url: string; size: number; mime_type: string }[]
   isPinned: boolean
   isSaved: boolean
-  status?: 'sending' | 'delivered' | 'failed'
+  status?: 'sending' | 'queued' | 'delivered' | 'failed'
   clientMsgId?: string
+  pendingFileIds?: string[]
   props?: any
   seq: number | string
   editedAt?: string
@@ -233,6 +234,10 @@ export function postToMessage(post: Post): Message {
   }
 }
 
+function isPending(message: Message): boolean {
+  return message.status === 'sending' || message.status === 'queued' || message.status === 'failed'
+}
+
 export const useMessageStore = defineStore('messageStore', () => {
   // Messages grouped by channel
   const messagesByChannel = ref<Record<string, Message[]>>({})
@@ -241,9 +246,22 @@ export const useMessageStore = defineStore('messageStore', () => {
   const loading = ref(false)
   const isLoadingOlder = ref(false)
   const error = ref<string | null>(null)
+  const networkOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
+  const setNetworkOffline = (value: boolean) => (networkOffline.value = value)
+  const isClientOffline = () =>
+    networkOffline.value || (typeof navigator !== 'undefined' && navigator.onLine === false)
 
   // Cache computed refs per channelId so Vue can cache reactivity across callers
   const messagesCache = new Map<string, ComputedRef<Message[]>>()
+  const retryingClientIds = new Set<string>()
+  let retryDrainPromise: Promise<void> | null = null
+  let sessionGeneration = 0
+  function mergePending(existing: Message[] = [], server: Message[]): Message[] {
+    const ids = new Set(server.map(m => m.id))
+    for (const m of server) if (m.clientMsgId) ids.add(m.clientMsgId)
+    const keep = (m: Message) => isPending(m) && !ids.has(m.id) && !ids.has(m.clientMsgId ?? m.id)
+    return [...server, ...existing.filter(keep)]
+  }
 
   function getMessages(channelId: string) {
     if (!messagesCache.has(channelId)) {
@@ -291,7 +309,10 @@ export const useMessageStore = defineStore('messageStore', () => {
         .filter(p => !p.root_post_id)
         .map(postToMessage)
         .reverse()
-      messagesByChannel.value[channelId] = messages
+      messagesByChannel.value[channelId] = mergePending(
+        messagesByChannel.value[channelId],
+        messages
+      )
 
       // Update read state in unread store
       if (response.data.read_state) {
@@ -354,7 +375,7 @@ export const useMessageStore = defineStore('messageStore', () => {
         .map(id => response.data.posts[id])
         .filter((post): post is Post => post !== undefined)
         .map(postToMessage)
-      repliesByThread.value[rootId] = replies
+      repliesByThread.value[rootId] = mergePending(repliesByThread.value[rootId], replies)
     } catch (e: unknown) {
       log.error(`Failed to fetch thread ${rootId}:`, e)
       error.value = getApiErrorMessage(e) || getErrorMessage(e) || 'Failed to fetch thread'
@@ -365,6 +386,12 @@ export const useMessageStore = defineStore('messageStore', () => {
 
   // Optimized for WebSocket usage
   function addOptimisticMessage(message: Message) {
+    const clientId = message.clientMsgId ?? message.id
+    const existing = message.rootId
+      ? repliesByThread.value[message.rootId] || []
+      : messagesByChannel.value[message.channelId] || []
+    if (existing.some(m => [message.id, clientId].includes(m.id) || m.clientMsgId === clientId))
+      return
     if (message.rootId) {
       if (!repliesByThread.value[message.rootId]) {
         repliesByThread.value[message.rootId] = []
@@ -386,7 +413,7 @@ export const useMessageStore = defineStore('messageStore', () => {
       const threadReplies = repliesByThread.value[rootId]
       if (threadReplies) {
         const index = threadReplies.findIndex(
-          m => m.clientMsgId === clientMsgId || m.id === clientMsgId
+          m => m.clientMsgId === clientMsgId || m.id === clientMsgId || m.id === serverMsg.id
         )
         if (index !== -1) {
           threadReplies[index] = serverMsg
@@ -398,7 +425,7 @@ export const useMessageStore = defineStore('messageStore', () => {
       const channelMessages = messagesByChannel.value[channelId]
       if (channelMessages) {
         const index = channelMessages.findIndex(
-          m => m.clientMsgId === clientMsgId || m.id === clientMsgId
+          m => m.clientMsgId === clientMsgId || m.id === clientMsgId || m.id === serverMsg.id
         )
         if (index !== -1) {
           channelMessages[index] = serverMsg
@@ -591,6 +618,10 @@ export const useMessageStore = defineStore('messageStore', () => {
     isLoadingOlder.value = false
     error.value = null
     messagesCache.clear()
+    retryingClientIds.clear()
+    networkOffline.value = typeof navigator !== 'undefined' && navigator.onLine === false
+    sessionGeneration++
+    retryDrainPromise = null
   }
 
   async function pinMessage(messageId: string, channelId: string) {
@@ -832,9 +863,54 @@ export const useMessageStore = defineStore('messageStore', () => {
     })
   }
 
+  function restoreReaction(
+    postId: string,
+    reactionKey: string,
+    snapshot: MessageReaction | null,
+    priorIndex: number,
+    actingUserId: string
+  ) {
+    const targetKey = getReactionEmojiKey(reactionKey)
+    visitLoadedMessages(message => {
+      if (message.id !== postId) return
+      const currentIndex = message.reactions.findIndex(
+        reaction => getReactionEmojiKey(reaction.emoji) === targetKey
+      )
+      const current = currentIndex === -1 ? null : message.reactions[currentIndex]
+      if (!current && !snapshot) return
+
+      if (!snapshot) {
+        if (!current) return
+        const remainingUsers = current.users.filter(user => user !== actingUserId)
+        if (remainingUsers.length === 0) {
+          message.reactions.splice(currentIndex, 1)
+        } else {
+          current.users = remainingUsers
+          current.count = remainingUsers.length
+        }
+        return
+      }
+
+      const snapshotUsers = snapshot.users || []
+      const remoteUsers = (current?.users || []).filter(
+        user => user !== actingUserId && !snapshotUsers.includes(user)
+      )
+      const mergedUsers = Array.from(new Set([...snapshotUsers, ...remoteUsers]))
+      const buckets = [...message.reactions]
+      if (currentIndex !== -1) buckets.splice(currentIndex, 1)
+      const insertIndex = Math.min(Math.max(priorIndex, 0), buckets.length)
+      buckets.splice(insertIndex, 0, {
+        ...snapshot,
+        users: [...mergedUsers],
+        count: mergedUsers.length > 0 ? mergedUsers.length : snapshot.count,
+      })
+      message.reactions = buckets
+    })
+  }
+
   // Feature store compatibility actions
   function setMessages(channelId: string, messages: Message[]) {
-    messagesByChannel.value[channelId] = messages
+    messagesByChannel.value[channelId] = mergePending(messagesByChannel.value[channelId], messages)
   }
 
   function prependMessages(channelId: string, messages: Message[]) {
@@ -888,7 +964,7 @@ export const useMessageStore = defineStore('messageStore', () => {
   }
 
   function setThreadReplies(rootId: string, replies: Message[]) {
-    repliesByThread.value[rootId] = replies
+    repliesByThread.value[rootId] = mergePending(repliesByThread.value[rootId], replies)
   }
 
   function addThreadReply(rootId: string, reply: Message) {
@@ -978,9 +1054,75 @@ export const useMessageStore = defineStore('messageStore', () => {
   }
 
   function clearChannel(channelId: string) {
-    delete messagesByChannel.value[channelId]
+    const pending = (messagesByChannel.value[channelId] || []).filter(isPending)
+    if (pending.length > 0) messagesByChannel.value[channelId] = pending
+    else {
+      delete messagesByChannel.value[channelId]
+      messagesCache.delete(channelId)
+    }
     delete hasMoreOlderByChannel.value[channelId]
-    messagesCache.delete(channelId)
+  }
+
+  function findLoadedMessage(clientMsgId: string) {
+    let found: Message | undefined
+    visitLoadedMessages(m => {
+      if (!found && (m.clientMsgId === clientMsgId || m.id === clientMsgId)) found = m
+    })
+    return found
+  }
+
+  async function retryMessage(clientMsgId: string) {
+    const message = findLoadedMessage(clientMsgId)
+    if (!message || message.status === 'delivered' || message.status === 'sending') return
+    if (isClientOffline()) {
+      if (message.status === 'failed') message.status = 'queued'
+      return
+    }
+    if (retryingClientIds.has(clientMsgId)) return
+    retryingClientIds.add(clientMsgId)
+    message.status = 'sending'
+    const generation = sessionGeneration
+    const id = message.clientMsgId ?? clientMsgId
+    try {
+      const { data: post } = await postsApi.create({
+        channel_id: message.channelId,
+        message: message.content,
+        root_post_id: message.rootId,
+        file_ids: message.pendingFileIds ?? (message.files || []).map(file => file.id),
+        client_msg_id: id,
+      })
+      if (generation === sessionGeneration) updateOptimisticMessage(id, postToMessage(post))
+    } catch (e: unknown) {
+      log.error('Failed to retry message via REST:', e)
+      if (generation !== sessionGeneration) return
+      const cur = findLoadedMessage(clientMsgId)
+      if (cur && cur.status !== 'delivered') cur.status = isClientOffline() ? 'queued' : 'failed'
+    } finally {
+      if (generation === sessionGeneration) retryingClientIds.delete(clientMsgId)
+    }
+  }
+
+  function retryPendingMessages(): Promise<void> {
+    if (isClientOffline()) return Promise.resolve()
+    if (retryDrainPromise) return retryDrainPromise
+    const generation = sessionGeneration
+    const drain = (async () => {
+      const seen = new Set<string>()
+      while (!isClientOffline() && generation === sessionGeneration) {
+        let id: string | undefined
+        visitLoadedMessages(m => {
+          if (!id && m.status === 'queued' && m.clientMsgId && !seen.has(m.clientMsgId))
+            id = m.clientMsgId
+        })
+        if (!id) break
+        seen.add(id)
+        await retryMessage(id)
+      }
+    })().finally(() => {
+      if (generation === sessionGeneration) retryDrainPromise = null
+    })
+    retryDrainPromise = drain
+    return drain
   }
 
   function updateMessage(message: Message) {
@@ -1021,6 +1163,7 @@ export const useMessageStore = defineStore('messageStore', () => {
     handleMessageDelete,
     handleReactionAdded,
     handleReactionRemoved,
+    restoreReaction,
     clearMessages,
     resetSessionState,
     pinMessage,
@@ -1056,5 +1199,9 @@ export const useMessageStore = defineStore('messageStore', () => {
     updateMessage,
     findMessageByClientId,
     getMessageById,
+    retryMessage,
+    retryPendingMessages,
+    setNetworkOffline,
+    isClientOffline,
   }
 })

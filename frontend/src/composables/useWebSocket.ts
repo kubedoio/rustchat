@@ -8,6 +8,7 @@ import { usePresenceStore } from '../features/presence'
 import type { PresenceStatus } from '../core/entities/User'
 import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
 import { useChannelStore } from '@/features/channels/stores/channelStore'
+import { notifyPerm, showDesktopNotification } from '@/features/notifications/notificationRuntime'
 import { useActivityStore } from '@/features/activity/stores/activityStore'
 import { transformActivity } from '@/features/activity/activityMapper'
 import { useToast } from './useToast'
@@ -68,11 +69,26 @@ const RESYNC_COALESCE_MS = 1000
 let lastResyncRequestAt: number | null = null
 
 // Connection state management
-const connectionStatus = ref<'connected' | 'reconnecting' | 'disconnected' | 'failed'>('connected')
+type ConnectionStatus = 'connected' | 'reconnecting' | 'disconnected' | 'failed' | 'offline'
+const connectionStatus = ref<ConnectionStatus>('connected')
 const disconnectedAt = ref<Date | null>(null)
 const reconnectAttempt = ref(0)
 const nextRetryIn = ref(0)
 const connectionError = ref<string | null>(null)
+const networkOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine !== false)
+
+let netEventHandler: ((type: string) => void) | null = null
+function onNetEvent(event: Event) {
+  netEventHandler?.(event.type)
+}
+function toggleNetworkListeners(add: boolean) {
+  if (typeof window === 'undefined') return
+  const toggle = (t: EventTarget, e: string) =>
+    add ? t.addEventListener(e, onNetEvent) : t.removeEventListener(e, onNetEvent)
+  toggle(window, 'online')
+  toggle(window, 'offline')
+  if (typeof document !== 'undefined') toggle(document, 'visibilitychange')
+}
 
 // Constants
 const STATE_TRANSITION_MS = {
@@ -88,7 +104,7 @@ let countdownTimer: ReturnType<typeof setInterval> | null = null
 let statusTimer: ReturnType<typeof setInterval> | null = null
 
 // E2E-only switch used by src/e2e/testHelpers.ts. It never becomes true in a
-// production build; when set it suppresses only *automatic* reconnect timers
+// production build; when set it suppresses automatic reconnect, refetch/retry
 // so a test can observe the disconnected/failed states deterministically. The
 // elapsed-time status timer still runs while suspended.
 const e2eReconnectSuspended = ref(false)
@@ -133,6 +149,13 @@ function stopCountdown() {
 }
 
 function updateConnectionStatus() {
+  if (!networkOnline.value) {
+    connectionStatus.value = 'offline'
+    stopCountdown()
+    stopStatusTimer()
+    return
+  }
+
   if (connected.value) {
     connectionStatus.value = 'connected'
     disconnectedAt.value = null
@@ -469,6 +492,58 @@ export function useWebSocket() {
   const activityStore = useActivityStore()
   const toast = useToast()
 
+  const refetchCurrent = () => {
+    const channelId = channelStore.currentChannelId
+    if (channelId) void messageStore.fetchMessages(channelId)
+  }
+  const clientOffline = () => messageStore.isClientOffline?.() ?? !networkOnline.value
+  const syncOnline = () => {
+    networkOnline.value = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+    messageStore.setNetworkOffline?.(!networkOnline.value)
+    return networkOnline.value
+  }
+  const retryPending = () => void messageStore.retryPendingMessages?.()
+  const reconnectNow = () => {
+    if (e2eReconnectSuspended.value) return
+    const state = ws.value?.readyState
+    if (state !== WebSocket.CONNECTING && state !== WebSocket.OPEN) {
+      clearReconnectTimer()
+      connect()
+    }
+  }
+  netEventHandler = type => {
+    if (type === 'offline') {
+      networkOnline.value = false
+      messageStore.setNetworkOffline?.(true)
+      clearReconnectTimer()
+      stopCountdown()
+      updateConnectionStatus()
+      return
+    }
+    if (type === 'visibilitychange') {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
+      if (e2eReconnectSuspended.value) return
+      if (!syncOnline()) return updateConnectionStatus()
+      if (clientOffline() || !authStore.token) return
+      if (connected.value) refetchCurrent()
+      else reconnectNow()
+      retryPending()
+      return
+    }
+    networkOnline.value = true
+    messageStore.setNetworkOffline?.(false)
+    if (connected.value) updateConnectionStatus()
+    else {
+      connectionStatus.value = 'reconnecting'
+      stopCountdown()
+    }
+    if (!authStore.token) return updateConnectionStatus()
+    if (e2eReconnectSuspended.value) return
+    if (connected.value) refetchCurrent()
+    else reconnectNow()
+    retryPending()
+  }
+
   function applyInitialLoadSnapshot(data: unknown) {
     if (!data || typeof data !== 'object') {
       return
@@ -579,6 +654,12 @@ export function useWebSocket() {
       return
     }
 
+    toggleNetworkListeners(true)
+    if (!syncOnline()) {
+      updateConnectionStatus()
+      return
+    }
+
     if (ws.value?.readyState === WebSocket.OPEN) return
 
     // A previous connect() may have left a socket still CONNECTING (or
@@ -647,6 +728,8 @@ export function useWebSocket() {
           messageStore.fetchMessages(channelStore.currentChannelId)
         }
 
+        if (!clientOffline()) retryPending()
+
         if (openedAfterReconnect) {
           // Non-reliable WS clients must explicitly request a reconnect snapshot.
           sendAction('reconnect', {})
@@ -677,6 +760,7 @@ export function useWebSocket() {
         const terminalAuthReason = classifyTerminalAuthClose(event)
         if (terminalAuthReason) {
           clearReconnectTimer()
+          toggleNetworkListeners(false)
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
@@ -691,6 +775,7 @@ export function useWebSocket() {
 
         if (!authStore.token) {
           clearReconnectTimer()
+          toggleNetworkListeners(false)
           reconnectAttempts.value = 0
           reconnectAttempt.value = 0
           stopCountdown()
@@ -704,6 +789,13 @@ export function useWebSocket() {
           // Only automatic reconnect scheduling is suppressed; the status timer
           // still advances those transitions.
           clearReconnectTimer()
+          return
+        }
+
+        if (!networkOnline.value) {
+          clearReconnectTimer()
+          stopCountdown()
+          updateConnectionStatus()
           return
         }
 
@@ -804,13 +896,16 @@ export function useWebSocket() {
           const channelName = channel?.name || 'Unknown Channel'
           const senderName = post.username || 'Someone'
           const title = `#${channelName} - ${senderName}`
+          const target = { channelId: post.channel_id, postId: post.id }
 
+          if (typeof Notification === 'undefined') break
           if (Notification.permission === 'granted') {
-            new Notification(title, { body: post.message, icon: '/favicon.ico' })
+            showDesktopNotification(title, post.message, target)
           } else if (Notification.permission !== 'denied') {
             Notification.requestPermission().then(p => {
               if (p === 'granted') {
-                new Notification(title, { body: post.message, icon: '/favicon.ico' })
+                notifyPerm()
+                showDesktopNotification(title, post.message, target)
               }
             })
           }
@@ -1060,6 +1155,8 @@ export function useWebSocket() {
   }
 
   function disconnect() {
+    toggleNetworkListeners(false)
+    syncOnline()
     clearReconnectTimer()
     stopCountdown()
     stopStatusTimer()
@@ -1154,6 +1251,7 @@ export function useWebSocket() {
     const clientMsgId = crypto.randomUUID()
     const authStore = useAuthStore()
     const messageStore = useMessageStore()
+    const offline = clientOffline()
 
     // Create temp message for optimistic UI
     const tempMsg: Message = {
@@ -1168,13 +1266,18 @@ export function useWebSocket() {
       files: [],
       isPinned: false,
       isSaved: false,
-      status: 'sending',
+      status: offline ? 'queued' : 'sending',
       clientMsgId,
+      pendingFileIds: fileIds,
       rootId,
       seq: 0, // Will be assigned by server
     }
 
     messageStore.addOptimisticMessage(tempMsg)
+
+    if (offline) {
+      return
+    }
 
     try {
       const { data: post } = await postsApi.create({
@@ -1190,9 +1293,13 @@ export function useWebSocket() {
       messageStore.updateOptimisticMessage(clientMsgId, finalMsg)
     } catch (error) {
       log.error('Failed to send message via REST:', error)
-      // Ideally we'd have a store method to mark as failed
-      const msg = (messageStore.messagesByChannel[channelId] || []).find(m => m.id === clientMsgId)
-      if (msg) msg.status = 'failed'
+      const list = rootId
+        ? messageStore.repliesByThread?.[rootId]
+        : messageStore.messagesByChannel[channelId]
+      const msg = (list || []).find(m => m.clientMsgId === clientMsgId || m.id === clientMsgId)
+      if (msg && msg.status !== 'delivered') {
+        msg.status = clientOffline() ? 'queued' : 'failed'
+      }
     }
   }
 
@@ -1224,6 +1331,7 @@ export function useWebSocket() {
     reconnectAttempt,
     nextRetryIn,
     connectionError,
+    isOnline: networkOnline,
     connect,
     disconnect,
     subscribe,

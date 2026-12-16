@@ -2,7 +2,11 @@
 import { ref, reactive, watch, computed, onMounted, onUnmounted } from 'vue'
 import { Send, MessageSquare } from 'lucide-vue-next'
 import { format } from 'date-fns'
-import { postToMessage } from '@/features/messages/stores/messageStore'
+import {
+  postToMessage,
+  useMessageStore,
+  type Message,
+} from '@/features/messages/stores/messageStore'
 import { useThreadStore } from '@/features/messages/stores/threadStore'
 import { useUIStore } from '../../features/ui/stores/uiStore'
 import { useAuthStore } from '../../features/auth/stores/authStore'
@@ -19,6 +23,7 @@ import { normalizeIdsDeep } from '@/utils/idCompat'
 import { useMarkdownRenderer } from '../../composables/useMarkdownRenderer'
 
 const store = useThreadStore()
+const messageStore = useMessageStore()
 const uiStore = useUIStore()
 const authStore = useAuthStore()
 const teamStore = useTeamStore()
@@ -62,7 +67,47 @@ const parentMessage = computed(() => {
   return store.parentPost ? toDisplay(store.parentPost) : null
 })
 const replies = computed(() => {
-  return store.replies.map(toDisplay)
+  const rootId = store.parentPostId || uiStore.rhsContextId
+  const pending = rootId ? messageStore.repliesByThread?.[rootId] || [] : []
+  const pendingById = new Map<string, Message>()
+  for (const message of pending) {
+    pendingById.set(message.id, message)
+    if (message.clientMsgId) pendingById.set(message.clientMsgId, message)
+  }
+  const seen = new Set<string>()
+  const merged = store.replies.map(post => {
+    const message = toDisplay(post)
+    const local =
+      pendingById.get(message.id) ||
+      (message.clientMsgId ? pendingById.get(message.clientMsgId) : undefined)
+    const display =
+      local?.status && local.status !== 'delivered'
+        ? {
+            ...message,
+            status: local.status,
+            clientMsgId: local.clientMsgId ?? message.clientMsgId,
+            pendingFileIds: local.pendingFileIds,
+          }
+        : message
+    seen.add(display.id)
+    if (display.clientMsgId) seen.add(display.clientMsgId)
+    return display
+  })
+  for (const message of pending) {
+    const isPending =
+      message.status === 'sending' || message.status === 'queued' || message.status === 'failed'
+    if (
+      !isPending ||
+      seen.has(message.id) ||
+      (message.clientMsgId && seen.has(message.clientMsgId))
+    )
+      continue
+    const participant = store.participants.find(p => p.id === message.userId)
+    merged.push(participant ? { ...message, username: pName(participant) } : message)
+    seen.add(message.id)
+    if (message.clientMsgId) seen.add(message.clientMsgId)
+  }
+  return merged
 })
 
 // prettier-ignore
@@ -214,6 +259,7 @@ function handleKeydown(e: KeyboardEvent) {
         v-for="reply in replies"
         v-else
         :key="reply.id"
+        :data-message-id="reply.id"
         class="flex items-start space-x-3 group relative transition-all"
       >
         <RcAvatar
@@ -240,6 +286,28 @@ function handleKeydown(e: KeyboardEvent) {
             <template v-for="file in reply.files" :key="file.id">
               <FilePreview :file="file" @preview="f => openGallery(f, reply.files || [])" />
             </template>
+          </div>
+
+          <!-- Reply Delivery Status -->
+          <div
+            v-if="reply.status === 'queued' || reply.status === 'failed'"
+            class="mt-1 flex items-center gap-2"
+          >
+            <span
+              :data-testid="`thread-reply-status-${reply.status}`"
+              class="text-[10px] font-medium"
+              :class="reply.status === 'queued' ? 'text-warning' : 'text-danger'"
+              >{{ reply.status === 'queued' ? 'Queued' : 'Failed' }}</span
+            >
+            <button
+              v-if="reply.status === 'failed' && reply.clientMsgId"
+              data-testid="thread-reply-retry-button"
+              aria-label="Retry sending reply"
+              class="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-[11px] font-semibold text-danger underline"
+              @click.stop="messageStore.retryMessage(reply.clientMsgId || reply.id)"
+            >
+              Retry
+            </button>
           </div>
         </div>
       </div>

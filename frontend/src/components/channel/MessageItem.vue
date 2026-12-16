@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { log } from '@/utils/log'
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, reactive } from 'vue'
 import { format, formatDistanceToNow } from 'date-fns'
 import {
   Smile,
@@ -67,11 +67,15 @@ const showActions = ref(false)
 const showMenu = ref(false)
 const showEmojiPicker = ref(false)
 const deleting = ref(false)
+const deleteError = ref<string | null>(null)
 const isEditing = ref(false)
+const editError = ref<string | null>(null)
+const reactionError = ref<string | null>(null)
 const editContent = ref('')
 const editInputRef = ref<HTMLTextAreaElement | null>(null)
 const emojiButtonRef = ref<HTMLElement | null>(null)
 const saving = ref(false)
+const pendingReactionKeys = reactive(new Set<string>())
 const { renderMarkdown } = useMarkdownRenderer()
 
 // Feedback state for bot messages
@@ -209,14 +213,15 @@ async function handleMarkAsUnread() {
   }
 }
 
-async function handleDelete() {
-  if (!confirm('Delete this message?')) return
-
+async function performDelete() {
+  if (deleting.value) return
   deleting.value = true
   try {
     await postsApi.delete(props.message.id)
+    deleteError.value = null
     emit('delete', props.message.id)
   } catch (e) {
+    deleteError.value = 'Failed to delete message. Please try again.'
     log.error('Failed to delete message', e)
   } finally {
     deleting.value = false
@@ -224,8 +229,17 @@ async function handleDelete() {
   }
 }
 
+async function handleDelete() {
+  if (deleting.value) return
+  if (!confirm('Delete this message?')) return
+  await performDelete()
+}
+
 function startEditing() {
   editContent.value = props.message.content
+  editError.value = null
+  deleteError.value = null
+  reactionError.value = null
   isEditing.value = true
   showMenu.value = false
   nextTick(() => {
@@ -235,11 +249,16 @@ function startEditing() {
 }
 
 function cancelEditing() {
+  if (saving.value) return
   isEditing.value = false
   editContent.value = ''
+  editError.value = null
+  deleteError.value = null
+  reactionError.value = null
 }
 
 async function saveEdit() {
+  if (saving.value) return
   if (!editContent.value.trim() || editContent.value === props.message.content) {
     cancelEditing()
     return
@@ -256,9 +275,11 @@ async function saveEdit() {
         edited_at: new Date().toISOString(),
       })
     }
+    editError.value = null
     emit('update', props.message.id, editContent.value)
     isEditing.value = false
   } catch (e) {
+    editError.value = 'Failed to update message. Please try again.'
     log.error('Failed to update message', e)
   } finally {
     saving.value = false
@@ -267,15 +288,23 @@ async function saveEdit() {
 
 function handleEditKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    cancelEditing()
+    if (!saving.value) {
+      e.preventDefault()
+      cancelEditing()
+    }
   } else if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
-    saveEdit()
+    if (!saving.value) saveEdit()
   }
 }
 
 function handleReply() {
   emit('reply', props.message.id)
+}
+
+function handleRetry() {
+  const id = props.message.clientMsgId
+  if (id) void messageStore.retryMessage(id)
 }
 
 const formattedContent = computed(() => {
@@ -326,33 +355,54 @@ function handleEmojiPickerClose() {
   showActions.value = false
 }
 
+function reactionPendingKey(emoji: string) {
+  return `${props.message.id}:${getReactionEmojiKey(emoji)}`
+}
+
+function isReactionPending(emoji: string) {
+  return pendingReactionKeys.has(reactionPendingKey(emoji))
+}
+
 async function toggleReaction(emoji: string) {
-  const reactionKey = getReactionEmojiKey(emoji)
-  const reaction = props.message.reactions?.find(r => getReactionEmojiKey(r.emoji) === reactionKey)
   const me = authStore.user?.id
   if (!me) return
 
+  const pendingKey = reactionPendingKey(emoji)
+  if (pendingReactionKeys.has(pendingKey)) return
+
+  const reactionKey = getReactionEmojiKey(emoji)
+  const reactions = props.message.reactions || []
+  const reactionIndex = reactions.findIndex(
+    reaction => getReactionEmojiKey(reaction.emoji) === reactionKey
+  )
+  const reaction = reactionIndex >= 0 ? reactions[reactionIndex] : undefined
   const hasReacted = reaction?.users.includes(me)
   const emojiKey = reaction?.apiKey || getPreferredEmojiName(emoji)
+  const payload = {
+    post_id: props.message.id,
+    user_id: me,
+    emoji_name: emojiKey,
+  }
+  const reactionSnapshot = reaction ? { ...reaction, users: [...reaction.users] } : null
 
+  pendingReactionKeys.add(pendingKey)
+  reactionError.value = null
   try {
     if (hasReacted) {
+      messageStore.handleReactionRemoved(payload)
       await postsApi.removeReaction(props.message.id, emojiKey)
-      messageStore.handleReactionRemoved({
-        post_id: props.message.id,
-        user_id: me,
-        emoji_name: emojiKey,
-      })
     } else {
+      messageStore.handleReactionAdded(payload)
       await postsApi.addReaction(props.message.id, emojiKey)
-      messageStore.handleReactionAdded({
-        post_id: props.message.id,
-        user_id: me,
-        emoji_name: emojiKey,
-      })
     }
   } catch (e) {
-    log.error('Failed to toggle reaction', e)
+    messageStore.restoreReaction(props.message.id, reactionKey, reactionSnapshot, reactionIndex, me)
+    reactionError.value = hasReacted
+      ? 'Failed to remove reaction. Please try again.'
+      : 'Failed to add reaction. Please try again.'
+    log.error(hasReacted ? 'Failed to remove reaction' : 'Failed to add reaction', e)
+  } finally {
+    pendingReactionKeys.delete(pendingKey)
   }
 }
 </script>
@@ -361,6 +411,7 @@ async function toggleReaction(emoji: string) {
   <!-- System Message -->
   <div
     v-if="isSystemMessage"
+    :data-message-id="message.id"
     class="flex items-center px-3 py-1 hover:bg-bg-app/50 transition-standard"
   >
     <div class="flex items-center text-xs text-text-3 italic w-full">
@@ -375,6 +426,7 @@ async function toggleReaction(emoji: string) {
   <!-- Video Call Message -->
   <div
     v-else-if="isVideoCall"
+    :data-message-id="message.id"
     class="flex items-start group px-3 py-2 hover:bg-bg-app/50 transition-standard relative"
   >
     <div class="shrink-0 select-none mr-3 mt-1">
@@ -433,6 +485,7 @@ async function toggleReaction(emoji: string) {
   <!-- Calls Plugin Message -->
   <div
     v-else-if="isCallsProtocol"
+    :data-message-id="message.id"
     class="flex items-center px-3 py-1 hover:bg-bg-app/50 transition-standard group"
   >
     <div class="flex items-center text-[13px] text-text-3 w-full">
@@ -459,12 +512,14 @@ async function toggleReaction(emoji: string) {
   <!-- Regular Message -->
   <div
     v-else
+    :data-message-id="message.id"
     class="flex items-start group transition-standard relative px-2 sm:px-3 py-1 hover:bg-bg-app/30"
     :class="[
       uiStore.density === 'compact' ? 'py-0.5' : 'py-1',
       isMentioned ? 'bg-brand/5' : '',
       {
         'opacity-70': message.status === 'sending',
+        'bg-warning/5': message.status === 'queued',
         'bg-danger/5': message.status === 'failed',
         'border-l-2 border-danger': message.isError,
       },
@@ -517,9 +572,28 @@ async function toggleReaction(emoji: string) {
           class="text-[10px] text-text-3 italic animate-pulse"
           >Sending...</span
         >
-        <span v-if="message.status === 'failed'" class="text-[10px] text-danger font-medium"
+        <span
+          v-if="message.status === 'queued'"
+          data-testid="message-status-queued"
+          class="text-[10px] text-warning font-medium"
+          title="Will send when you're back online"
+          >Queued</span
+        >
+        <span
+          v-if="message.status === 'failed'"
+          data-testid="message-status-failed"
+          class="text-[10px] text-danger font-medium"
           >Failed</span
         >
+        <button
+          v-if="message.status === 'failed' && message.clientMsgId"
+          data-testid="message-retry-button"
+          aria-label="Retry sending message"
+          class="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-[10px] font-semibold text-danger underline"
+          @click.stop="handleRetry"
+        >
+          Retry
+        </button>
         <span v-if="message.isStreaming" class="text-[10px] text-text-3 italic animate-pulse"
           >thinking...</span
         >
@@ -548,8 +622,9 @@ async function toggleReaction(emoji: string) {
         <textarea
           ref="editInputRef"
           v-model="editContent"
+          :disabled="saving"
           rows="2"
-          class="w-full px-3 py-2 border border-brand rounded-r-2 bg-bg-surface-1 text-text-1 resize-none focus:ring-2 focus:ring-brand/20 focus:outline-none text-sm"
+          class="w-full px-3 py-2 border border-brand rounded-r-2 bg-bg-surface-1 text-text-1 resize-none focus:ring-2 focus:ring-brand/20 focus:outline-none text-sm disabled:opacity-60"
           @keydown="handleEditKeydown"
         ></textarea>
         <div class="flex items-center gap-2 mt-1.5">
@@ -571,6 +646,19 @@ async function toggleReaction(emoji: string) {
           </button>
           <span class="text-xs text-text-3">Esc to cancel • Enter to save</span>
         </div>
+        <div v-if="editError" class="mt-1.5 flex items-center gap-2">
+          <span role="alert" data-testid="edit-error" class="text-xs text-danger">{{
+            editError
+          }}</span>
+          <button
+            :disabled="saving"
+            aria-label="Retry editing message"
+            class="inline-flex min-h-8 items-center rounded-r-1 px-2 py-1 text-xs font-medium text-brand hover:bg-brand/5 disabled:opacity-50"
+            @click="saveEdit"
+          >
+            {{ saving ? 'Retrying...' : 'Retry' }}
+          </button>
+        </div>
       </div>
 
       <!-- Message Content -->
@@ -580,6 +668,25 @@ async function toggleReaction(emoji: string) {
           :class="{ 'bg-brand/5 -mx-2 px-2 py-1 rounded': isMentioned }"
           v-html="formattedContent"
         ></div>
+      </div>
+
+      <!-- Delete Failure Feedback -->
+      <div
+        v-if="deleteError && !isEditing"
+        class="mt-1.5 flex items-center gap-2"
+        data-testid="delete-error-row"
+      >
+        <span role="alert" data-testid="delete-error" class="text-xs text-danger">{{
+          deleteError
+        }}</span>
+        <button
+          :disabled="deleting"
+          aria-label="Retry deleting message"
+          class="inline-flex min-h-8 items-center rounded-r-1 px-2 py-1 text-xs font-medium text-brand hover:bg-brand/5 disabled:opacity-50"
+          @click="performDelete"
+        >
+          {{ deleting ? 'Retrying...' : 'Retry' }}
+        </button>
       </div>
 
       <!-- Bot Message Feedback -->
@@ -652,7 +759,9 @@ async function toggleReaction(emoji: string) {
         <button
           v-for="reaction in message.reactions"
           :key="reaction.emoji"
-          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-all hover:scale-105"
+          :disabled="isReactionPending(reaction.emoji)"
+          :aria-busy="isReactionPending(reaction.emoji) ? 'true' : undefined"
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-all hover:scale-105 disabled:cursor-wait disabled:opacity-60 disabled:hover:scale-100"
           :class="
             reaction.users.includes(authStore.user?.id || '')
               ? 'bg-brand/10 border-brand/30 text-brand'
@@ -664,6 +773,16 @@ async function toggleReaction(emoji: string) {
           <span class="font-medium">{{ reaction.count }}</span>
         </button>
       </div>
+
+      <!-- Reaction Failure Feedback -->
+      <p
+        v-if="reactionError && !isEditing"
+        role="alert"
+        data-testid="reaction-error"
+        class="mt-1.5 text-xs text-danger"
+      >
+        {{ reactionError }}
+      </p>
     </div>
 
     <!-- Hover Actions -->
@@ -676,7 +795,9 @@ async function toggleReaction(emoji: string) {
         <button
           v-for="emoji in quickEmojis"
           :key="emoji"
-          class="p-1.5 hover:bg-bg-surface-2 rounded transition-colors text-base leading-none"
+          :disabled="isReactionPending(emoji)"
+          :aria-busy="isReactionPending(emoji) ? 'true' : undefined"
+          class="p-1.5 hover:bg-bg-surface-2 rounded transition-colors text-base leading-none disabled:cursor-wait disabled:opacity-60"
           :title="`React with ${emoji}`"
           @click="toggleReaction(emoji)"
         >
