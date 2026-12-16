@@ -84,7 +84,10 @@ function generateDeviceId() {
   if (globalThis.crypto?.randomUUID) return `web-${globalThis.crypto.randomUUID()}`
   const bytes = Uint8Array.from({ length: 16 }, () => Math.floor(Math.random() * 256))
   globalThis.crypto?.getRandomValues?.(bytes)
-  return `web-${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}`
+  bytes[6] = (bytes[6]! & 15) | 64
+  bytes[8] = (bytes[8]! & 63) | 128
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return hex.replace(/(.{8})(.{4})(.{4})(.{4})(.+)/, 'web-$1-$2-$3-$4-$5')
 }
 export function getOrCreateDeviceId(storage = localStorageFor()): string {
   const id = readDeviceId(storage) ?? safe(generateDeviceId, 'web-unavailable')
