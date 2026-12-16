@@ -56,7 +56,7 @@ async function loginViaApi(
     body: JSON.stringify({ email, password }),
   })
   if (!response.ok) {
-    throw new Error(`live API login failed: HTTP ${response.status()} ${await response.text()}`)
+    throw new Error(`live API login failed: HTTP ${response.status} ${await response.text()}`)
   }
   return (await response.json()) as { token: string; user: { id: string } }
 }
@@ -71,7 +71,7 @@ async function listActiveSessionIds(state: LiveState, token: string): Promise<st
   })
   if (!response.ok) {
     throw new Error(
-      `live API session list failed: HTTP ${response.status()} ${await response.text()}`
+      `live API session list failed: HTTP ${response.status} ${await response.text()}`
     )
   }
   const sessions = (await response.json()) as Array<{ id: string }>
@@ -89,7 +89,7 @@ async function addUserToLiveWorkspace(state: LiveState, userId: string): Promise
   })
   if (!teamMembersResponse.ok) {
     throw new Error(
-      `live API team members failed: HTTP ${teamMembersResponse.status()} ${await teamMembersResponse.text()}`
+      `live API team members failed: HTTP ${teamMembersResponse.status} ${await teamMembersResponse.text()}`
     )
   }
   const teamMembers = (await teamMembersResponse.json()) as Array<{ user_id: string }>
@@ -101,7 +101,7 @@ async function addUserToLiveWorkspace(state: LiveState, userId: string): Promise
     })
     if (!addTeamMember.ok && addTeamMember.status !== 409) {
       throw new Error(
-        `live API add team member failed: HTTP ${addTeamMember.status()} ${await addTeamMember.text()}`
+        `live API add team member failed: HTTP ${addTeamMember.status} ${await addTeamMember.text()}`
       )
     }
   }
@@ -112,7 +112,7 @@ async function addUserToLiveWorkspace(state: LiveState, userId: string): Promise
   })
   if (!channelMembersResponse.ok) {
     throw new Error(
-      `live API channel members failed: HTTP ${channelMembersResponse.status()} ${await channelMembersResponse.text()}`
+      `live API channel members failed: HTTP ${channelMembersResponse.status} ${await channelMembersResponse.text()}`
     )
   }
   const channelMembers = (await channelMembersResponse.json()) as Array<{ user_id: string }>
@@ -124,7 +124,7 @@ async function addUserToLiveWorkspace(state: LiveState, userId: string): Promise
     })
     if (!addChannelMember.ok && addChannelMember.status !== 409) {
       throw new Error(
-        `live API add channel member failed: HTTP ${addChannelMember.status()} ${await addChannelMember.text()}`
+        `live API add channel member failed: HTTP ${addChannelMember.status} ${await addChannelMember.text()}`
       )
     }
   }
@@ -150,7 +150,7 @@ async function ensureMobileLogoutAllUser(state: LiveState): Promise<{
     body: JSON.stringify(credentials),
   })
   if (!register.ok && register.status !== 409) {
-    throw new Error(`live API register failed: HTTP ${register.status()} ${await register.text()}`)
+    throw new Error(`live API register failed: HTTP ${register.status} ${await register.text()}`)
   }
 
   const login = await loginViaApi(state, credentials.email, credentials.password)
@@ -375,7 +375,7 @@ test.describe('Mobile auth and session journeys against the live backend', () =>
     })
     if (!revoke.ok) {
       throw new Error(
-        `live API session revoke failed: HTTP ${revoke.status()} ${await revoke.text()}`
+        `live API session revoke failed: HTTP ${revoke.status} ${await revoke.text()}`
       )
     }
 
