@@ -50,9 +50,10 @@ Priorities:
       burn-in with replay enabled.
 - [~] **E6 — Mobile light client** (issue #419 open) — integrated into `main`
       @ `fa17c4b5` via #588: T1a harness only (J1/J2/J10), T2, T4a, T5a/b/c,
-      T6 through `be009190` (#570 closed as superseded by #589; follow-up
-      commits `01e17b93`, `9b0f6a85`, `7d6f4abb`, `c475ef53` landed via
-      #589/#593), T7, T8. Remaining: T1b/T1c (J3–J9 real-backend
+      T6 through `be009190`, T7, T8. #570 was closed as superseded by #589;
+      its follow-up commits (`01e17b93`, `9b0f6a85`, `7d6f4abb`, `c475ef53`)
+      are included in integration PR #593 and are not on the `fa17c4b5`
+      baseline. Remaining: T1b/T1c (J3–J9 real-backend
       journeys), T3 channels/unread/presence live behavior + E2E, T4b
       mobile-resilience/reconnect E2E, T9 live CI/quarantine wiring, E2/P2 and
       E3/P3 staging evidence, and P4. `v0.6.2` is pending.

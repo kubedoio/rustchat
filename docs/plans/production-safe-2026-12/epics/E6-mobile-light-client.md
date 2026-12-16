@@ -25,8 +25,9 @@ Integrated so far:
 - T5a threads (#566), T5b team-scoped paged search (#564), T5c light
   interactions (#587)
 - T6 through `be009190` (#570 stack integrated through #588); #570 was closed
-  as superseded by #589, whose follow-up commits (`01e17b93`, `9b0f6a85`,
-  `7d6f4abb`, `c475ef53`) landed via #589/#593
+  as superseded by #589, and its follow-up commits (`01e17b93`, `9b0f6a85`,
+  `7d6f4abb`, `c475ef53`) are included in integration PR #593 and are not on
+  the `fa17c4b5` baseline
 - T7 light mobile calls (#565)
 - T8 mobile UX baseline (#561)
 - supporting v4 contract fixes (#567, #568, #585) and CI merge-queue triggers
@@ -133,7 +134,7 @@ both of which are still awaiting staging evidence.
 - [ ] T3 channels/unread/presence — live behavior and E2E spec missing
 - [ ] T4 messaging/reconnect — partial: T4a merged (#569 via #588); T4b mobile-resilience/reconnect E2E missing
 - [x] T5 threads/search/interactions (#564, #566, #587)
-- [ ] T6 push/deep links — integrated through `be009190`; #570 closed as superseded by #589, follow-up commits landed via #589/#593; manual device checklist pending
+- [ ] T6 push/deep links — integrated through `be009190`; #570 closed as superseded by #589, follow-up commits (`01e17b93`, `9b0f6a85`, `7d6f4abb`, `c475ef53`) are included in integration PR #593 and are not on the `fa17c4b5` baseline; manual device checklist pending
 - [x] T7 voice calls (#565)
 - [x] T8 mobile UX baseline (#561) — built-in role/label smoke per D9; axe dependency gated follow-up
 - [ ] T9 mobile live-spec CI/quarantine wiring (human/infra-owned)

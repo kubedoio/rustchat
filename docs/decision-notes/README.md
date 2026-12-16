@@ -26,7 +26,16 @@ File naming: `YYYY-MM-DD-<short-description>.md`
 ## Why
 
 [2–4 sentences: context, constraints, alternatives considered]
+
+## Scope and removal condition
+
+[Optional for architectural/integration exceptions under RI-C10: exact bounded
+scope and the condition under which the exception is removed]
 ```
+
+Architectural or integration exceptions may add the optional
+`## Scope and removal condition` section after `## Why`; keep the rest concise
+and leave detailed review context in the PR body.
 
 ## Index
 
