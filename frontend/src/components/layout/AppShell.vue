@@ -27,19 +27,39 @@ watch(isMobile, mobile => {
   }
 })
 
-// Close mobile sidebar when channel changes
+// Close mobile sidebar on channel changes, but consume a one-shot guard for
+// the very first null -> channel auto-selection (which can happen while
+// mounting the drawer on a cold shell) so the drawer doesn't immediately close.
+let hasSeenChannelSelection = false
 watch(
   () => channelStore.currentChannelId,
-  () => {
+  (newId, oldId) => {
+    if (!hasSeenChannelSelection && oldId === null && newId !== null) {
+      hasSeenChannelSelection = true
+      return
+    }
+    if (newId !== null) {
+      hasSeenChannelSelection = true
+    }
     if (isMobile.value && ui.isLhsOpen) {
       ui.closeLhs()
     }
   }
 )
+
+function handleMobileDrawerClick(event: MouseEvent): void {
+  const target = event.target
+  if (target instanceof Element && target.closest('[data-channel-id]')) {
+    ui.closeLhs()
+  }
+}
 </script>
 
 <template>
-  <div class="flex h-screen flex-col overflow-hidden bg-bg-app text-text-1 transition-standard">
+  <div
+    data-testid="app-shell"
+    class="flex h-screen flex-col overflow-hidden bg-bg-app text-text-1 transition-standard"
+  >
     <!-- Top Header -->
     <GlobalHeader class="shrink-0" />
 
@@ -55,6 +75,7 @@ watch(
       <div
         v-if="showMobileSidebar"
         class="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm"
+        aria-hidden="true"
         @click="ui.closeLhs()"
       />
     </Transition>
@@ -68,7 +89,11 @@ watch(
       leave-from-class="translate-x-0"
       leave-to-class="-translate-x-full"
     >
-      <div v-if="showMobileSidebar" class="fixed top-0 left-0 bottom-0 z-50 flex shadow-2xl">
+      <div
+        v-if="showMobileSidebar"
+        class="fixed top-0 bottom-0 left-0 z-50 flex max-w-full overflow-hidden shadow-2xl"
+        @click="handleMobileDrawerClick"
+      >
         <TeamRail class="h-full border-r border-border-1 bg-bg-surface-2" />
         <ChannelSidebar
           class="h-full border-r border-border-1 bg-bg-surface-2 w-[var(--sidebar-width)]"
@@ -104,7 +129,8 @@ watch(
         >
           <div
             v-if="ui.isRhsOpen && isMobileOrTablet"
-            class="absolute inset-0 bg-black/40 backdrop-blur-sm z-30 lg:hidden"
+            class="absolute inset-0 z-30 bg-black/40 backdrop-blur-sm lg:hidden"
+            aria-hidden="true"
             @click="ui.closeRhs()"
           />
         </Transition>

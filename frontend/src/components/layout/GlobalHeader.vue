@@ -303,6 +303,7 @@ function openActivityFeed() {
         <button
           class="relative flex h-11 w-11 items-center justify-center rounded-r-2 text-text-3 transition-standard hover:bg-bg-surface-1 hover:text-text-1 focus-ring"
           title="Activity Feed"
+          aria-label="Activity feed"
           @click="openActivityFeed"
         >
           <ClipboardList class="w-5 h-5" />
@@ -329,8 +330,10 @@ function openActivityFeed() {
       <div class="relative ml-1">
         <button
           data-testid="user-menu-trigger"
-          class="relative flex min-h-11 items-center gap-2 rounded-r-2 py-1 pl-1.5 pr-2.5 transition-standard focus-ring hover:bg-bg-surface-1"
+          class="relative flex min-h-11 min-w-11 items-center gap-2 rounded-r-2 py-1 pl-1.5 pr-2.5 transition-standard focus-ring hover:bg-bg-surface-1"
           :class="{ 'bg-bg-surface-1': showUserMenu }"
+          :aria-label="`User menu for ${auth.user?.username ?? 'user'}`"
+          :aria-expanded="showUserMenu"
           @click="showUserMenu = !showUserMenu"
         >
           <RcAvatar
