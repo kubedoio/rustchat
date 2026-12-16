@@ -8,7 +8,7 @@ import { usePresenceStore } from '../features/presence'
 import type { PresenceStatus } from '../core/entities/User'
 import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
 import { useChannelStore } from '@/features/channels/stores/channelStore'
-import { showDesktopNotification } from '@/features/notifications/notificationRuntime'
+import { notifyPerm, showDesktopNotification } from '@/features/notifications/notificationRuntime'
 import { useActivityStore } from '@/features/activity/stores/activityStore'
 import { transformActivity } from '@/features/activity/activityMapper'
 import { useToast } from './useToast'
@@ -812,6 +812,7 @@ export function useWebSocket() {
           } else if (Notification.permission !== 'denied') {
             Notification.requestPermission().then(p => {
               if (p === 'granted') {
+                notifyPerm()
                 showDesktopNotification(title, post.message, target)
               }
             })

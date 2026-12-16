@@ -18,8 +18,7 @@ import { usePreferencesStore } from './features/preferences/stores/preferencesSt
 import { channelsApi } from '@/api/channels'
 import { postsApi } from '@/api/posts'
 import { normalizeEntityId as normalizeId } from '@/utils/idCompat'
-import * as notificationDeepLink from './features/notifications/notificationRuntime'
-import { syncCurrentDevice } from './features/notifications/notificationRuntime'
+import * as dl from './features/notifications/notificationRuntime'
 import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
 import ActiveCall from './components/calls/ActiveCall.vue'
 import IncomingCallModal from './components/calls/IncomingCallModal.vue'
@@ -62,73 +61,72 @@ function handleRefreshPage() {
   window.location.reload()
 }
 
-let pendingDeepLink: notificationDeepLink.NotificationTarget | null = null
+let pendingDeepLink: dl.NotificationTarget | null = null,
+  applying: dl.NotificationTarget | null = null,
+  permissionStatus: PermissionStatus | false | null = null
 async function syncNotificationDevice() {
   if (!authStore.token || !authStore.isAuthenticated) return
-  if (!preferencesStore.preferences) return void preferencesStore.fetchPreferences()
+  const preferences = preferencesStore.preferences
+  if (!preferences) return void preferencesStore.fetchPreferences()
   const permission = typeof Notification === 'undefined' ? 'denied' : Notification.permission
-  const p = preferencesStore.preferences
-  await syncCurrentDevice({ token: authStore.token, preferences: p, permission })
+  await dl.syncCurrentDevice({ token: authStore.token, preferences, permission })
 }
 async function applyPendingDeepLink() {
   const raw = pendingDeepLink
-  const target = raw && notificationDeepLink.normalizeNotificationTarget(raw)
-  if (!target || !authStore.isAuthenticated) return
+  const target = raw && dl.normalizeNotificationTarget(raw)
+  if (!target || !authStore.isAuthenticated || applying === raw) return
+  applying = raw
+  const done = () => void (applying === raw && (applying = null))
+  const retry = () => (done(), pendingDeepLink === raw && dl.storePendingTarget(target))
+  const finish = () => (done(), (pendingDeepLink = null), dl.consumePendingTarget())
   const channel =
     channelStore.getChannelById(target.channelId) ??
     (await channelsApi.get(target.channelId).catch(() => null))?.data
-  if (!channel) return
+  if (!channel) return retry()
   channelStore.addChannel(channel)
   if (!teamStore.teams.length) await teamStore.fetchTeams()
-  if (pendingDeepLink !== raw) return
+  if ((!teamStore.teams.length && teamStore.error) || pendingDeepLink !== raw) return retry()
   if (channel.team_id) teamStore.selectTeam(channel.team_id)
   channelStore.selectChannel(target.channelId)
-  if (!target.postId) return void (pendingDeepLink = null)
-  const channelId = target.channelId
+  if (!target.postId) return finish()
   const postId = normalizeId(target.postId) ?? target.postId
-  const ready = () => !messageStore.loading && !!messageStore.messagesByChannel[channelId]
+  const msgs = () => messageStore.messagesByChannel[target.channelId]
+  const ready = () => !messageStore.loading && !!msgs()
   for (let end = Date.now() + 10000; !ready() && Date.now() < end;)
     await new Promise(resolve => setTimeout(resolve, 50))
-  if (!ready() || pendingDeepLink !== raw) return
-  const hasPost = messageStore.messagesByChannel[channelId]?.some(m => normalizeId(m.id) === postId)
+  if (!ready() || pendingDeepLink !== raw) return retry()
+  const hasPost = msgs()?.some(m => normalizeId(m.id) === postId)
   if (!hasPost) {
     const post = (await postsApi.get(postId).catch(() => null))?.data
-    if (pendingDeepLink !== raw) return
-    if (post) {
-      const rootId = normalizeId(post.root_post_id ?? (post as { root_id?: string }).root_id)
-      if (rootId) {
-        const root = (await postsApi.get(rootId).catch(() => null))?.data
-        if (pendingDeepLink !== raw) return
-        if (root) messageStore.handleNewMessage(root)
-        await messageStore.fetchThread(rootId)
-        if (pendingDeepLink !== raw) return
-        ui.openRhs('thread', rootId)
-      } else {
-        messageStore.handleNewMessage(post)
-      }
-    }
+    if (pendingDeepLink !== raw || !post) return retry()
+    const rootId = normalizeId(post.root_post_id ?? (post as { root_id?: string }).root_id)
+    if (rootId) {
+      const root = (await postsApi.get(rootId).catch(() => null))?.data
+      if (pendingDeepLink !== raw || !root) return retry()
+      messageStore.handleNewMessage(root)
+      await messageStore.fetchThread(rootId)
+      if (pendingDeepLink !== raw || messageStore.error) return retry()
+      ui.openRhs('thread', rootId)
+    } else messageStore.handleNewMessage(post)
   }
-  if (pendingDeepLink !== raw) return
-  pendingDeepLink = null
-  await notificationDeepLink.focusDeepLinkPost(postId)
+  if (pendingDeepLink !== raw || !(await dl.focusDeepLinkPost(postId))) return retry()
+  finish()
 }
 function ingestDeepLinkTarget() {
-  const fromRoute = notificationDeepLink.resolveNotificationTarget(route.fullPath)
+  const fromRoute = dl.resolveNotificationTarget(route.fullPath)
   if (fromRoute) {
-    if (!authStore.isAuthenticated) {
-      pendingDeepLink = null
-      notificationDeepLink.storePendingTarget(fromRoute)
-      return
-    }
-    void notificationDeepLink.consumePendingTarget()
-    const sameChannel = pendingDeepLink?.channelId === fromRoute.channelId
-    if (sameChannel && pendingDeepLink?.postId === fromRoute.postId) return
+    if (!authStore.isAuthenticated)
+      return ((pendingDeepLink = null), dl.storePendingTarget(fromRoute))
+    const same =
+      pendingDeepLink?.channelId === fromRoute.channelId &&
+      pendingDeepLink?.postId === fromRoute.postId
+    if (same) return void applyPendingDeepLink()
+    dl.consumePendingTarget()
     pendingDeepLink = fromRoute
     void applyPendingDeepLink()
     return
   }
-  pendingDeepLink = null
-  const stored = notificationDeepLink.takePendingTarget(authStore.isAuthenticated)
+  const stored = dl.takePendingTarget(authStore.isAuthenticated)
   if (!stored) return
   pendingDeepLink = stored
   void applyPendingDeepLink()
@@ -136,25 +134,31 @@ function ingestDeepLinkTarget() {
 watch(() => route.fullPath, ingestDeepLinkTarget, { immediate: true })
 watch(
   [() => authStore.isAuthenticated, () => preferencesStore.preferences],
-  ([isAuth]) => void (isAuth && syncNotificationDevice()),
+  ([isAuth]) => void (isAuth && (syncNotificationDevice(), ingestDeepLinkTarget())),
   { immediate: true }
 )
+watch(connectionStatus, status => status === 'connected' && void applyPendingDeepLink())
+const onWindowFocus = () => void (applyPendingDeepLink(), syncNotificationDevice())
 onMounted(async () => {
   if (toastManagerRef.value) {
     register(toastManagerRef.value)
   }
-  window.addEventListener('focus', syncNotificationDevice)
-  window.addEventListener(notificationDeepLink.PERMISSION_EVENT, syncNotificationDevice)
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener(dl.PERMISSION_EVENT, syncNotificationDevice)
   void navigator.permissions
     ?.query({ name: 'notifications' })
-    .then(status => (status.onchange = () => void syncNotificationDevice()))
+    .then(status => {
+      if (permissionStatus !== false) (permissionStatus = status).onchange = syncNotificationDevice
+    })
     .catch(() => {})
   await configStore.fetchPublicConfig()
   configStore.initSync()
 })
 onUnmounted(() => {
-  window.removeEventListener('focus', syncNotificationDevice)
-  window.removeEventListener(notificationDeepLink.PERMISSION_EVENT, syncNotificationDevice)
+  if (permissionStatus) permissionStatus.onchange = null
+  permissionStatus = false
+  window.removeEventListener('focus', onWindowFocus)
+  window.removeEventListener(dl.PERMISSION_EVENT, syncNotificationDevice)
 })
 
 // Connect realtime only when this tab is the active tab for the session.

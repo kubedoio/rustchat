@@ -1,39 +1,32 @@
-// Deep links route directly to channel/post routes; /notifications/ack is unsupported (501).
 import { normalizeEntityId } from '@/utils/idCompat'
 import { API_V4_BASE } from '@/constants'
 import { log } from '@/utils/log'
 export type NotificationTarget = { channelId: string; postId?: string }
 const PENDING_TARGET_KEY = 'rustchat_pending_notification_target'
 export const PERMISSION_EVENT = 'rustchat-notification-permission'
-export const notifyPermissionChange = () => window.dispatchEvent(new Event(PERMISSION_EVENT))
-const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+export const notifyPerm = () => window.dispatchEvent(new Event(PERMISSION_EVENT))
 function normalizeId(value: unknown): string | null {
   if (typeof value !== 'string' || value.trim() !== value) return null
   const normalized = normalizeEntityId(value)
-  return normalized && ID_PATTERN.test(normalized) ? normalized : null
+  return normalized && /^[A-Za-z0-9_-]{1,128}$/.test(normalized) ? normalized : null
 }
 export function normalizeNotificationTarget(input: unknown): NotificationTarget | null {
-  const value = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
-  const channelId = normalizeId(value.channelId ?? value.channel_id)
-  if (!channelId) return null
-  const postId = normalizeId(value.postId ?? value.post_id)
-  return postId ? { channelId, postId } : { channelId }
+  const v = (typeof input === 'object' && input ? input : {}) as Record<string, unknown>
+  const channelId = normalizeId(v.channelId ?? v.channel_id),
+    postId = normalizeId(v.postId ?? v.post_id)
+  return channelId ? (postId ? { channelId, postId } : { channelId }) : null
 }
-export function buildNotificationTargetUrl(target: NotificationTarget): string {
-  const path = `/channels/${encodeURIComponent(target.channelId)}`
-  return target.postId ? `${path}?post=${encodeURIComponent(target.postId)}` : path
-}
-export function resolveNotificationTarget(
-  location: string | { pathname: string; search?: string }
-): NotificationTarget | null {
+export const buildNotificationTargetUrl = ({ channelId, postId }: NotificationTarget) =>
+  `/channels/${encodeURIComponent(channelId)}${postId ? `?post=${encodeURIComponent(postId)}` : ''}`
+export function resolveNotificationTarget(loc: string | { pathname: string; search?: string }) {
   try {
-    const parsed = typeof location === 'string' ? new URL(location, 'http://localhost') : location
-    const params = new URLSearchParams(parsed.search ?? '')
-    const match = parsed.pathname.match(/^\/channels\/([^/]+)\/?$/)
-    const raw = match?.[1] ? decodeURIComponent(match[1]) : undefined
+    const p = typeof loc === 'string' ? new URL(loc, 'http://localhost') : loc
+    const q = new URLSearchParams(p.search ?? '')
+    const raw = p.pathname.match(/^\/channels\/([^/]+)\/?$/)?.[1]
     return normalizeNotificationTarget({
-      channelId: normalizeId(raw) ?? params.get('channel') ?? params.get('channel_id'),
-      postId: params.get('post') ?? params.get('post_id'),
+      channelId:
+        normalizeId(raw && decodeURIComponent(raw)) ?? q.get('channel') ?? q.get('channel_id'),
+      postId: q.get('post') ?? q.get('post_id'),
     })
   } catch {
     return null
@@ -68,15 +61,13 @@ export function showDesktopNotification(title: string, body: string, target: Not
 }
 export async function focusDeepLinkPost(
   postId: string,
-  options: { document?: Document; timeoutMs?: number; pollMs?: number } = {}
+  { timeoutMs = 10000, pollMs = 50 }: { timeoutMs?: number; pollMs?: number } = {}
 ): Promise<boolean> {
-  const doc = options.document ?? (typeof document === 'undefined' ? null : document)
-  if (!doc) return false
-  const id = normalizeEntityId(postId) ?? postId
-  const deadline = Date.now() + (options.timeoutMs ?? 10000),
-    pollMs = options.pollMs ?? 50
-  while (Date.now() <= deadline) {
-    const element = doc.querySelector<HTMLElement>(
+  if (typeof document === 'undefined') return false
+  const id = normalizeEntityId(postId) ?? postId,
+    end = Date.now() + timeoutMs
+  while (Date.now() <= end) {
+    const element = document.querySelector<HTMLElement>(
       `[data-message-id="${id}"], [data-message-id="${postId}"]`
     )
     if (element) {
@@ -87,7 +78,7 @@ export async function focusDeepLinkPost(
       element.focus({ preventScroll: true })
       return true
     }
-    await new Promise(resolve => setTimeout(resolve, pollMs))
+    await new Promise(r => setTimeout(r, pollMs))
   }
   return false
 }
@@ -97,22 +88,30 @@ type DeviceOptions = { token: string; storage?: Storage | null; fetchImpl?: type
   timeoutMs?: number
 }
 type NotificationPrefs = { notify_desktop?: string | null; notify_push?: string | null }
-let memoryDeviceId: string | null = null
 function readDeviceId(storage?: Storage | null): string | null {
   try {
     const target = storage === undefined ? (globalThis.localStorage ?? null) : storage
-    return target ? target.getItem(WEB_DEVICE_ID_KEY)?.trim() || null : memoryDeviceId
+    return target?.getItem(WEB_DEVICE_ID_KEY)?.trim() || null
   } catch {
-    return memoryDeviceId
+    return null
   }
 }
 export function getOrCreateDeviceId(storage?: Storage | null): string {
   const existing = readDeviceId(storage)
   if (existing) return existing
-  const created = `web-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`
-  memoryDeviceId = created
+  const uuid = globalThis.crypto?.randomUUID?.()
+  let created = uuid ? `web-${uuid}` : ''
+  if (!created) {
+    const b = new Uint8Array(16)
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(b)
+    else for (let i = 16; i--;) b[i] = Math.floor(Math.random() * 256)
+    b[6] = (b[6]! & 15) | 64
+    b[8] = (b[8]! & 63) | 128
+    const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
+    created = `web-${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+  }
+  const target = storage === undefined ? (globalThis.localStorage ?? null) : storage
   try {
-    const target = storage === undefined ? (globalThis.localStorage ?? null) : storage
     target?.setItem(WEB_DEVICE_ID_KEY, created)
   } catch {} // eslint-disable-line no-empty
   return created
@@ -128,7 +127,7 @@ async function sendDeviceRequest(
 ) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch?.bind(globalThis)
   if (!options.token || !fetchImpl) return false
-  const controller = typeof AbortController === 'function' ? new AbortController() : null
+  const c = typeof AbortController === 'function' ? new AbortController() : null
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const response = await Promise.race([
@@ -137,22 +136,19 @@ async function sendDeviceRequest(
         headers: { Authorization: `Bearer ${options.token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         keepalive: true,
-        signal: controller?.signal,
+        signal: c?.signal,
       }),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          controller?.abort()
-          reject(new Error('timeout'))
-        }, options.timeoutMs ?? 5000)
+        timer = setTimeout(() => (c?.abort(), reject(Error('timeout'))), options.timeoutMs ?? 5000)
       }),
     ])
+    if (timer) clearTimeout(timer)
     if (response.ok) return true
     log.warn('Device registration request failed', { action, status: response.status })
   } catch (error) {
+    if (timer) clearTimeout(timer)
     const errorName = error instanceof Error ? error.name : 'unknown'
     log.warn('Device registration failed', { action, errorName })
-  } finally {
-    if (timer) clearTimeout(timer)
   }
   return false
 }
