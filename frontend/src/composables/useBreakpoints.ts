@@ -6,7 +6,7 @@ export function useBreakpoints() {
   const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1023px)')
   const isDesktop = useMediaQuery('(min-width: 1024px)')
 
-  const isMobileOrTablet = computed(() => isMobile.value || isTablet.value)
+  const isMobileOrTablet = computed(() => !isDesktop.value)
 
   return {
     isMobile,
