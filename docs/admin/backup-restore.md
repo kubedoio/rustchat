@@ -90,7 +90,7 @@ docker network ls | grep -F _default
 
 export PROJECT="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}"
 export NETWORK="${PROJECT}_default"
-export CLIENT_IMAGE="mirror.gcr.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
+export CLIENT_IMAGE="pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
 
 # Export the deployment's variables (S3 keys, bucket, Postgres password).
 # Run this in an interactive shell only; the scheduled job loads them as
@@ -264,7 +264,7 @@ BUCKET="${RUSTCHAT_S3_BUCKET:-rustchat-uploads}"
 S3_ENDPOINT_INTERNAL="${S3_ENDPOINT_INTERNAL:-http://rustfs:9000}"
 PROJECT="${COMPOSE_PROJECT_NAME:-$(basename "$(cd "$(dirname "${COMPOSE_FILE}")" && pwd)")}"
 NETWORK="${NETWORK:-${PROJECT}_default}"
-CLIENT_IMAGE="${CLIENT_IMAGE:-mirror.gcr.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30}"
+CLIENT_IMAGE="${CLIENT_IMAGE:-pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30}"
 MC_BIN="${MC_BIN:-$(command -v mc || true)}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 DB_DIR="${BACKUP_ROOT}/db"
@@ -537,9 +537,8 @@ or mount a directory and set `RUSTCHAT_DR_BACKUP_DIR=/backup` with
 
 ### Measured drill result (2026-12-14)
 
-Both drills were executed from the pinned `pgvector/pgvector:pg16` client container
-(Docker Hub reference; the `mirror.gcr.io` path above resolves to the same digest),
-with PostgreSQL 16.16, digest-pinned RustFS
+Both drills were executed from the pinned `pgvector/pgvector:pg16` client
+container above, with PostgreSQL 16.16, digest-pinned RustFS
 `1.0.0-alpha.99@sha256:103dd40b84d5aa3d5ab02f3a693797eb1d14cb842554b222dfbb589f364aa47f`,
 and the `mc` release the script installs itself; the schema was at 96
 migrations. Docker was unavailable on the drill machine, so the run used podman

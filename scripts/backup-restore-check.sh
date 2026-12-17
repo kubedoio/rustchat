@@ -125,8 +125,9 @@ note() { echo "backup-restore-check: $*"; }
 # ---------------------------------------------------------------------------
 # Pinned object-storage client (only used with --with-objects).
 # ---------------------------------------------------------------------------
-# The check runs inside the mirror.gcr.io/pgvector/pgvector:pg16 client container, which has
-# no mc on PATH, so the client is downloaded into this run's temp directory and
+# The check runs inside a pinned PostgreSQL 16 client container (Quay EDB in CI,
+# upstream pgvector in operations docs), which has no mc on PATH, so the client
+# is downloaded into this run's temp directory and
 # verified against a hard-coded sha256 before use. The minio/mc project is
 # archived (dl.min.io returns 410); the last community release is still
 # published as a GitHub release asset, which is what is pinned here.
@@ -147,8 +148,9 @@ download_file() {
   elif command -v wget >/dev/null 2>&1; then
     wget -q -O "${dest}" "${url}"
   elif [[ "$(id -u)" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
-    # The postgres client image does not ship curl or wget; install a
-    # downloader inside this throwaway container only. Fail closed otherwise.
+    # Fallback for minimal Debian-based client images without curl or
+    # wget: install a downloader inside this throwaway container only.
+    # Fail closed otherwise.
     note "installing curl in the client container (no downloader on PATH)"
     apt-get update -qq >/dev/null
     apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null

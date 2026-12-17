@@ -1,19 +1,10 @@
-FROM mirror.gcr.io/lukemathwalker/cargo-chef:latest-rust-1@sha256:e606721f52d95169364bf39cae726a94ed8b397625011ccfaa8340db488b823b AS chef
+FROM public.ecr.aws/docker/library/rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
 WORKDIR /app
-
-FROM chef AS planner
-COPY . .
-RUN cargo chef prepare --recipe-path recipe.json
-
-FROM chef AS builder
-COPY --from=planner /app/recipe.json recipe.json
-# Build dependencies - this is the caching layer
-# --locked keeps the dependency graph identical to the reviewed recipe: if the
-# recipe's Cargo.lock and Cargo.toml disagree, the cook fails instead of
-# silently re-resolving inside the image.
-RUN cargo chef cook --release --locked --recipe-path recipe.json
-# Build application
-COPY . .
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+# --locked keeps the dependency graph identical to the reviewed lockfile:
+# if Cargo.lock and Cargo.toml disagree, the build fails instead of silently
+# re-resolving inside the image.
 RUN cargo build --release --locked --bin push-proxy
 
 # We use public.ecr.aws/docker/library/debian:bookworm-slim for the runtime image

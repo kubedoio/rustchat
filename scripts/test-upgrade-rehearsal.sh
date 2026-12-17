@@ -471,7 +471,7 @@ fi
 # ---------- Compose pinning ----------
 
 DIGESTLESS_COMPOSE="${TMP}/digestless-compose.yml"
-sed -E 's#(mirror.gcr.io/pgvector/pgvector:pg16)@sha256:[0-9a-f]+#\1#' \
+sed -E 's#(pgvector/pgvector:pg16)@sha256:[0-9a-f]+#\1#' \
   "${SCRIPT_DIR}/../docker-compose.prod.yml" >"${DIGESTLESS_COMPOSE}"
 run_case 1 "a digest-less dependency image fails closed" "${ALL_STUBS}" \
   RUSTCHAT_UPGRADE_COMPOSE_FILE="${DIGESTLESS_COMPOSE}"
