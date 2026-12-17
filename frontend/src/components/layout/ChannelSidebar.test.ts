@@ -45,6 +45,17 @@ const channelStore = reactive({
 const unreadStore = reactive({
   markAsRead: vi.fn(),
   markAllAsRead: vi.fn(),
+  channelUnreads: {} as Record<string, number>,
+  channelMentions: {} as Record<string, number>,
+  get totalUnreadCount() {
+    return Object.values(this.channelUnreads).reduce((a, b) => a + b, 0)
+  },
+  getChannelUnread(channelId: string) {
+    return this.channelUnreads[channelId.toLowerCase()] ?? 0
+  },
+  getChannelMentions(channelId: string) {
+    return this.channelMentions[channelId.toLowerCase()] ?? 0
+  },
 })
 
 const channelPrefsStore = reactive({
@@ -107,9 +118,8 @@ vi.mock('../../features/permissions/capabilities', () => ({
 }))
 
 // Channel fixtures: display_name and channel_type drive the sidebar's
-// category grouping and sort; unreadCount/mentionCount are zeroed by default
-// so badge tests only need to set the counts they assert. The DM fixture's
-// `user-1__user-2` name encodes the member pair that the display-name
+// category grouping and sort; unread badges read from the unread store. The DM
+// fixture's `user-1__user-2` name encodes the member pair that the display-name
 // fallback chain resolves against.
 function generalChannel(): Record<string, unknown> {
   return {
@@ -117,8 +127,6 @@ function generalChannel(): Record<string, unknown> {
     name: 'general',
     display_name: 'General',
     channel_type: 'public',
-    unreadCount: 0,
-    mentionCount: 0,
   }
 }
 
@@ -128,8 +136,6 @@ function zetaChannel(): Record<string, unknown> {
     name: 'zeta',
     display_name: 'Zeta Labs',
     channel_type: 'public',
-    unreadCount: 0,
-    mentionCount: 0,
   }
 }
 
@@ -139,8 +145,6 @@ function alphaChannel(): Record<string, unknown> {
     name: 'alpha',
     display_name: 'Alpha Plans',
     channel_type: 'private',
-    unreadCount: 0,
-    mentionCount: 0,
   }
 }
 
@@ -150,8 +154,6 @@ function betaChannel(): Record<string, unknown> {
     name: 'beta',
     display_name: 'Beta Ops',
     channel_type: 'private',
-    unreadCount: 0,
-    mentionCount: 0,
   }
 }
 
@@ -160,8 +162,6 @@ function dmChannel(): Record<string, unknown> {
     id: 'dm-1',
     name: 'user-1__user-2',
     channel_type: 'direct',
-    unreadCount: 0,
-    mentionCount: 0,
   }
 }
 
@@ -221,6 +221,8 @@ describe('ChannelSidebar', () => {
     userSummaries = {}
     favoriteChannelIds = new Set()
     typingChannelIds = new Set()
+    unreadStore.channelUnreads = {}
+    unreadStore.channelMentions = {}
   })
 
   // The next three tests assert store wiring only: the currentTeamId watch
@@ -369,7 +371,9 @@ describe('ChannelSidebar', () => {
   })
 
   it('highlights the current channel and suppresses its unread indicators', async () => {
-    installChannels([{ ...generalChannel(), unreadCount: 5, mentionCount: 3 }])
+    installChannels([generalChannel()])
+    unreadStore.channelUnreads['ch-general'] = 5
+    unreadStore.channelMentions['ch-general'] = 3
     channelStore.currentChannelId = 'ch-general'
     const wrapper = await mountSidebar()
 
@@ -386,7 +390,9 @@ describe('ChannelSidebar', () => {
   })
 
   it('caps the mention badge at 99+', async () => {
-    installChannels([{ ...generalChannel(), unreadCount: 2, mentionCount: 150 }])
+    installChannels([generalChannel()])
+    unreadStore.channelUnreads['ch-general'] = 2
+    unreadStore.channelMentions['ch-general'] = 150
     const wrapper = await mountSidebar()
 
     const row = wrapper.get('[data-channel-id="ch-general"]')
@@ -396,8 +402,23 @@ describe('ChannelSidebar', () => {
     wrapper.unmount()
   })
 
+  it('reads unread and mention counts through the normalized unread store getters', async () => {
+    const upperId = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
+    installChannels([{ ...generalChannel(), id: upperId }])
+    unreadStore.channelUnreads[upperId.toLowerCase()] = 2
+    unreadStore.channelMentions[upperId.toLowerCase()] = 1
+    const wrapper = await mountSidebar()
+
+    const row = wrapper.get(`[data-channel-id="${upperId}"]`)
+    expect(row.get('.bg-danger').text()).toBe('1')
+    expect(row.find('button[title="Mark as read"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
   it('shows an unread dot and mark-as-read button for unreads without mentions', async () => {
-    installChannels([{ ...generalChannel(), unreadCount: 4 }])
+    installChannels([generalChannel()])
+    unreadStore.channelUnreads['ch-general'] = 4
     const wrapper = await mountSidebar()
 
     const row = wrapper.get('[data-channel-id="ch-general"]')
@@ -431,21 +452,18 @@ describe('ChannelSidebar', () => {
     wrapper.unmount()
   })
 
-  it('marks a channel as read optimistically before calling the unread store', async () => {
-    installChannels([{ ...betaChannel(), unreadCount: 3 }])
+  it('marks a channel as read through the unread store', async () => {
+    installChannels([betaChannel()])
+    unreadStore.channelUnreads['ch-beta'] = 3
     const wrapper = await mountSidebar()
 
     const row = wrapper.get('[data-channel-id="ch-beta"]')
     await row.get('button[title="Mark as read"]').trigger('click')
     await flushPromises()
 
-    expect(channelStore.clearCounts).toHaveBeenCalledTimes(1)
-    expect(channelStore.clearCounts).toHaveBeenCalledWith('ch-beta')
+    expect(channelStore.clearCounts).not.toHaveBeenCalled()
     expect(unreadStore.markAsRead).toHaveBeenCalledTimes(1)
     expect(unreadStore.markAsRead).toHaveBeenCalledWith('ch-beta')
-    expect(channelStore.clearCounts.mock.invocationCallOrder[0]).toBeLessThan(
-      unreadStore.markAsRead.mock.invocationCallOrder[0]
-    )
 
     wrapper.unmount()
   })
@@ -459,9 +477,35 @@ describe('ChannelSidebar', () => {
     wrapper.unmount()
   })
 
-  it('shows Mark all as read when there are unreads and clears every channel', async () => {
-    const beta = { ...betaChannel(), unreadCount: 2, mentionCount: 1 }
-    installChannels([generalChannel(), beta])
+  it('hides Mark all as read when only the current channel has unreads', async () => {
+    installChannels([generalChannel()])
+    unreadStore.channelUnreads['ch-general'] = 4
+    channelStore.currentChannelId = 'ch-general'
+    const wrapper = await mountSidebar()
+
+    expect(wrapper.text()).not.toContain('Mark all as read')
+
+    wrapper.unmount()
+  })
+
+  it('ignores unreads for channels that are not rendered by the sidebar', async () => {
+    installChannels([generalChannel()])
+    unreadStore.channelUnreads['ch-hidden'] = 5
+    const wrapper = await mountSidebar()
+
+    expect(wrapper.text()).not.toContain('Mark all as read')
+
+    wrapper.unmount()
+  })
+
+  it('shows Mark all as read from unread state and delegates to the unread store', async () => {
+    installChannels([generalChannel(), betaChannel()])
+    unreadStore.channelUnreads['ch-beta'] = 2
+    unreadStore.channelMentions['ch-beta'] = 1
+    unreadStore.markAllAsRead.mockImplementationOnce(async () => {
+      unreadStore.channelUnreads = {}
+      unreadStore.channelMentions = {}
+    })
     const wrapper = await mountSidebar()
 
     const button = wrapper.findAll('button').find(b => b.text().includes('Mark all as read'))
@@ -471,8 +515,8 @@ describe('ChannelSidebar', () => {
     await flushPromises()
 
     expect(unreadStore.markAllAsRead).toHaveBeenCalledTimes(1)
-    expect(beta.unreadCount).toBe(0)
-    expect(beta.mentionCount).toBe(0)
+    expect(channelStore.clearCounts).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('Mark all as read')
 
     wrapper.unmount()
   })

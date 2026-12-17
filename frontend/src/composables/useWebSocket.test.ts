@@ -34,9 +34,35 @@ const mocks = vi.hoisted(() => {
     removeTypingUser: vi.fn(),
     updatePresenceFromEvent: vi.fn(),
   }
+  const mentionVersions = new Map<string, number>()
+  const bumpMention = (channelId: string) => {
+    mentionVersions.set(channelId, (mentionVersions.get(channelId) ?? 0) + 1)
+  }
   const unreadStore = {
-    handleUnreadUpdate: vi.fn(),
-    applyPostUnread: vi.fn(),
+    handleUnreadUpdate: vi.fn((data: { channel_id: string }) => bumpMention(data.channel_id)),
+    applyPostUnread: vi.fn((data: { channel_id: string }) => bumpMention(data.channel_id)),
+    applySnapshot: vi.fn((items: Array<Record<string, unknown>>) => {
+      for (const item of items) {
+        const id = typeof item.channel_id === 'string' ? item.channel_id : ''
+        if (!id) continue
+        bumpMention(id)
+        const unread =
+          typeof item.unread_count === 'number'
+            ? item.unread_count
+            : typeof item.msg_count === 'number'
+              ? item.msg_count
+              : 0
+        unreadStore.channelUnreads[id] = unread
+        unreadStore.channelMentions[id] =
+          typeof item.mention_count === 'number'
+            ? item.mention_count
+            : (unreadStore.channelMentions[id] ?? 0)
+      }
+    }),
+    setChannelMentions: vi.fn((channelId: string) => bumpMention(channelId)),
+    clearChannelUnread: vi.fn((channelId: string) => bumpMention(channelId)),
+    getMentionVersion: vi.fn((channelId: string) => mentionVersions.get(channelId) ?? 0),
+    bumpMentionVersion: vi.fn((channelId: string) => bumpMention(channelId)),
     channelUnreads: {} as Record<string, number>,
     channelMentions: {} as Record<string, number>,
   }
@@ -63,6 +89,8 @@ const mocks = vi.hoisted(() => {
     postsApiCreate: vi.fn(),
     postToMessage: vi.fn(),
     randomUUID: vi.fn(),
+    v4ApiGet: vi.fn(),
+    mentionVersions,
   }
 })
 
@@ -79,9 +107,14 @@ vi.mock('@/features/messages/stores/messageStore', () => ({
 vi.mock('../features/presence', () => ({
   usePresenceStore: () => mocks.presenceStore,
 }))
-vi.mock('@/features/unreads/stores/unreadStore', () => ({
-  useUnreadStore: () => mocks.unreadStore,
-}))
+vi.mock('@/features/unreads/stores/unreadStore', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/features/unreads/stores/unreadStore')>()
+  return {
+    toFinite: actual.toFinite,
+    normalizeUnreadId: actual.normalizeUnreadId,
+    useUnreadStore: () => mocks.unreadStore,
+  }
+})
 vi.mock('@/features/channels/stores/channelStore', () => ({
   useChannelStore: () => mocks.channelStore,
 }))
@@ -93,6 +126,9 @@ vi.mock('./useToast', () => ({
 }))
 vi.mock('../api/posts', () => ({
   postsApi: { create: mocks.postsApiCreate },
+}))
+vi.mock('../api/client', () => ({
+  v4Api: { get: mocks.v4ApiGet },
 }))
 vi.mock('./useUserSummary', () => ({
   applyUserStatusSnapshot: vi.fn(),
@@ -192,6 +228,18 @@ function reconnectActions(sock: FakeWebSocket) {
   return sentFrames(sock).filter(frame => frame.action === 'reconnect')
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(r => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+}
+
 describe('useWebSocket', () => {
   beforeEach(() => {
     // The composable keeps singleton state at module level; every test needs a
@@ -217,6 +265,10 @@ describe('useWebSocket', () => {
     mocks.channelStore.currentChannelId = null
     mocks.channelStore.channels = []
     mocks.activityStore.filter = null
+    mocks.mentionVersions.clear()
+    mocks.unreadStore.channelUnreads = {}
+    mocks.unreadStore.channelMentions = {}
+    mocks.v4ApiGet.mockReset()
     mocks.messageStore.messagesByChannel = {}
     mocks.messageStore.addOptimisticMessage.mockImplementation((msg: Record<string, unknown>) => {
       const channelId = msg.channelId as string
@@ -1411,5 +1463,430 @@ describe('useWebSocket', () => {
       },
       { type: 'command', event: 'presence', data: { status: 'online' } },
     ])
+  })
+
+  it('applies initial_load channel unreads through the unread snapshot action', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    const channelUnreads = [
+      { channel_id: 'ch-1', msg_count: 3, mention_count: 1 },
+      { channel_id: 'ch-2', msg_count: 0, mention_count: 0 },
+    ]
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'initial_load',
+      data: { channel_unreads: channelUnreads },
+    })
+
+    expect(mocks.unreadStore.applySnapshot).toHaveBeenCalledTimes(1)
+    expect(mocks.unreadStore.applySnapshot).toHaveBeenCalledWith(channelUnreads)
+  })
+
+  it('normalizes unread_counts_updated and forwards explicit mention_count without fetching', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    const channelId = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
+    const teamId = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB'
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: channelId, team_id: teamId, unread_count: 3, mention_count: 2 },
+    })
+
+    expect(mocks.unreadStore.handleUnreadUpdate).toHaveBeenCalledWith({
+      channel_id: channelId.toLowerCase(),
+      team_id: teamId.toLowerCase(),
+      unread_count: 3,
+      mention_count: 2,
+    })
+    expect(mocks.v4ApiGet).not.toHaveBeenCalled()
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+  })
+
+  it('refreshes authoritative mention counts when unread_counts_updated omits mention_count', async () => {
+    mocks.unreadStore.channelUnreads['ch-1'] = 4
+    mocks.v4ApiGet.mockResolvedValue({ data: { mention_count: 2 } })
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 4 },
+    })
+    for (let i = 0; i < 4; i++) await Promise.resolve()
+
+    expect(mocks.unreadStore.handleUnreadUpdate).toHaveBeenCalledWith({
+      channel_id: 'ch-1',
+      team_id: 'team-1',
+      unread_count: 4,
+    })
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+    expect(mocks.v4ApiGet).toHaveBeenCalledWith('/channels/ch-1/unread')
+    expect(mocks.unreadStore.setChannelMentions).toHaveBeenCalledWith('ch-1', 2)
+  })
+
+  it('does not apply a refreshed mention count when the channel unread count is zero', async () => {
+    mocks.unreadStore.channelUnreads['ch-1'] = 0
+    mocks.v4ApiGet.mockResolvedValue({ data: { mention_count: 2 } })
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 4 },
+    })
+    for (let i = 0; i < 4; i++) await Promise.resolve()
+
+    expect(mocks.v4ApiGet).toHaveBeenCalledWith('/channels/ch-1/unread')
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale mention refresh after channel_viewed and fetches a fresh count', async () => {
+    const first = deferred<{ data: { mention_count: number } }>()
+    const second = deferred<{ data: { mention_count: number } }>()
+    mocks.v4ApiGet.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    const data = { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3 }
+    sock.emitServerMessage({ type: 'event', event: 'unread_counts_updated', data })
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'channel_viewed',
+      data: { channel_id: 'ch-1' },
+    })
+    expect(mocks.unreadStore.clearChannelUnread).toHaveBeenCalledWith('ch-1')
+
+    mocks.unreadStore.channelUnreads['ch-1'] = 2
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { ...data, unread_count: 2 },
+    })
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(2)
+
+    first.resolve({ data: { mention_count: 9 } })
+    await flushMicrotasks()
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+
+    second.resolve({ data: { mention_count: 4 } })
+    await flushMicrotasks()
+    expect(mocks.unreadStore.setChannelMentions).toHaveBeenCalledTimes(1)
+    expect(mocks.unreadStore.setChannelMentions).toHaveBeenCalledWith('ch-1', 4)
+  })
+
+  it('ignores a stale mention refresh after a newer explicit mention_count', async () => {
+    const pending = deferred<{ data: { mention_count: number } }>()
+    mocks.v4ApiGet.mockReturnValue(pending.promise)
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3 },
+    })
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3, mention_count: 5 },
+    })
+    expect(mocks.unreadStore.handleUnreadUpdate).toHaveBeenLastCalledWith({
+      channel_id: 'ch-1',
+      team_id: 'team-1',
+      unread_count: 3,
+      mention_count: 5,
+    })
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
+    pending.resolve({ data: { mention_count: 9 } })
+    await flushMicrotasks()
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+  })
+
+  it('treats malformed mention_count values as omitted and refreshes when unread > 0', async () => {
+    mocks.v4ApiGet.mockResolvedValue({ data: { mention_count: 1 } })
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    const malformed: Array<[string, unknown]> = [
+      ['null', null],
+      ['bad string', 'bad'],
+      ['numeric string', '2'],
+      ['missing', undefined],
+    ]
+    let expectedGets = 0
+    for (const [label, mention] of malformed) {
+      mocks.v4ApiGet.mockClear()
+      const data: Record<string, unknown> = {
+        channel_id: 'ch-1',
+        team_id: 'team-1',
+        unread_count: 3,
+      }
+      if (label !== 'missing') data.mention_count = mention
+      sock.emitServerMessage({ type: 'event', event: 'unread_counts_updated', data })
+      const expected = { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3 }
+      expect(mocks.unreadStore.handleUnreadUpdate).toHaveBeenLastCalledWith(expected)
+      expect(mocks.unreadStore.handleUnreadUpdate.mock.lastCall?.[0]).not.toHaveProperty(
+        'mention_count'
+      )
+      expectedGets += 1
+      expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+      await flushMicrotasks()
+    }
+    expect(expectedGets).toBe(4)
+  })
+
+  it('accepts explicit zero mention_count without fetching', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 2, mention_count: 0 },
+    })
+
+    expect(mocks.unreadStore.handleUnreadUpdate).toHaveBeenCalledWith({
+      channel_id: 'ch-1',
+      team_id: 'team-1',
+      unread_count: 2,
+      mention_count: 0,
+    })
+    expect(mocks.v4ApiGet).not.toHaveBeenCalled()
+  })
+
+  it('does not coerce malformed refreshed mention_count values', async () => {
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    for (const mention of [null, '2', 'bad', Number.NaN]) {
+      mocks.v4ApiGet.mockResolvedValueOnce({ data: { mention_count: mention } })
+      sock.emitServerMessage({
+        type: 'event',
+        event: 'unread_counts_updated',
+        data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3 },
+      })
+      await flushMicrotasks()
+    }
+
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(4)
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+  })
+
+  it('ignores an in-flight mention refresh after initial_load applies a snapshot', async () => {
+    const pending = deferred<{ data: { mention_count: number } }>()
+    mocks.v4ApiGet.mockReturnValue(pending.promise)
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3 },
+    })
+    const snapshot = [{ channel_id: 'ch-1', unread_count: 3, mention_count: 1 }]
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'initial_load',
+      data: { channel_unreads: snapshot },
+    })
+    expect(mocks.unreadStore.applySnapshot).toHaveBeenCalledWith(snapshot)
+
+    pending.resolve({ data: { mention_count: 9 } })
+    await flushMicrotasks()
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+  })
+
+  it('ignores an in-flight mention refresh after post_unread is handled', async () => {
+    const pending = deferred<{ data: { mention_count: number } }>()
+    mocks.v4ApiGet.mockReturnValue(pending.promise)
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3 },
+    })
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'post_unread',
+      data: { channel_id: 'ch-1', team_id: 'team-1', msg_count: 3, mention_count: 1 },
+    })
+    expect(mocks.unreadStore.applyPostUnread).toHaveBeenCalled()
+
+    pending.resolve({ data: { mention_count: 9 } })
+    await flushMicrotasks()
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+  })
+
+  it('refreshes omitted or malformed initial_load mentions only for channels with unread counts', async () => {
+    mocks.v4ApiGet.mockResolvedValue({ data: { mention_count: 2 } })
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    const snapshot = [
+      { channel_id: 'ch-1', unread_count: 3 },
+      { channel_id: 'ch-2', unread_count: 'bad', msg_count: 4, mention_count: 'bad' },
+      { channel_id: 'ch-3', unread_count: 2, mention_count: 0 },
+      { channel_id: 'ch-4', unread_count: 1, mention_count: 3 },
+      { channel_id: 'ch-5', unread_count: 0 },
+      { channel_id: 'bad id', unread_count: 5 },
+    ]
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'initial_load',
+      data: { channel_unreads: snapshot },
+    })
+    await flushMicrotasks()
+
+    expect(mocks.unreadStore.applySnapshot).toHaveBeenCalledWith(snapshot)
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(2)
+    expect(mocks.v4ApiGet).toHaveBeenNthCalledWith(1, '/channels/ch-1/unread')
+    expect(mocks.v4ApiGet).toHaveBeenNthCalledWith(2, '/channels/ch-2/unread')
+    expect(mocks.unreadStore.setChannelMentions).toHaveBeenCalledWith('ch-1', 2)
+    expect(mocks.unreadStore.setChannelMentions).toHaveBeenCalledWith('ch-2', 2)
+  })
+
+  it('falls back to msg_count when unread_count is malformed and skips updates with no valid count', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    mocks.unreadStore.channelMentions['ch-1'] = 1
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: {
+        channel_id: 'ch-1',
+        team_id: 'team-1',
+        unread_count: '3',
+        msg_count: 5,
+        mention_count: 2,
+      },
+    })
+    expect(mocks.unreadStore.handleUnreadUpdate).toHaveBeenCalledWith({
+      channel_id: 'ch-1',
+      team_id: 'team-1',
+      unread_count: 5,
+      mention_count: 2,
+    })
+
+    mocks.unreadStore.handleUnreadUpdate.mockClear()
+    mocks.v4ApiGet.mockClear()
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: '3', mention_count: 0 },
+    })
+    expect(mocks.unreadStore.handleUnreadUpdate).not.toHaveBeenCalled()
+    expect(mocks.v4ApiGet).not.toHaveBeenCalled()
+    expect(mocks.unreadStore.channelUnreads['ch-1']).toBe(3)
+    expect(mocks.unreadStore.channelMentions['ch-1']).toBe(1)
+  })
+
+  it('ignores a pending mention refresh after a store-only mutation bumps the mention version', async () => {
+    const pending = deferred<{ data: { mention_count: number } }>()
+    mocks.v4ApiGet.mockReturnValue(pending.promise)
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'unread_counts_updated',
+      data: { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3 },
+    })
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
+    mocks.unreadStore.applyPostUnread({
+      channel_id: 'ch-1',
+      team_id: 'team-1',
+      user_id: 'user-1',
+      msg_count: 3,
+      mention_count: 1,
+      mention_count_root: 1,
+      urgent_mention_count: 0,
+      msg_count_root: 3,
+      last_viewed_at: 0,
+    })
+    pending.resolve({ data: { mention_count: 9 } })
+    await flushMicrotasks()
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+  })
+
+  it('ignores malformed unread targets and normalizes channel_viewed clears', async () => {
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    for (const channelId of ['', '__proto__', 'constructor', 'bad/id']) {
+      sock.emitServerMessage({
+        type: 'event',
+        event: 'unread_counts_updated',
+        data: { channel_id: channelId, team_id: 'team-1', unread_count: 2 },
+      })
+      sock.emitServerMessage({
+        type: 'event',
+        event: 'channel_viewed',
+        data: { channel_id: channelId },
+      })
+    }
+    sock.emitServerMessage({ type: 'event', event: 'channel_viewed', data: null })
+    expect(mocks.unreadStore.handleUnreadUpdate).not.toHaveBeenCalled()
+    expect(mocks.v4ApiGet).not.toHaveBeenCalled()
+    expect(mocks.unreadStore.clearChannelUnread).not.toHaveBeenCalled()
+
+    const channelId = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
+    sock.emitServerMessage({
+      type: 'event',
+      event: 'channel_viewed',
+      data: { channel_id: channelId },
+    })
+    expect(mocks.unreadStore.clearChannelUnread).toHaveBeenCalledWith(channelId.toLowerCase())
   })
 })
