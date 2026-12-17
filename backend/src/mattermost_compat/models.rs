@@ -92,6 +92,8 @@ pub struct Post {
     pub hashtags: String,
     pub file_ids: Vec<String>,
     pub pending_post_id: String,
+    #[serde(default)]
+    pub is_pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
     #[serde(default)]

@@ -154,6 +154,7 @@ fn sample_post(user_id: &str, channel_id: Uuid) -> mm::Post {
         hashtags: String::new(),
         file_ids: Vec::new(),
         pending_post_id: String::new(),
+        is_pinned: false,
         metadata: None,
         is_bot: false,
         edit_history: Vec::new(),

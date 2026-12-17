@@ -64,6 +64,7 @@ fn mm_post_value(message: &str, channel_id: Uuid, user_id: Uuid) -> serde_json::
         hashtags: String::new(),
         file_ids: Vec::new(),
         pending_post_id: String::new(),
+        is_pinned: false,
         metadata: None,
         is_bot: false,
         edit_history: Vec::new(),

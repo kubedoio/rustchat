@@ -1115,75 +1115,25 @@ pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
             }
         }
         "post_deleted" | "thread_reply_deleted" => {
-            if let Ok(post_resp) =
+            let mm_post = if let Ok(post_resp) =
                 serde_json::from_value::<crate::models::post::PostResponse>(env.data.clone())
             {
-                let mm_post: mm::Post = post_resp.into();
-                let post_json = serde_json::to_string(&mm_post).unwrap_or_default();
-                Some(mm::WebSocketMessage {
-                    seq,
-                    event: "post_deleted".to_string(),
-                    data: json!({ "post": post_json }),
-                    broadcast: map_broadcast(env.broadcast.as_ref()),
-                })
+                post_resp.into()
+            } else if let Ok(post) = serde_json::from_value::<mm::Post>(env.data.clone()) {
+                post
             } else {
-                None
-            }
+                return None;
+            };
+            let post_json = serde_json::to_string(&mm_post).unwrap_or_default();
+            Some(mm::WebSocketMessage {
+                seq,
+                event: "post_deleted".to_string(),
+                data: json!({ "post": post_json }),
+                broadcast: map_broadcast(env.broadcast.as_ref()),
+            })
         }
-        "reaction_added" => {
-            if let Ok(reaction) =
-                serde_json::from_value::<crate::models::reaction::Reaction>(env.data.clone())
-            {
-                let mm_reaction = mm::Reaction {
-                    user_id: encode_mm_id(reaction.user_id),
-                    post_id: encode_mm_id(reaction.post_id),
-                    emoji_name: crate::mattermost_compat::emoji_data::get_short_name_for_emoji(
-                        &reaction.emoji_name,
-                    ),
-                    create_at: reaction.create_at,
-                    update_at: reaction.create_at,
-                    delete_at: 0,
-                    channel_id: env.channel_id.map(encode_mm_id).unwrap_or_default(),
-                    remote_id: "".to_string(),
-                };
-                let reaction_json = serde_json::to_string(&mm_reaction).unwrap_or_default();
-                Some(mm::WebSocketMessage {
-                    seq,
-                    event: "reaction_added".to_string(),
-                    data: json!({ "reaction": reaction_json }),
-                    broadcast: map_broadcast(env.broadcast.as_ref()),
-                })
-            } else {
-                None
-            }
-        }
-        "reaction_removed" => {
-            if let Ok(reaction) =
-                serde_json::from_value::<crate::models::reaction::Reaction>(env.data.clone())
-            {
-                let mm_reaction = mm::Reaction {
-                    user_id: encode_mm_id(reaction.user_id),
-                    post_id: encode_mm_id(reaction.post_id),
-                    emoji_name: crate::mattermost_compat::emoji_data::get_short_name_for_emoji(
-                        &reaction.emoji_name,
-                    ),
-                    create_at: reaction.create_at,
-                    update_at: reaction.create_at,
-                    delete_at: 0,
-                    channel_id: env.channel_id.map(encode_mm_id).unwrap_or_default(),
-                    remote_id: "".to_string(),
-                };
-                let reaction_json = serde_json::to_string(&mm_reaction).unwrap_or_default();
-                Some(mm::WebSocketMessage {
-                    seq,
-                    event: "reaction_removed".to_string(),
-                    data: json!({ "reaction": reaction_json }),
-                    broadcast: map_broadcast(env.broadcast.as_ref()),
-                })
-            } else {
-                None
-            }
-        }
+        "reaction_added" => map_reaction_event(env, "reaction_added", seq),
+        "reaction_removed" => map_reaction_event(env, "reaction_removed", seq),
         "user_updated" | "status_change" => {
             if let Some(status_str) = env.data.get("status").and_then(|v| v.as_str()) {
                 let user_id = env
@@ -1454,6 +1404,66 @@ pub fn map_envelope_to_mm(env: &WsEnvelope) -> Option<mm::WebSocketMessage> {
         }),
         _ => None,
     }
+}
+
+fn map_reaction_event(
+    env: &WsEnvelope,
+    event_name: &str,
+    seq: Option<i64>,
+) -> Option<mm::WebSocketMessage> {
+    let reaction_json = if let Some(value) = env.data.get("reaction") {
+        // v4 broadcasts already emit a stringified `mm::Reaction`; validate it
+        // before passing it through so malformed payloads are still dropped.
+        let raw = value.as_str()?;
+        serde_json::from_str::<mm::Reaction>(raw).ok()?;
+        raw.to_string()
+    } else if let Ok(reaction) =
+        serde_json::from_value::<crate::models::reaction::Reaction>(env.data.clone())
+    {
+        let mm_reaction = mm::Reaction {
+            user_id: encode_mm_id(reaction.user_id),
+            post_id: encode_mm_id(reaction.post_id),
+            emoji_name: crate::mattermost_compat::emoji_data::get_short_name_for_emoji(
+                &reaction.emoji_name,
+            ),
+            create_at: reaction.create_at,
+            update_at: reaction.create_at,
+            delete_at: 0,
+            channel_id: env.channel_id.map(encode_mm_id).unwrap_or_default(),
+            remote_id: "".to_string(),
+        };
+        serde_json::to_string(&mm_reaction).ok()?
+    } else {
+        // Native partial payloads (for example the v1 remove path) carry ids
+        // and emoji without the full reaction fields.
+        let post_id = parse_mm_or_uuid(env.data.get("post_id")?.as_str()?)?;
+        let user_id = parse_mm_or_uuid(env.data.get("user_id")?.as_str()?)?;
+        let emoji_name = env.data.get("emoji_name")?.as_str()?;
+        let create_at = env
+            .data
+            .get("create_at")
+            .filter(|value| !value.is_null())
+            .map(|value| extract_i64(Some(value)))
+            .unwrap_or_else(|| Utc::now().timestamp_millis());
+        let mm_reaction = mm::Reaction {
+            user_id: encode_mm_id(user_id),
+            post_id: encode_mm_id(post_id),
+            emoji_name: crate::mattermost_compat::emoji_data::get_short_name_for_emoji(emoji_name),
+            create_at,
+            update_at: create_at,
+            delete_at: 0,
+            channel_id: env.channel_id.map(encode_mm_id).unwrap_or_default(),
+            remote_id: "".to_string(),
+        };
+        serde_json::to_string(&mm_reaction).ok()?
+    };
+
+    Some(mm::WebSocketMessage {
+        seq,
+        event: event_name.to_string(),
+        data: json!({ "reaction": reaction_json }),
+        broadcast: map_broadcast(env.broadcast.as_ref()),
+    })
 }
 
 fn extract_mm_id(value: Option<&serde_json::Value>) -> String {
@@ -1860,6 +1870,7 @@ mod tests {
                 hashtags: String::new(),
                 file_ids: Vec::new(),
                 pending_post_id: String::new(),
+                is_pinned: false,
                 metadata: None,
                 is_bot: false,
                 edit_history: Vec::new(),
