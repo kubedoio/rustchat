@@ -409,7 +409,7 @@ mod payload_tests {
         assert!(!call_uuid.is_empty());
         assert!(
             uuid::Uuid::parse_str(call_uuid).is_ok(),
-            "generated call_uuid must be a valid UUID, got {call_uuid}"
+            "generated call_uuid must be a valid UUID"
         );
     }
 }

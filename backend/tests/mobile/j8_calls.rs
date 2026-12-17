@@ -115,14 +115,17 @@ async fn j8_call_lifecycle_membership_mute_and_turn_disabled_contract() {
     for (index, server) in ice_servers.iter().enumerate() {
         let object = server
             .as_object()
-            .unwrap_or_else(|| panic!("ICE server {index} object: {server}"));
+            .unwrap_or_else(|| panic!("calls config ICE server {index} is not an object"));
         for secret_field in ["username", "credential", "credentialType"] {
             assert!(
                 !object.contains_key(secret_field),
-                "calls config ICE server {index} leaked {secret_field}: {server}"
+                "calls config ICE server {index} leaked a forbidden secret field"
             );
         }
-        assert!(server["urls"].is_array(), "ICE server urls: {server}");
+        assert!(
+            server["urls"].is_array(),
+            "calls config ICE server {index} urls missing"
+        );
     }
 
     // TURN credentials are refused with a typed 400 and no credential material.
