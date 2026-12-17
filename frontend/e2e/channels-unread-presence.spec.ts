@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Response } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Page, type Response } from '@playwright/test'
 import {
   clearLiveRateLimits,
   isLiveRun,
@@ -14,42 +14,45 @@ import {
 
 let liveState: LiveState
 
-async function updateLiveUserStatus(token: string, body: Record<string, unknown>): Promise<void> {
-  const response = await fetch(`${liveState.apiBase}/users/me/status`, {
-    method: 'PUT',
+async function updateLiveUserStatus(
+  request: APIRequestContext,
+  token: string,
+  body: Record<string, unknown>
+): Promise<void> {
+  const response = await request.put(`${liveState.apiBase}/users/me/status`, {
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify(body),
+    data: body,
   })
-  if (!response.ok) {
+  if (!response.ok()) {
     const text = await response.text().catch(() => '')
-    throw new Error(`live API PUT /users/me/status failed: HTTP ${response.status} ${text}`)
+    throw new Error(`live API PUT /users/me/status failed: HTTP ${response.status()} ${text}`)
   }
 }
 
 async function createLivePublicChannel(
+  request: APIRequestContext,
   token: string,
   name: string,
   displayName: string
 ): Promise<{ id: string; display_name: string }> {
-  const response = await fetch(`${liveState.apiBase}/channels`, {
-    method: 'POST',
+  const response = await request.post(`${liveState.apiBase}/channels`, {
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
+    data: {
       team_id: liveState.team.id,
       name,
       display_name: displayName,
       channel_type: 'public',
-    }),
+    },
   })
-  if (!response.ok) {
+  if (!response.ok()) {
     const text = await response.text().catch(() => '')
-    throw new Error(`live API POST /channels failed: HTTP ${response.status} ${text}`)
+    throw new Error(`live API POST /channels failed: HTTP ${response.status()} ${text}`)
   }
   return (await response.json()) as { id: string; display_name: string }
 }
@@ -192,6 +195,7 @@ test.describe('Channels, unread and mention state against the live backend', () 
 
   test('hydrates channel lifecycle membership live for the authenticated user without reload', async ({
     page,
+    request,
   }) => {
     clearLiveRateLimits()
     liveState = loadLiveState()
@@ -217,6 +221,7 @@ test.describe('Channels, unread and mention state against the live backend', () 
 
     try {
       const created = await createLivePublicChannel(
+        request,
         liveState.admin.token,
         adminChannelName,
         adminDisplayName
@@ -238,6 +243,7 @@ test.describe('Channels, unread and mention state against the live backend', () 
       await expect(nonMemberRow).toHaveCount(0)
 
       const ownCreated = await createLivePublicChannel(
+        request,
         liveState.secondUser.token,
         ownChannelName,
         ownDisplayName
@@ -260,12 +266,11 @@ test.describe('Channels, unread and mention state against the live backend', () 
       page.off('response', collectLookup)
       for (const { id, token } of cleanup) {
         try {
-          const response = await fetch(`${liveState.apiBase}/channels/${id}`, {
-            method: 'DELETE',
+          const response = await request.delete(`${liveState.apiBase}/channels/${id}`, {
             headers: { Authorization: `Bearer ${token}` },
           })
-          if (!response.ok) {
-            console.warn(`[live-e2e] failed to delete channel ${id}: HTTP ${response.status}`)
+          if (!response.ok()) {
+            console.warn(`[live-e2e] failed to delete channel ${id}: HTTP ${response.status()}`)
           }
         } catch (error) {
           console.warn(`[live-e2e] failed to delete channel ${id}`, error)
@@ -276,6 +281,7 @@ test.describe('Channels, unread and mention state against the live backend', () 
 
   test('preserves custom status on presence-only updates and clears it live without reload', async ({
     page,
+    request,
   }) => {
     clearLiveRateLimits()
     liveState = loadLiveState()
@@ -313,7 +319,7 @@ test.describe('Channels, unread and mention state against the live backend', () 
 
       // Presence-only update carries no custom status fields. The cached custom
       // status must survive while presence updates live.
-      await updateLiveUserStatus(liveState.secondUser.token, { status: 'dnd' })
+      await updateLiveUserStatus(request, liveState.secondUser.token, { status: 'dnd' })
       await expect(infoPresence).toContainText('Do not disturb', { timeout: 15000 })
       await expect(infoCustomStatus).toContainText(initialText)
       await expect(sidebarStatus).toContainText(initialText)
@@ -329,7 +335,10 @@ test.describe('Channels, unread and mention state against the live backend', () 
       await page.click('[data-testid="profile-modal-close"]')
 
       // Explicit clear removes the custom status live across all surfaces.
-      await updateLiveUserStatus(liveState.secondUser.token, { status: 'away', clear: true })
+      await updateLiveUserStatus(request, liveState.secondUser.token, {
+        status: 'away',
+        clear: true,
+      })
       await expect(infoPresence).toContainText('Away', { timeout: 15000 })
       await expect(infoCustomStatus).toHaveCount(0, { timeout: 15000 })
       await expect(sidebarStatus).not.toContainText(initialText)
@@ -343,7 +352,10 @@ test.describe('Channels, unread and mention state against the live backend', () 
       await page.click('[data-testid="profile-modal-close"]')
     } finally {
       try {
-        await updateLiveUserStatus(liveState.secondUser.token, { status: 'online', clear: true })
+        await updateLiveUserStatus(request, liveState.secondUser.token, {
+          status: 'online',
+          clear: true,
+        })
       } catch (error) {
         console.warn('[live-e2e] failed to reset second user status', error)
       }
