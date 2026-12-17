@@ -70,6 +70,22 @@ fn default_notification_type() -> String {
     "message".to_string()
 }
 
+fn is_call_push(sub_type: Option<&str>, notification_type: &str) -> bool {
+    sub_type == Some("calls") || notification_type == "call"
+}
+
+fn resolve_call_uuid(call_uuid: Option<&str>) -> String {
+    call_uuid
+        .map(str::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+fn resolve_caller_name(sender_name: Option<&str>, title: &str) -> String {
+    sender_name
+        .map(str::to_string)
+        .unwrap_or_else(|| title.to_string())
+}
+
 #[derive(Debug, Deserialize)]
 struct PushData {
     channel_id: String,
@@ -423,8 +439,7 @@ async fn send_notification(
     };
 
     let platform = payload.platform.to_lowercase();
-    let is_call =
-        payload.data.sub_type.as_deref() == Some("calls") || payload.notification_type == "call";
+    let is_call = is_call_push(payload.data.sub_type.as_deref(), &payload.notification_type);
 
     info!(
         platform = %platform,
@@ -529,21 +544,13 @@ async fn send_voip_push(
     };
 
     // Generate a call UUID if not provided
-    let call_uuid = payload
-        .data
-        .call_uuid
-        .clone()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let call_uuid = resolve_call_uuid(payload.data.call_uuid.as_deref());
 
     let voip_payload = apns::ApnsVoipPayload {
         topic: apns::build_voip_topic(&apns_client.config.bundle_id),
         device_token: payload.token.clone(),
         call_uuid,
-        caller_name: payload
-            .data
-            .sender_name
-            .clone()
-            .unwrap_or_else(|| payload.title.clone()),
+        caller_name: resolve_caller_name(payload.data.sender_name.as_deref(), &payload.title),
         channel_id: payload.data.channel_id.clone(),
         server_url: payload.data.server_url.clone().unwrap_or_default(),
         handle_type: "generic".to_string(),
@@ -863,5 +870,30 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
         assert_eq!(json["status"], "ok");
         assert_eq!(json["service"], "rustchat-push-proxy");
+    }
+
+    #[test]
+    fn call_routing_detects_sub_type_or_type() {
+        assert!(is_call_push(Some("calls"), "message"));
+        assert!(is_call_push(None, "call"));
+        assert!(is_call_push(Some("calls"), "call"));
+        assert!(!is_call_push(None, "message"));
+        assert!(!is_call_push(Some("mention"), "message"));
+    }
+
+    #[test]
+    fn resolve_call_uuid_preserves_given_and_generates_valid_fallback() {
+        assert_eq!(resolve_call_uuid(Some("call-123")), "call-123");
+        assert_eq!(resolve_call_uuid(Some("")), "");
+        let generated = resolve_call_uuid(None);
+        assert!(!generated.is_empty());
+        assert!(uuid::Uuid::parse_str(&generated).is_ok());
+    }
+
+    #[test]
+    fn resolve_caller_name_prefers_sender_name_and_falls_back_to_title() {
+        assert_eq!(resolve_caller_name(Some("Alice"), "Incoming call"), "Alice");
+        assert_eq!(resolve_caller_name(Some(""), "Incoming call"), "");
+        assert_eq!(resolve_caller_name(None, "Incoming call"), "Incoming call");
     }
 }

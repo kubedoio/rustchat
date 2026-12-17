@@ -1,0 +1,110 @@
+{
+  "config_response": {
+    "ICEServersConfigs": [
+      {
+        "urls": ["stun:stun.example.test:3478"]
+      }
+    ],
+    "NeedsTURNCredentials": false,
+    "DefaultEnabled": true,
+    "AllowEnableCalls": true,
+    "GroupCallsAllowed": true,
+    "EnableRinging": true,
+    "HostControlsAllowed": true,
+    "EnableRecordings": false,
+    "MaxCallParticipants": 0,
+    "AllowScreenSharing": true,
+    "EnableSimulcast": false,
+    "EnableAV1": false,
+    "MaxRecordingDuration": 60,
+    "TranscribeAPI": "whisper.cpp",
+    "sku_short_name": "starter",
+    "EnableDCSignaling": false,
+    "EnableTranscriptions": false,
+    "EnableLiveCaptions": false
+  },
+  "turn_disabled_error": {
+    "error": {
+      "code": "BAD_REQUEST",
+      "message": "Bad request: TURN server is disabled"
+    }
+  },
+  "forbidden_error": {
+    "error": {
+      "code": "FORBIDDEN",
+      "message": "Forbidden: You are not a member of this channel"
+    }
+  },
+  "start_call_response": {
+    "id": "01234567890123456789012345",
+    "id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "channel_id": "01234567890123456789012345",
+    "channel_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "start_at": 1700000000000,
+    "owner_id": "01234567890123456789012345",
+    "owner_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "host_id": "01234567890123456789012345",
+    "host_id_raw": "01234567-89ab-cdef-0123-456789abcdef"
+  },
+  "status_ok_response": {
+    "status": "OK"
+  },
+  "no_active_call_error": {
+    "error": {
+      "code": "NOT_FOUND",
+      "message": "No active call in this channel"
+    }
+  },
+  "call_state_response": {
+    "id": "01234567890123456789012345",
+    "id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "channel_id": "01234567890123456789012345",
+    "channel_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "start_at": 1700000000000,
+    "owner_id": "01234567890123456789012345",
+    "owner_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "host_id": "01234567890123456789012345",
+    "host_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "participants": ["01234567890123456789012345"],
+    "participants_raw": ["01234567-89ab-cdef-0123-456789abcdef"],
+    "sessions": {},
+    "thread_id": "01234567890123456789012345",
+    "dismissed_notification": {}
+  },
+  "call_session_response": {
+    "session_id": "01234567-89ab-cdef-0123-456789abcdef",
+    "session_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "user_id": "01234567890123456789012345",
+    "user_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "username": "mobileuser",
+    "display_name": "Mobile User",
+    "unmuted": false,
+    "raised_hand": 0
+  },
+  "ringing_payload": {
+    "channelID": "01234567890123456789012345",
+    "channel_id": "01234567890123456789012345",
+    "channel_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "call_id": "01234567890123456789012345",
+    "call_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "sender_id": "01234567890123456789012345",
+    "sender_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "username": "mobileuser",
+    "display_name": "Mobile User"
+  },
+  "signal_payload": {
+    "connID": "01234567-89ab-cdef-0123-456789abcdef",
+    "conn_id": "01234567-89ab-cdef-0123-456789abcdef",
+    "data": "{\"type\":\"connection-state\",\"state\":\"ready\"}",
+    "channel_id": "01234567890123456789012345",
+    "channel_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "user_id": "01234567890123456789012345",
+    "user_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "session_id": "01234567-89ab-cdef-0123-456789abcdef",
+    "session_id_raw": "01234567-89ab-cdef-0123-456789abcdef",
+    "signal": {
+      "type": "connection-state",
+      "state": "ready"
+    }
+  }
+}

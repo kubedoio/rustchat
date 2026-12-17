@@ -20,6 +20,19 @@
 //!   - `j4_interactions::j4_edit_delete_and_reaction_authorization_guards`
 //!   - `j4_files::j4_upload_image_and_attach_preview_metadata`
 //!   - `j4_files::j4_mobile_form_upload_requires_channel_membership`
+//! - J5:
+//!   - `j5_threads::j5_thread_list_detail_participants_and_reply`
+//!   - `j5_threads::j5_follow_unfollow_and_thread_membership_isolation`
+//! - J6:
+//!   - `j6_search::j6_team_search_paginates_and_scopes_messages`
+//!   - `j6_search::j6_search_membership_isolation_and_channel_scope`
+//! - J7:
+//!   - `j7_notifications::j7_device_registration_unregistration_and_push_preferences`
+//!   - `j7_notifications::j7_notification_ack_is_not_required_for_push_journey`
+//!   - `j7_push_contract::j7_push_proxy_message_and_call_payload_deep_link_contract`
+//! - J8:
+//!   - `j8_calls::j8_call_lifecycle_membership_mute_and_turn_disabled_contract`
+//!   - `j8_calls::j8_calls_signaling_event_and_ringing_contract`
 //! - J9:
 //!   - `j9_reconnect::j9_reconnect_with_sequence_number_replays_missed_events_once`
 //!   - `j9_reconnect::j9_reconnect_snapshot_refreshes_offline_gap_and_continues`
@@ -39,5 +52,10 @@ mod j2_channels;
 mod j3_posts;
 mod j4_files;
 mod j4_interactions;
+mod j5_threads;
+mod j6_search;
+mod j7_notifications;
+mod j7_push_contract;
+mod j8_calls;
 mod j9_reconnect;
 mod support;

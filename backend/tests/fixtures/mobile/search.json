@@ -1,0 +1,22 @@
+{
+  "search_response": {
+    "order": ["01234567890123456789012345"],
+    "posts": {},
+    "matches": {},
+    "next_post_id": "",
+    "prev_post_id": ""
+  },
+  "empty_search_response": {
+    "order": [],
+    "posts": {},
+    "matches": {},
+    "next_post_id": "",
+    "prev_post_id": ""
+  },
+  "not_on_team_error": {
+    "error": {
+      "code": "FORBIDDEN",
+      "message": "Forbidden: Not a member of this team"
+    }
+  }
+}
