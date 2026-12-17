@@ -63,6 +63,13 @@ export const usePresenceStore = defineStore('presenceStore', () => {
   }
 
   function updatePresenceFromEvent(userId: UserId, presence: PresenceStatus) {
+    if (
+      typeof userId !== 'string' ||
+      !/^(?!__proto__$|constructor$|prototype$)[\w-]+$/.test(userId) ||
+      !/^(online|away|dnd|offline)$/.test(presence)
+    ) {
+      return
+    }
     if (self.value?.userId === userId) {
       self.value.presence = presence
       self.value.lastActiveAt = new Date()

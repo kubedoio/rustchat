@@ -188,4 +188,86 @@ describe('useUserSummary', () => {
       statusEmoji: ':wave:',
     })
   })
+
+  it('parses authoritative v4 customStatus JSON strings and object fallbacks safely', async () => {
+    const { parseV4UserCustomStatus } = await import('./useUserSummary')
+
+    expect(
+      parseV4UserCustomStatus({
+        props: {
+          customStatus: '{"text":"In focus","emoji":":eyes:","expires_at":"2026-03-29T12:05:00Z"}',
+        },
+      })
+    ).toEqual({
+      text: 'In focus',
+      emoji: ':eyes:',
+      expiresAt: '2026-03-29T12:05:00Z',
+    })
+
+    expect(
+      parseV4UserCustomStatus({
+        props: JSON.stringify({
+          customStatus: { text: 'Coding', emoji: '', expires_at: null },
+        }),
+      })
+    ).toEqual({ text: 'Coding', emoji: null, expiresAt: null })
+
+    expect(
+      parseV4UserCustomStatus({
+        props: {
+          customStatus: '{"text":"No expiry","emoji":"","expires_at":"0001-01-01T00:00:00Z"}',
+        },
+      })
+    ).toEqual({ text: 'No expiry', emoji: null, expiresAt: null })
+    expect(parseV4UserCustomStatus({ props: { customStatus: '{}' } })).toEqual({
+      text: null,
+      emoji: null,
+      expiresAt: null,
+    })
+    expect(
+      parseV4UserCustomStatus({
+        props: {
+          customStatus: '{"text":"Expired","expires_at":"2026-03-29T11:55:00Z"}',
+        },
+      })
+    ).toEqual({ text: null, emoji: null, expiresAt: null })
+    expect(parseV4UserCustomStatus({ props: 'not-json' })).toBeNull()
+    expect(parseV4UserCustomStatus({ props: { customStatus: '{bad' } })).toBeNull()
+    expect(parseV4UserCustomStatus({})).toBeNull()
+    expect(parseV4UserCustomStatus(null)).toBeNull()
+  })
+
+  it('tracks cached custom status for reconciliation and preserves omitted snapshot keys', async () => {
+    const { applyUserStatusSnapshot, getCachedCustomStatus } = await import('./useUserSummary')
+
+    expect(getCachedCustomStatus('user-4')).toBeNull()
+    applyUserStatusSnapshot({
+      userId: 'user-4',
+      presence: 'online',
+      statusText: 'Hiring',
+      statusEmoji: ':wave:',
+      statusExpiresAt: '2026-03-29T12:05:00Z',
+    })
+    expect(getCachedCustomStatus('user-4')).toEqual({
+      text: 'Hiring',
+      emoji: ':wave:',
+      expiresAt: '2026-03-29T12:05:00Z',
+    })
+
+    applyUserStatusSnapshot({ userId: 'user-4', presence: 'away' })
+    expect(getCachedCustomStatus('user-4')).toEqual({
+      text: 'Hiring',
+      emoji: ':wave:',
+      expiresAt: '2026-03-29T12:05:00Z',
+    })
+
+    applyUserStatusSnapshot({
+      userId: 'user-4',
+      presence: 'away',
+      statusText: null,
+      statusEmoji: null,
+      statusExpiresAt: null,
+    })
+    expect(getCachedCustomStatus('user-4')).toBeNull()
+  })
 })

@@ -167,4 +167,91 @@ describe('auth logout session cleanup', () => {
     expect(store.logoutReason).toBe('logout_all')
     expect(replaceLocation).toHaveBeenCalledWith('/login')
   })
+
+  it('preserves omitted status fields and custom status on presence-only snapshots', async () => {
+    const { useAuthStore } = await import('./authStore')
+    const store = useAuthStore()
+    store.user = {
+      id: 'user-1',
+      username: 'alice',
+      presence: 'online',
+      status_text: 'In focus',
+      status_emoji: ':eyes:',
+      status_expires_at: null,
+      custom_status: { text: 'In focus', emoji: ':eyes:', expires_at: null },
+    } as never
+
+    store.syncUserStatusSnapshot({ status: 'away' })
+
+    expect(store.user?.presence).toBe('away')
+    expect(store.user?.status_text).toBe('In focus')
+    expect(store.user?.status_emoji).toBe(':eyes:')
+    expect(store.user?.status_expires_at).toBeNull()
+    expect(store.user?.custom_status).toEqual({
+      text: 'In focus',
+      emoji: ':eyes:',
+      expires_at: null,
+    })
+  })
+
+  it('clears status fields and custom status only for explicit null snapshot keys', async () => {
+    const { useAuthStore } = await import('./authStore')
+    const store = useAuthStore()
+    store.user = {
+      id: 'user-1',
+      username: 'alice',
+      presence: 'away',
+      status_text: 'Busy',
+      status_emoji: ':no_entry:',
+      status_expires_at: null,
+      custom_status: { text: 'Busy', emoji: ':no_entry:', expires_at: null },
+    } as never
+
+    store.syncUserStatusSnapshot({ status: 'dnd', text: null })
+
+    expect(store.user?.status_text).toBeNull()
+    expect(store.user?.status_emoji).toBe(':no_entry:')
+    expect(store.user?.custom_status).toEqual({
+      text: null,
+      emoji: ':no_entry:',
+      expires_at: null,
+    })
+
+    store.syncUserStatusSnapshot({
+      status: 'online',
+      text: null,
+      emoji: null,
+      expiresAt: null,
+    })
+
+    expect(store.user?.status_text).toBeNull()
+    expect(store.user?.status_emoji).toBeNull()
+    expect(store.user?.status_expires_at).toBeNull()
+    expect(store.user?.custom_status).toBeNull()
+  })
+
+  it('preserves an existing custom status object and expiry when custom fields are omitted', async () => {
+    const { useAuthStore } = await import('./authStore')
+    const store = useAuthStore()
+    const expiresAt = new Date(Date.now() + 60_000).toISOString()
+    store.user = {
+      id: 'user-1',
+      username: 'alice',
+      presence: 'online',
+      custom_status: {
+        text: 'Legacy status',
+        emoji: ':tada:',
+        expires_at: expiresAt,
+      },
+    } as never
+
+    store.syncUserStatusSnapshot({ presence: 'away' })
+
+    expect(store.user?.presence).toBe('away')
+    expect(store.user?.custom_status).toEqual({
+      text: 'Legacy status',
+      emoji: ':tada:',
+      expires_at: expiresAt,
+    })
+  })
 })

@@ -16,7 +16,7 @@ import { postsApi, type ChannelUnreadAt, type Post } from '../api/posts'
 import { v4Api } from '../api/client'
 import type { Channel } from '../api/channels'
 import { normalizeEntityId, normalizeIdsDeep } from '../utils/idCompat'
-import { applyUserStatusSnapshot } from './useUserSummary'
+import * as userSummary from './useUserSummary'
 import {
   MAX_RECONNECT_ATTEMPTS,
   WS_DISCONNECTED_TIMEOUT,
@@ -361,6 +361,10 @@ function normalizeWsReactionPayload(data: unknown): Record<string, unknown> | nu
   }
 }
 
+const asWsRecord = (value: unknown) =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
 function normalizeWsChannelType(value: unknown): Channel['channel_type'] {
   const raw = String(value || '').toLowerCase()
   if (raw === 'o' || raw === 'public') return 'public'
@@ -406,14 +410,38 @@ function normalizeWsChannelPayload(data: unknown): Channel | null {
   }
 }
 
-function normalizeWsPresence(value: unknown): PresenceStatus {
-  const raw = String(value || '').toLowerCase()
-  if (raw === 'online' || raw === 'away' || raw === 'dnd' || raw === 'offline') {
-    return raw
+function parseWsChannelUpdated(data: unknown): Channel | null {
+  try {
+    const payload = asWsRecord(typeof data === 'string' ? JSON.parse(data) : data)
+    const raw = payload && ('channel' in payload ? payload.channel : payload)
+    return normalizeWsChannelPayload(typeof raw === 'string' ? JSON.parse(raw) : raw)
+  } catch {
+    return null
   }
-  return 'offline'
 }
-
+function parseWsCustomStatusEvent(data: Record<string, unknown>) {
+  const text = typeof data.text === 'string' && data.text ? data.text : null
+  const emoji = typeof data.emoji === 'string' && data.emoji ? data.emoji : null
+  if (!text && !emoji) return null
+  const rawExpiry = data.expires_at
+  const expiresAt =
+    typeof rawExpiry === 'string' || typeof rawExpiry === 'number' ? rawExpiry : null
+  return { text, emoji, expiresAt }
+}
+function parseWsPresenceEntry(raw: unknown) {
+  const data = asWsRecord(raw)
+  const userId = normalizeUnreadId(data?.user_id)
+  const status = typeof data?.status === 'string' ? data.status.toLowerCase() : ''
+  if (!data || !userId || !/^(online|away|dnd|offline)$/.test(status)) return null
+  return { data, userId, status: status as PresenceStatus }
+}
+const resolveWsChannelId = (data: Record<string, unknown> | null, envelope: WsEnvelope) =>
+  normalizeUnreadId(data?.channel_id ?? envelope.channel_id ?? envelope.broadcast?.channel_id)
+function logWsLookupFailure(label: string, id: string, error: unknown) {
+  const status = (error as { status?: number } | null)?.status
+  return status === 403 || status === 404 ? log.debug(label, id) : log.warn(label, id, error)
+}
+type WsCustomStatus = NonNullable<ReturnType<typeof parseWsCustomStatusEvent>>
 /**
  * Validate an `activity_created` payload. The backend normally sends the full
  * snake_case ActivityResponse; it may also send a minimal fallback when the
@@ -467,15 +495,6 @@ function extractActivityReadIds(data: Record<string, unknown>): string[] {
   return [...ids]
 }
 
-// Raw status data from WebSocket
-interface RawStatusData {
-  user_id?: unknown
-  status?: unknown
-  text?: unknown
-  emoji?: unknown
-  expires_at?: unknown
-}
-
 // Raw unread data from WebSocket
 interface RawUnreadData {
   channel_id?: unknown
@@ -493,7 +512,90 @@ export function useWebSocket() {
   const activityStore = useActivityStore()
   const toast = useToast()
   const refreshes = new Map<string, Promise<void>>()
-
+  const channelHydrations = new Map<string, Promise<void>>()
+  const statusReconciles = new Map<string, Promise<void>>()
+  function applyFields(id: string, f: WsCustomStatus, status?: PresenceStatus) {
+    userSummary.applyUserStatusSnapshot({
+      userId: id,
+      ...(status ? { presence: status } : {}),
+      statusText: f.text,
+      statusEmoji: f.emoji,
+      statusExpiresAt: f.expiresAt,
+    })
+    if (normalizeUnreadId(authStore.user?.id) !== id) return
+    authStore.syncUserStatusSnapshot({
+      ...(status ? { status } : {}),
+      text: f.text,
+      emoji: f.emoji,
+      expiresAt: f.expiresAt,
+    })
+  }
+  function reconcileCustomStatus(userId: string): Promise<void> {
+    const existing = statusReconciles.get(userId)
+    if (existing) return existing
+    const promise = (async () => v4Api.get<unknown>(`/users/${userId}`))()
+      .then(({ data }): void => {
+        if (statusReconciles.get(userId) !== promise) return
+        const parsed = userSummary.parseV4UserCustomStatus?.(data)
+        if (parsed) applyFields(userId, parsed)
+        else log.warn('Ignoring malformed custom status reconcile', userId)
+      })
+      .catch(error => logWsLookupFailure('Custom status reconcile skipped', userId, error))
+      .finally(() => statusReconciles.get(userId) === promise && statusReconciles.delete(userId))
+    statusReconciles.set(userId, promise)
+    return promise
+  }
+  function handleStatusEntry(raw: unknown) {
+    const entry = parseWsPresenceEntry(raw)
+    if (!entry) return
+    const { data, userId, status } = entry
+    presenceStore.updatePresenceFromEvent(userId, status)
+    const fields = parseWsCustomStatusEvent(data)
+    if (fields) {
+      statusReconciles.delete(userId)
+      return applyFields(userId, fields, status)
+    }
+    userSummary.applyUserStatusSnapshot({ userId, presence: status })
+    const selfId = normalizeUnreadId(authStore.user?.id)
+    if (selfId === userId) authStore.syncUserStatusSnapshot({ status })
+    if (userSummary.getCachedCustomStatus?.(userId)) void reconcileCustomStatus(userId)
+  }
+  function mergeChannel(channel: Channel): Channel {
+    const existing = channelStore.channels.find(c => c.id === channel.id)
+    if (!existing) return channel
+    const { unreadCount = channel.unreadCount, mentionCount = channel.mentionCount } = existing
+    return { ...channel, unreadCount, mentionCount }
+  }
+  function upsertChannel(channel: Channel) {
+    const merged = mergeChannel(channel)
+    if (channelStore.channels.some(c => c.id === channel.id)) channelStore.updateChannel(merged)
+    else channelStore.addChannel(merged)
+  }
+  function hydrateChannel(channelId: string): Promise<void> {
+    const existing = channelHydrations.get(channelId)
+    if (existing) return existing
+    const load = (url: string) =>
+      (async () => v4Api.get<unknown>(url))().catch(error => {
+        logWsLookupFailure('Channel hydration skipped', channelId, error)
+        return null
+      })
+    const hydration = (async () => {
+      const [channelRes, memberRes] = await Promise.all([
+        load(`/channels/${channelId}`),
+        load(`/channels/${channelId}/members/me`),
+      ])
+      const member = asWsRecord(memberRes?.data)
+      if (normalizeUnreadId(member?.channel_id) !== channelId) {
+        if (memberRes) log.warn('Ignoring invalid channel membership payload', channelId)
+        return
+      }
+      const channel = normalizeWsChannelPayload(channelRes?.data)
+      if (channel) upsertChannel(channel)
+      else if (channelRes) log.warn('Ignoring malformed channel payload', channelId)
+    })().finally(() => channelHydrations.delete(channelId))
+    channelHydrations.set(channelId, hydration)
+    return hydration
+  }
   function refreshChannelMentions(channelId: string): Promise<void> {
     if (refreshes.has(channelId)) return refreshes.get(channelId)!
     const version = unreadStore.getMentionVersion(channelId)
@@ -590,31 +692,7 @@ export function useWebSocket() {
     }
 
     if (Array.isArray(dataObj.statuses)) {
-      dataObj.statuses.forEach((rawStatus: unknown) => {
-        const statusData = rawStatus as RawStatusData
-        const userId =
-          normalizeEntityId(statusData.user_id) ?? (statusData.user_id as string | undefined)
-        const status = normalizeWsPresence(statusData.status)
-        if (typeof userId === 'string' && userId) {
-          presenceStore.updatePresenceFromEvent(userId, status)
-          applyUserStatusSnapshot({
-            userId,
-            presence: status as PresenceStatus,
-            statusText: (statusData.text ?? null) as string | null,
-            statusEmoji: (statusData.emoji ?? null) as string | null,
-            statusExpiresAt: (statusData.expires_at ?? null) as string | number | null,
-          })
-
-          if (userId === authStore.user?.id) {
-            authStore.syncUserStatusSnapshot({
-              status: status as PresenceStatus,
-              text: (statusData.text ?? null) as string | null,
-              emoji: (statusData.emoji ?? null) as string | null,
-              expiresAt: (statusData.expires_at ?? null) as string | number | null,
-            })
-          }
-        }
-      })
+      dataObj.statuses.forEach(handleStatusEntry)
     }
   }
 
@@ -1056,47 +1134,37 @@ export function useWebSocket() {
         }
         break
 
-      case 'user_presence':
-        if (envelope.data && typeof envelope.data === 'object') {
-          const dataObj = envelope.data as Record<string, unknown>
-          presenceStore.updatePresenceFromEvent(
-            String(dataObj.user_id || ''),
-            String(dataObj.status || 'online') as PresenceStatus
-          )
-        }
+      case 'user_presence': {
+        const entry = parseWsPresenceEntry(envelope.data)
+        if (entry) presenceStore.updatePresenceFromEvent(entry.userId, entry.status)
         break
+      }
 
       case 'status_change':
-        if (envelope.data && typeof envelope.data === 'object') {
-          const dataObj = envelope.data as Record<string, unknown>
-          const userId = String(dataObj.user_id || '')
-          const status = String(dataObj.status || 'online')
-          presenceStore.updatePresenceFromEvent(userId, status as PresenceStatus)
-          applyUserStatusSnapshot({
-            userId,
-            presence: status as PresenceStatus,
-            statusText: (dataObj.text ?? null) as string | null,
-            statusEmoji: (dataObj.emoji ?? null) as string | null,
-            statusExpiresAt: (dataObj.expires_at ?? null) as string | number | null,
-          })
-
-          if (userId === authStore.user?.id) {
-            authStore.syncUserStatusSnapshot({
-              status: status as PresenceStatus,
-              text: (dataObj.text ?? null) as string | null,
-              emoji: (dataObj.emoji ?? null) as string | null,
-              expiresAt: (dataObj.expires_at ?? null) as string | number | null,
-            })
-          }
-        }
+        handleStatusEntry(envelope.data)
         break
 
-      case 'channel_created': {
-        if (envelope.data) {
-          const channel = normalizeWsChannelPayload(envelope.data)
-          if (channel) {
-            channelStore.addChannel(channel)
-          }
+      case 'channel_created':
+      case 'channel_restored':
+      case 'channel_deleted': {
+        const channelId = resolveWsChannelId(asWsRecord(envelope.data), envelope)
+        if (!channelId) break
+        if (envelope.event === 'channel_deleted') channelStore.removeChannel(channelId)
+        else void hydrateChannel(channelId)
+        break
+      }
+
+      case 'channel_updated': {
+        const channel = parseWsChannelUpdated(envelope.data)
+        if (channel) channelStore.updateChannel(mergeChannel(channel))
+        break
+      }
+      case 'user_added': {
+        const data = asWsRecord(envelope.data)
+        const selfId = normalizeUnreadId(authStore.user?.id)
+        const channelId = resolveWsChannelId(data, envelope)
+        if (selfId && channelId && normalizeUnreadId(data?.user_id) === selfId) {
+          void hydrateChannel(channelId)
         }
         break
       }

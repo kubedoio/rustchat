@@ -127,21 +127,18 @@ export const useAuthStore = defineStore('authStore', () => {
       user.value.presence = nextPresence
     }
 
-    const nextExpiresAt = (snapshot.expiresAt ?? snapshot.expires_at ?? null) as
-      string | number | null
-    user.value.status_text = snapshot.text ?? null
-    user.value.status_emoji = snapshot.emoji ?? null
-    user.value.status_expires_at = nextExpiresAt
-
-    if (snapshot.text || snapshot.emoji) {
-      user.value.custom_status = {
-        text: (snapshot.text ?? null) as string | null,
-        emoji: (snapshot.emoji ?? null) as string | null,
-        expires_at: nextExpiresAt,
-      }
-    } else {
-      user.value.custom_status = null
-    }
+    const u = user.value
+    const existing = u.custom_status
+    const { text: st, emoji: se, expiresAt: e1, expires_at: e2 } = snapshot
+    if (st !== undefined) u.status_text = st
+    if (se !== undefined) u.status_emoji = se
+    const exp = e1 !== undefined ? e1 : e2
+    if (exp !== undefined) u.status_expires_at = exp
+    const text = st !== undefined ? st : (u.status_text ?? existing?.text ?? null)
+    const emoji = se !== undefined ? se : (u.status_emoji ?? existing?.emoji ?? null)
+    const prevExp = existing?.expires_at ?? existing?.expiresAt ?? null
+    const nextExpiresAt = (exp !== undefined ? exp : prevExp) as string | number | null
+    u.custom_status = text || emoji ? { text, emoji, expires_at: nextExpiresAt } : null
 
     clearSelfStatusExpiryTimer()
     const expiryMs = scheduleStatusExpiry(statusExpiryTimers, 'self', nextExpiresAt, () => {
