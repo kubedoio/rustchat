@@ -234,8 +234,8 @@ function normalizeChannelForDisplay(c: any) {
 
   // Get unread counts from channel store
   const isCurrentChannel = channelStore.currentChannelId === c.id
-  const unreadCount = isCurrentChannel ? 0 : c.unreadCount || 0
-  const mentionCount = isCurrentChannel ? 0 : c.mentionCount || 0
+  const unreadCount = isCurrentChannel ? 0 : unreadStore.getChannelUnread(c.id)
+  const mentionCount = isCurrentChannel ? 0 : unreadStore.getChannelMentions(c.id)
 
   const channelType =
     channelTypeValue === 'direct'
@@ -275,28 +275,20 @@ function isUserAdmin(): boolean {
 
 async function markChannelAsRead(channelId: string) {
   try {
-    // Clear counts locally first (optimistic)
-    channelStore.clearCounts(channelId)
-    // Also call API
-    const { useUnreadStore } = await import('@/features/unreads/stores/unreadStore')
-    const store = useUnreadStore()
-    await store.markAsRead(channelId)
+    await unreadStore.markAsRead(channelId)
   } catch (error) {
     log.error('Failed to mark channel as read:', error)
   }
 }
 
 const hasAnyUnread = computed(() => {
-  return channelStore.channels.some(c => (c.unreadCount || 0) > 0)
+  return channelStore.channels.some(
+    c => c.id !== channelStore.currentChannelId && unreadStore.getChannelUnread(c.id) > 0
+  )
 })
 
 async function markAllAsRead() {
   try {
-    // Clear all counts in channel store
-    channelStore.channels.forEach(c => {
-      c.unreadCount = 0
-      c.mentionCount = 0
-    })
     // Call API
     await unreadStore.markAllAsRead()
   } catch (error) {

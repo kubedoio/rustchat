@@ -6,13 +6,14 @@ import { postToMessage } from '@/features/messages/stores/messageStore'
 import type { Message } from '@/features/messages/stores/messageStore'
 import { usePresenceStore } from '../features/presence'
 import type { PresenceStatus } from '../core/entities/User'
-import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
+import { normalizeUnreadId, toFinite, useUnreadStore } from '@/features/unreads/stores/unreadStore'
 import { useChannelStore } from '@/features/channels/stores/channelStore'
 import { notifyPerm, showDesktopNotification } from '@/features/notifications/notificationRuntime'
 import { useActivityStore } from '@/features/activity/stores/activityStore'
 import { transformActivity } from '@/features/activity/activityMapper'
 import { useToast } from './useToast'
 import { postsApi, type ChannelUnreadAt, type Post } from '../api/posts'
+import { v4Api } from '../api/client'
 import type { Channel } from '../api/channels'
 import { normalizeEntityId, normalizeIdsDeep } from '../utils/idCompat'
 import { applyUserStatusSnapshot } from './useUserSummary'
@@ -491,6 +492,24 @@ export function useWebSocket() {
   const channelStore = useChannelStore()
   const activityStore = useActivityStore()
   const toast = useToast()
+  const refreshes = new Map<string, Promise<void>>()
+
+  function refreshChannelMentions(channelId: string): Promise<void> {
+    if (refreshes.has(channelId)) return refreshes.get(channelId)!
+    const version = unreadStore.getMentionVersion(channelId)
+    const refresh = v4Api
+      .get<Record<string, unknown>>(`/channels/${channelId}/unread`)
+      .then(({ data }) => {
+        const mention = toFinite(data?.mention_count)
+        if (mention === undefined || unreadStore.getMentionVersion(channelId) !== version) return
+        if ((unreadStore.channelUnreads[channelId] || 0) <= 0) return
+        unreadStore.setChannelMentions(channelId, mention)
+      })
+      .catch(error => log.warn('Failed to refresh channel mention count', channelId, error))
+      .finally(() => refreshes.get(channelId) === refresh && refreshes.delete(channelId))
+    refreshes.set(channelId, refresh)
+    return refresh
+  }
 
   const refetchCurrent = () => {
     const channelId = channelStore.currentChannelId
@@ -561,26 +580,13 @@ export function useWebSocket() {
     }
 
     if (Array.isArray(dataObj.channel_unreads)) {
-      dataObj.channel_unreads.forEach((rawUnread: unknown) => {
-        const unreadData = rawUnread as RawUnreadData
-        const channelId =
-          normalizeEntityId(unreadData.channel_id) ?? (unreadData.channel_id as string | undefined)
-        if (
-          typeof channelId !== 'string' ||
-          !channelId ||
-          !/^[a-zA-Z0-9-]+$/.test(channelId) ||
-          channelId === '__proto__' ||
-          channelId === 'constructor' ||
-          channelId === 'prototype'
-        ) {
-          return
-        }
-
-        const unreadCount = Number(unreadData.msg_count ?? unreadData.unread_count ?? 0)
-        const mentionCount = Number(unreadData.mention_count ?? 0)
-        unreadStore.channelUnreads[channelId] = Number.isFinite(unreadCount) ? unreadCount : 0
-        unreadStore.channelMentions[channelId] = Number.isFinite(mentionCount) ? mentionCount : 0
-      })
+      refreshes.clear()
+      unreadStore.applySnapshot(dataObj.channel_unreads)
+      for (const u of dataObj.channel_unreads as Array<RawUnreadData | null>) {
+        const id = normalizeUnreadId(u?.channel_id)
+        const n = toFinite(u?.unread_count) ?? toFinite(u?.msg_count) ?? 0
+        if (id && n > 0 && toFinite(u?.mention_count) === undefined) void refreshChannelMentions(id)
+      }
     }
 
     if (Array.isArray(dataObj.statuses)) {
@@ -1095,6 +1101,14 @@ export function useWebSocket() {
         break
       }
 
+      case 'channel_viewed': {
+        const data = envelope.data as Record<string, unknown> | undefined
+        const channelId = normalizeUnreadId(data?.channel_id)
+        if (channelId) refreshes.delete(channelId)
+        if (channelId) unreadStore.clearChannelUnread(channelId)
+        break
+      }
+
       case 'activity_created': {
         const activityPayload = normalizeWsActivityPayload(envelope.data)
         if (activityPayload) {
@@ -1126,17 +1140,27 @@ export function useWebSocket() {
       }
 
       case 'unread_counts_updated': {
-        if (envelope.data) {
-          unreadStore.handleUnreadUpdate(
-            envelope.data as { channel_id: string; team_id: string; unread_count: number }
-          )
-        }
+        if (!envelope.data || typeof envelope.data !== 'object') break
+        const data = envelope.data as Record<string, unknown>
+        const channelId = normalizeUnreadId(data.channel_id)
+        const unread = toFinite(data.unread_count) ?? toFinite(data.msg_count)
+        if (!channelId || unread === undefined) break
+        const mention = toFinite(data.mention_count)
+        refreshes.delete(channelId)
+        unreadStore.handleUnreadUpdate({
+          channel_id: channelId,
+          team_id: normalizeUnreadId(data.team_id) ?? '',
+          unread_count: unread,
+          ...(mention !== undefined ? { mention_count: mention } : {}),
+        })
+        if (mention === undefined && unread > 0) void refreshChannelMentions(channelId)
         break
       }
 
       case 'post_unread': {
         if (envelope.data) {
           const payload = normalizeIdsDeep(envelope.data) as ChannelUnreadAt
+          refreshes.delete(normalizeUnreadId(payload.channel_id) ?? '')
           unreadStore.applyPostUnread(payload)
         }
         break

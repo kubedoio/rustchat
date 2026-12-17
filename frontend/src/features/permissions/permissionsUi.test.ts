@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
     getTeamUnreadCount: vi.fn(() => 0),
     markAsRead: vi.fn(),
     markAsUnread: vi.fn(),
+    channelUnreads: {} as Record<string, number>,
+    channelMentions: {} as Record<string, number>,
   },
   channelStore: {
     updateChannel: vi.fn(),
