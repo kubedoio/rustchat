@@ -121,6 +121,16 @@ pub async fn delete_json(app: &TestApp, token: &str, path: &str) -> (StatusCode,
     http_json(app, token, Method::DELETE, path, None).await
 }
 
+/// DELETE with a JSON body (for routes such as device detach that require one).
+pub async fn delete_json_with_body(
+    app: &TestApp,
+    token: &str,
+    path: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    http_json(app, token, Method::DELETE, path, Some(body)).await
+}
+
 pub struct WsClient {
     ws: WsStream,
 }

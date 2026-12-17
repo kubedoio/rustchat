@@ -88,6 +88,69 @@ impl ApnsServer {
     }
 }
 
+/// Build the APNS VoIP payload JSON.
+///
+/// Pure payload construction so the wire shape can be unit-tested without
+/// Apple credentials or network access.
+pub(crate) fn build_voip_payload(payload: &ApnsVoipPayload) -> serde_json::Value {
+    // This format is required for CallKit integration.
+    serde_json::json!({
+        "aps": {
+            "alert": {
+                "title": &payload.caller_name,
+                "body": "Incoming call"
+            },
+            "sound": "calls_ringtone.caf",
+            "badge": 1,
+            "content-available": 1,
+            "mutable-content": 1
+        },
+        // Custom data for the app
+        "data": {
+            "type": "call",
+            "call_uuid": &payload.call_uuid,
+            "caller_name": &payload.caller_name,
+            "channel_id": &payload.channel_id,
+            "server_url": &payload.server_url,
+            "has_video": payload.has_video,
+            "is_voip": true
+        }
+    })
+}
+
+/// Build the standard APNS alert payload JSON.
+pub(crate) fn build_message_payload(payload: &ApnsMessagePayload) -> serde_json::Value {
+    let mut apns_payload = serde_json::json!({
+        "aps": {
+            "alert": {
+                "title": &payload.title,
+                "body": &payload.body
+            },
+            "sound": "default",
+            "badge": 1,
+            "content-available": 1,
+            "mutable-content": 1
+        },
+        "type": &payload.notification_type,
+        "version": "2",
+        "channel_id": &payload.channel_id,
+        "post_id": &payload.post_id,
+        "server_url": &payload.server_url,
+    });
+
+    if let Some(sub_type) = &payload.sub_type {
+        apns_payload["sub_type"] = serde_json::Value::String(sub_type.clone());
+    }
+    if let Some(sender_name) = &payload.sender_name {
+        apns_payload["sender_name"] = serde_json::Value::String(sender_name.clone());
+    }
+    if let Some(is_crt_enabled) = payload.is_crt_enabled {
+        apns_payload["is_crt_enabled"] = serde_json::Value::Bool(is_crt_enabled);
+    }
+
+    apns_payload
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ApnsError {
     #[error("Certificate/Key error: {0}")]
@@ -184,29 +247,7 @@ impl ApnsClient {
         );
 
         // Build the APNS payload
-        // This format is required for CallKit integration
-        let apns_payload = serde_json::json!({
-            "aps": {
-                "alert": {
-                    "title": payload.caller_name,
-                    "body": "Incoming call"
-                },
-                "sound": "calls_ringtone.caf",
-                "badge": 1,
-                "content-available": 1,
-                "mutable-content": 1
-            },
-            // Custom data for the app
-            "data": {
-                "type": "call",
-                "call_uuid": payload.call_uuid,
-                "caller_name": payload.caller_name,
-                "channel_id": payload.channel_id,
-                "server_url": payload.server_url,
-                "has_video": payload.has_video,
-                "is_voip": true
-            }
-        });
+        let apns_payload = build_voip_payload(&payload);
 
         // Send the request with JWT authentication (refreshed on demand)
         let auth_token = self.valid_auth_token().await?;
@@ -252,33 +293,7 @@ impl ApnsClient {
             payload.device_token
         );
 
-        let mut apns_payload = serde_json::json!({
-            "aps": {
-                "alert": {
-                    "title": payload.title,
-                    "body": payload.body
-                },
-                "sound": "default",
-                "badge": 1,
-                "content-available": 1,
-                "mutable-content": 1
-            },
-            "type": payload.notification_type,
-            "version": "2",
-            "channel_id": payload.channel_id,
-            "post_id": payload.post_id,
-            "server_url": payload.server_url,
-        });
-
-        if let Some(sub_type) = payload.sub_type {
-            apns_payload["sub_type"] = serde_json::Value::String(sub_type);
-        }
-        if let Some(sender_name) = payload.sender_name {
-            apns_payload["sender_name"] = serde_json::Value::String(sender_name);
-        }
-        if let Some(is_crt_enabled) = payload.is_crt_enabled {
-            apns_payload["is_crt_enabled"] = serde_json::Value::Bool(is_crt_enabled);
-        }
+        let apns_payload = build_message_payload(&payload);
 
         let auth_token = self.valid_auth_token().await?;
         let response = self
@@ -391,6 +406,99 @@ mod tests {
             build_alert_topic("com.rustchat.app.voip"),
             "com.rustchat.app"
         );
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    fn voip_payload() -> ApnsVoipPayload {
+        ApnsVoipPayload {
+            topic: "com.rustchat.app.voip".to_string(),
+            device_token: "device-token".to_string(),
+            call_uuid: "call-uuid-123".to_string(),
+            caller_name: "Alice".to_string(),
+            channel_id: "channel-encoded-id".to_string(),
+            server_url: "https://chat.example.test".to_string(),
+            handle_type: "generic".to_string(),
+            has_video: true,
+        }
+    }
+
+    fn message_payload() -> ApnsMessagePayload {
+        ApnsMessagePayload {
+            topic: "com.rustchat.app".to_string(),
+            device_token: "device-token".to_string(),
+            title: "Alice in Town".to_string(),
+            body: "Hello".to_string(),
+            channel_id: "channel-encoded-id".to_string(),
+            post_id: "post-encoded-id".to_string(),
+            server_url: "https://chat.example.test".to_string(),
+            notification_type: "message".to_string(),
+            sub_type: None,
+            sender_name: None,
+            is_crt_enabled: None,
+        }
+    }
+
+    #[test]
+    fn voip_payload_shape() {
+        let payload = build_voip_payload(&voip_payload());
+        let aps = &payload["aps"];
+        assert_eq!(aps["alert"]["title"], "Alice");
+        assert_eq!(aps["alert"]["body"], "Incoming call");
+        assert_eq!(aps["sound"], "calls_ringtone.caf");
+        assert_eq!(aps["badge"], 1);
+        assert_eq!(aps["content-available"], 1);
+        assert_eq!(aps["mutable-content"], 1);
+
+        let data = &payload["data"];
+        assert_eq!(data["type"], "call");
+        assert_eq!(data["call_uuid"], "call-uuid-123");
+        assert_eq!(data["caller_name"], "Alice");
+        assert_eq!(data["channel_id"], "channel-encoded-id");
+        assert_eq!(data["server_url"], "https://chat.example.test");
+        assert_eq!(data["has_video"], true);
+        assert_eq!(data["is_voip"], true);
+        assert!(payload.get("version").is_none());
+    }
+
+    #[test]
+    fn message_payload_shape_without_optional_fields() {
+        let payload = build_message_payload(&message_payload());
+        let aps = &payload["aps"];
+        assert_eq!(aps["alert"]["title"], "Alice in Town");
+        assert_eq!(aps["alert"]["body"], "Hello");
+        assert_eq!(aps["sound"], "default");
+        assert_eq!(aps["badge"], 1);
+        assert_eq!(aps["content-available"], 1);
+        assert_eq!(aps["mutable-content"], 1);
+
+        assert_eq!(payload["type"], "message");
+        assert_eq!(payload["version"], "2");
+        assert_eq!(payload["channel_id"], "channel-encoded-id");
+        assert_eq!(payload["post_id"], "post-encoded-id");
+        assert_eq!(payload["server_url"], "https://chat.example.test");
+        assert!(payload.get("sub_type").is_none());
+        assert!(payload.get("sender_name").is_none());
+        assert!(payload.get("is_crt_enabled").is_none());
+        assert!(payload.get("data").is_none());
+    }
+
+    #[test]
+    fn message_payload_includes_present_optional_fields() {
+        let mut payload = message_payload();
+        payload.sub_type = Some("calls".to_string());
+        payload.sender_name = Some("Alice".to_string());
+        payload.is_crt_enabled = Some(false);
+
+        let built = build_message_payload(&payload);
+        assert_eq!(built["sub_type"], "calls");
+        assert_eq!(built["sender_name"], "Alice");
+        assert_eq!(built["is_crt_enabled"], false);
+        assert!(built.get("is_crt_enabled").is_some());
+        assert_eq!(built["version"], "2");
     }
 }
 
