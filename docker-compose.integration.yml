@@ -2,6 +2,7 @@ services:
   test-postgres:
     image: quay.io/enterprisedb/postgresql:16@sha256:e5aae5376a8e9a2a1f29044076a05726f2cd501a7aab884fd6b24c17ca3ff94a
     container_name: rustchat-test-postgres
+    shm_size: '2gb'
     environment:
       POSTGRES_USER: rustchat
       POSTGRES_PASSWORD: rustchat

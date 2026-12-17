@@ -37,12 +37,19 @@ pub fn fixture(file: &str, key: &str) -> Value {
     let raw = match file {
         "auth.json" => include_str!("../fixtures/mobile/auth.json"),
         "mobile.json" => include_str!("../fixtures/mobile/mobile.json"),
-        "posts.json" => include_str!("../fixtures/mobile/posts.json"),
-        "interactions.json" => include_str!("../fixtures/mobile/interactions.json"),
-        "reconnect.json" => include_str!("../fixtures/mobile/reconnect.json"),
+        "posts.json" | "interactions.json" | "reconnect.json" => {
+            include_str!("../fixtures/mobile/journeys.json")
+        }
         other => panic!("unknown mobile fixture file {other}"),
     };
     let root: Value = serde_json::from_str(raw).expect("fixture file is valid JSON");
+    let root = match file {
+        "posts.json" => root.get("posts"),
+        "interactions.json" => root.get("interactions"),
+        "reconnect.json" => root.get("reconnect"),
+        _ => Some(&root),
+    }
+    .unwrap_or_else(|| panic!("fixture {file} has no section"));
     root.get(key)
         .unwrap_or_else(|| panic!("fixture {file} has no key {key}"))
         .clone()
