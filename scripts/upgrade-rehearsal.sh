@@ -174,6 +174,7 @@ start_dependencies() {
     -e POSTGRES_USER=rustchat \
     -e "POSTGRES_PASSWORD=${PG_PASSWORD}" \
     -e POSTGRES_DB=rustchat \
+    -e LANG=en_US.utf8 \
     -p "127.0.0.1:${PG_PORT}:5432" \
     "${PG_IMAGE}" >/dev/null
   docker run -d --name "${REDIS_CONTAINER}" --network "${NETWORK}" \

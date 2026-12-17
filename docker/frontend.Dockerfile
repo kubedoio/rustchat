@@ -12,12 +12,16 @@ COPY . .
 RUN npm run build
 
 # Production stage
-FROM mirror.gcr.io/openresty/openresty:alpine@sha256:99b32fe3e411c98033114dd471440fb702992d0953ce8b6e6b5c016285ac2ab9
+FROM public.ecr.aws/docker/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Pick up patched Alpine packages (OpenSSL, expat, libxml2, brotli, ...) so the
 # published image stays clear of the image scan barrier in
 # docker-build-push.yml even when the pinned index is older than the fixes.
-RUN apk upgrade --no-cache
+RUN apk upgrade --no-cache && \
+    apk add --no-cache \
+      ca-certificates \
+      openresty \
+      wget
 
 # Create a dedicated non-root user and group for running the frontend server.
 RUN addgroup -S rustchat && adduser -S rustchat -G rustchat
@@ -31,7 +35,7 @@ RUN mkdir -p /var/log/nginx /tmp/nginx /usr/share/nginx/html && \
 COPY --from=builder --chown=rustchat:rustchat /app/dist /usr/share/nginx/html
 
 # Copy the complete nginx main configuration (includes listen 8080 and pid /tmp/nginx.pid).
-COPY --chown=rustchat:rustchat nginx.conf /usr/local/openresty/nginx/conf/nginx.conf
+COPY --chown=rustchat:rustchat nginx.conf /etc/nginx/nginx.conf
 
 EXPOSE 8080
 
@@ -40,4 +44,4 @@ USER rustchat
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/ || exit 1
 
-CMD ["/usr/local/openresty/bin/openresty", "-g", "daemon off;"]
+CMD ["/usr/sbin/nginx", "-g", "daemon off;"]

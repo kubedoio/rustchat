@@ -100,7 +100,13 @@ async fn mm_login_and_features() {
         .await
         .unwrap();
     let prefs: serde_json::Value = pref_get.json().await.unwrap();
-    assert_eq!(prefs[0]["value"], "dark");
+    let theme = prefs
+        .as_array()
+        .expect("preferences array")
+        .iter()
+        .find(|pref| pref["category"] == "display" && pref["name"] == "theme")
+        .expect("updated display theme preference");
+    assert_eq!(theme["value"], "dark");
 
     // --- Status ---
     let status_put = app

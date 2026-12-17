@@ -145,7 +145,11 @@ services:
 
   postgres:
     # Pinned by version tag and immutable digest; bump both together.
-    image: mirror.gcr.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    # Keep the upstream pgvector image for existing postgres_data volumes:
+    # it uses PGDATA=/var/lib/postgresql/data and uid 999, unlike the Quay
+    # EnterpriseDB image used by ephemeral CI/test stacks (PGDATA subdir,
+    # uid 26). Switching vendors here would orphan existing data volumes.
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     restart: always
     environment:
       POSTGRES_USER: rustchat

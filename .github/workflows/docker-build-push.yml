@@ -14,8 +14,8 @@ name: Docker Build and Push
 # build emulated for arm64 exceeded 120 minutes). Native arm64 runners build
 # at native speed (~30 minutes), well within budget.
 #
-# QEMU is still set up for platforms that have no native hosted runner, so
-# exotic platforms remain buildable (slowly) via the caller's runner.
+# Only native platforms (linux/amd64 and linux/arm64) are accepted; the prepare
+# job fails closed on other platforms so no QEMU/binfmt image has to be pulled.
 
 on:
   workflow_call:
@@ -57,7 +57,7 @@ on:
         type: number
         default: 90
       runner:
-        description: 'Runner label for linux/amd64 (and any emulated platform)'
+        description: 'Runner label for linux/amd64 builds (linux/arm64 uses ubuntu-24.04-arm)'
         type: string
         default: 'ubuntu-latest'
       platforms:
@@ -137,12 +137,20 @@ jobs:
           DEFAULT_RUNNER: ${{ inputs.runner }}
         run: |
           set -euo pipefail
+          unsupported=$(jq -rn --arg platforms "$PLATFORMS" '
+            [$platforms | split(",") | .[] | gsub("^ +| +$"; "")
+             | select(length > 0)
+             | select(. != "linux/amd64" and . != "linux/arm64")]
+            | join(", ")')
+          if [[ -n "${unsupported}" ]]; then
+            echo "ERROR: unsupported platform(s): ${unsupported}; only native linux/amd64 and linux/arm64 builds are supported" >&2
+            exit 1
+          fi
           # Cross product of the three services with the requested platforms.
-          # Each platform maps to a native runner where one exists:
+          # Each platform maps to a native runner:
           #   linux/arm64  -> ubuntu-24.04-arm (free arm64 hosted runner,
           #                   public repositories only)
-          #   everything else -> the caller's runner (QEMU only if the
-          #                   platform has no native runner of its own)
+          #   linux/amd64  -> the caller's runner
           # jq -c emits compact single-line JSON: GITHUB_OUTPUT values must
           # not span lines without heredoc delimiters.
           matrix=$(jq -cn \
@@ -161,8 +169,7 @@ jobs:
                 | $s + {
                     platform: $p,
                     platform_id: ($p | gsub("/"; "_")),
-                    runner: (if $arch == "arm64" then "ubuntu-24.04-arm" else $default_runner end),
-                    qemu: (($arch != "arm64") and ($arch != "amd64"))
+                    runner: (if $arch == "arm64" then "ubuntu-24.04-arm" else $default_runner end)
                   }
               ]')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -190,17 +197,10 @@ jobs:
           # A manual backfill builds the requested commit, not the workflow ref.
           ref: ${{ inputs.source_sha || github.sha }}
 
-      # Only needed for platforms without a native hosted runner (see prepare).
-      - name: Set up QEMU
-        if: ${{ matrix.qemu }}
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-        with:
-          image: mirror.gcr.io/tonistiigi/binfmt:latest
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          driver-opts: image=quay.io/opendevmirror/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Log in to the Container registry
         if: ${{ inputs.push }}
@@ -420,7 +420,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          driver-opts: image=quay.io/opendevmirror/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Log in to the Container registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0

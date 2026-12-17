@@ -143,8 +143,8 @@ for svc in "${BASE_SERVICES[@]}"; do
   actual="$(service_image "${svc}")"
   case "${svc}" in
     postgres)
-      expected_pattern='^mirror\.gcr\.io/pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$'
-      expected_desc='mirror.gcr.io/pgvector/pgvector:pg16@sha256:<64 hex>'
+      expected_pattern='^pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$'
+      expected_desc='pgvector/pgvector:pg16@sha256:<64 hex>'
       ;;
     redis)
       expected_pattern='^public\.ecr\.aws/docker/library/redis:7-alpine@sha256:[0-9a-f]{64}$'

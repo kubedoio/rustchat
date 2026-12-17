@@ -125,8 +125,9 @@ note() { echo "backup-restore-check: $*"; }
 # ---------------------------------------------------------------------------
 # Pinned object-storage client (only used with --with-objects).
 # ---------------------------------------------------------------------------
-# The check runs inside the mirror.gcr.io/pgvector/pgvector:pg16 client container, which has
-# no mc on PATH, so the client is downloaded into this run's temp directory and
+# The check runs inside a pinned PostgreSQL 16 client container (Quay EDB in CI,
+# upstream pgvector in operations docs), which has no mc on PATH, so the client
+# is downloaded into this run's temp directory and
 # verified against a hard-coded sha256 before use. The minio/mc project is
 # archived (dl.min.io returns 410); the last community release is still
 # published as a GitHub release asset, which is what is pinned here.
@@ -147,8 +148,9 @@ download_file() {
   elif command -v wget >/dev/null 2>&1; then
     wget -q -O "${dest}" "${url}"
   elif [[ "$(id -u)" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
-    # The postgres client image does not ship curl or wget; install a
-    # downloader inside this throwaway container only. Fail closed otherwise.
+    # Fallback for minimal Debian-based client images without curl or
+    # wget: install a downloader inside this throwaway container only.
+    # Fail closed otherwise.
     note "installing curl in the client container (no downloader on PATH)"
     apt-get update -qq >/dev/null
     apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
@@ -527,7 +529,38 @@ note "restored dump into a fresh database"
 # checksums and referential integrity are all captured by collect_facts; the
 # source and restored inventories must match verbatim.
 collect_facts "${DST_DB}" > "${WORK_DIR}/facts_restored.txt"
-if ! diff -u "${WORK_DIR}/facts_source.txt" "${WORK_DIR}/facts_restored.txt" > "${WORK_DIR}/facts.diff"; then
+
+# Compare source and restored inventory. The pinned Quay EDB client image
+# does not ship diffutils, so use awk to emit a line-by-line report and fail
+# closed on any difference (or if awk cannot read either file).
+compare_facts() {
+  local source="$1" restored="$2" report="$3"
+  awk '
+    FILENAME == ARGV[1] {
+      expected[FNR] = $0
+      count = FNR
+      next
+    }
+    {
+      seen = FNR
+      if (FNR > count) {
+        printf "+%s\n", $0
+        different = 1
+      } else if ($0 != expected[FNR]) {
+        printf "-%s\n+%s\n", expected[FNR], $0
+        different = 1
+      }
+    }
+    END {
+      for (i = seen + 1; i <= count; i++) {
+        printf "-%s\n", expected[i]
+        different = 1
+      }
+      exit (different ? 1 : 0)
+    }
+  ' "${source}" "${restored}" > "${report}"
+}
+if ! compare_facts "${WORK_DIR}/facts_source.txt" "${WORK_DIR}/facts_restored.txt" "${WORK_DIR}/facts.diff"; then
   sed -n '1,60p' "${WORK_DIR}/facts.diff" >&2
   fail "restored database differs from the source (see diff above)"
 fi

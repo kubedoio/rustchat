@@ -168,7 +168,7 @@ jobs:
 
       - name: Pull Docker images with retry
         run: |
-          for image in mirror.gcr.io/pgvector/pgvector:pg16 public.ecr.aws/docker/library/redis:7 ghcr.io/rustfs/rustfs:latest; do
+          for image in quay.io/enterprisedb/postgresql:16@sha256:e5aae5376a8e9a2a1f29044076a05726f2cd501a7aab884fd6b24c17ca3ff94a public.ecr.aws/docker/library/redis:7 ghcr.io/rustfs/rustfs:latest; do
             for i in 1 2 3; do
               echo "Pulling $image (attempt $i)..."
               if docker pull "$image"; then
@@ -184,12 +184,13 @@ jobs:
             -e POSTGRES_USER=rustchat \
             -e POSTGRES_PASSWORD=rustchat \
             -e POSTGRES_DB=rustchat \
+            -e LANG=en_US.utf8 \
             -p 5433:5432 \
             --health-cmd pg_isready \
             --health-interval 10s \
             --health-timeout 5s \
             --health-retries 5 \
-            mirror.gcr.io/pgvector/pgvector:pg16
+            quay.io/enterprisedb/postgresql:16@sha256:e5aae5376a8e9a2a1f29044076a05726f2cd501a7aab884fd6b24c17ca3ff94a
           docker run -d --name rustchat-ci-redis \
             -p 6380:6379 \
             --health-cmd "redis-cli ping" \
@@ -467,7 +468,10 @@ jobs:
         run: docker build -f docker/backend.Dockerfile --target ci-validate backend/
 
       - name: Dry-run frontend Docker build
-        run: docker build -f docker/frontend.Dockerfile frontend/
+        run: docker build -t rustchat-frontend:ci -f docker/frontend.Dockerfile frontend/
+
+      - name: Verify frontend nginx configuration
+        run: docker run --rm --add-host backend:127.0.0.1 rustchat-frontend:ci /usr/sbin/nginx -t
 
       - name: Dry-run push-proxy Docker build
         run: docker build -f push-proxy/Dockerfile push-proxy/
@@ -743,11 +747,14 @@ jobs:
 
     services:
       postgres:
-        image: mirror.gcr.io/pgvector/pgvector:pg16
+        image: quay.io/enterprisedb/postgresql:16@sha256:e5aae5376a8e9a2a1f29044076a05726f2cd501a7aab884fd6b24c17ca3ff94a
         env:
           # Trust auth for the throwaway CI database: no credentials exist
           # to leak (the service is only reachable from the job runner).
           POSTGRES_HOST_AUTH_METHOD: trust
+          # The Quay EDB image has no default LANG; without this initdb creates
+          # a SQL_ASCII cluster whose varchar lengths count bytes, not chars.
+          LANG: en_US.utf8
         ports:
           - 5433:5432
         options: >-
@@ -783,11 +790,14 @@ jobs:
 
     services:
       postgres:
-        image: mirror.gcr.io/pgvector/pgvector:pg16
+        image: quay.io/enterprisedb/postgresql:16@sha256:e5aae5376a8e9a2a1f29044076a05726f2cd501a7aab884fd6b24c17ca3ff94a
         env:
           # Trust auth for the throwaway CI database: no credentials exist
           # to leak (the service is only reachable from the job runner).
           POSTGRES_HOST_AUTH_METHOD: trust
+          # The Quay EDB image has no default LANG; without this initdb creates
+          # a SQL_ASCII cluster whose varchar lengths count bytes, not chars.
+          LANG: en_US.utf8
         ports:
           - 5433:5432
         options: >-
@@ -839,7 +849,7 @@ jobs:
             -e RUSTCHAT_S3_ENDPOINT -e RUSTCHAT_S3_BUCKET \
             -e RUSTCHAT_S3_ACCESS_KEY -e RUSTCHAT_S3_SECRET_KEY \
             --entrypoint bash \
-            mirror.gcr.io/pgvector/pgvector:pg16 scripts/backup-restore-check.sh --with-objects
+            quay.io/enterprisedb/postgresql:16@sha256:e5aae5376a8e9a2a1f29044076a05726f2cd501a7aab884fd6b24c17ca3ff94a scripts/backup-restore-check.sh --with-objects
 
   # Upgrade/rollback rehearsal (E5-T4). Path-filtered evidence, not a
   # `CI Complete` member: it builds the HEAD backend image and runs a real
@@ -891,9 +901,30 @@ jobs:
             -t "${RUSTCHAT_IMAGE_PREFIX}-backend:${RUSTCHAT_VERSION}" \
             backend/
 
+      # docker-compose.prod.yml keeps the upstream pgvector image so existing
+      # persistent postgres_data volumes stay compatible (PGDATA layout and
+      # uid). The rehearsal is ephemeral, so swap in the digest-pinned Quay
+      # PostgreSQL 16 + pgvector image to avoid Docker Hub pulls on runners.
+      - name: Stage rehearsal dependency Compose file
+        env:
+          UPGRADE_COMPOSE: ${{ runner.temp }}/docker-compose.upgrade.yml
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          source = Path("docker-compose.prod.yml").read_text()
+          old = "    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
+          new = "    image: quay.io/enterprisedb/postgresql:16@sha256:e5aae5376a8e9a2a1f29044076a05726f2cd501a7aab884fd6b24c17ca3ff94a"
+          if source.count(old) != 1:
+              raise SystemExit("expected exactly one pinned postgres image in docker-compose.prod.yml")
+          Path(os.environ["UPGRADE_COMPOSE"]).write_text(source.replace(old, new))
+          PY
+
       - name: Run upgrade and rollback rehearsal
         env:
           RUSTCHAT_UPGRADE_WORKDIR: ${{ runner.temp }}/upgrade-rehearsal
+          RUSTCHAT_UPGRADE_COMPOSE_FILE: ${{ runner.temp }}/docker-compose.upgrade.yml
         run: bash scripts/upgrade-rehearsal.sh
 
       - name: Upload rehearsal evidence

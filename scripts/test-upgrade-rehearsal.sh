@@ -341,6 +341,11 @@ if grep -Fq "docker image inspect upgrade-rehearsal-backend:0.0.0-head" "${CLEAN
 else
   bad "clean rehearsal uses the locally built target image"
 fi
+if grep -Eq '^docker run -d --name rustchat-upgrade-[^ ]+-pg .* -e LANG=en_US\.utf8 ' "${CLEAN_DOCKER_LOG}" 2>/dev/null; then
+  ok "clean rehearsal initializes Postgres with a UTF8 locale"
+else
+  bad "clean rehearsal initializes Postgres with a UTF8 locale"
+fi
 
 # ---------- Generated secrets avoid the published backend's weak patterns ----------
 
@@ -471,7 +476,7 @@ fi
 # ---------- Compose pinning ----------
 
 DIGESTLESS_COMPOSE="${TMP}/digestless-compose.yml"
-sed -E 's#(mirror.gcr.io/pgvector/pgvector:pg16)@sha256:[0-9a-f]+#\1#' \
+sed -E 's#(pgvector/pgvector:pg16)@sha256:[0-9a-f]+#\1#' \
   "${SCRIPT_DIR}/../docker-compose.prod.yml" >"${DIGESTLESS_COMPOSE}"
 run_case 1 "a digest-less dependency image fails closed" "${ALL_STUBS}" \
   RUSTCHAT_UPGRADE_COMPOSE_FILE="${DIGESTLESS_COMPOSE}"
