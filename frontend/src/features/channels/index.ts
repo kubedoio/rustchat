@@ -11,7 +11,6 @@ export { channelService } from './services/channelService'
 export { channelRepository } from './repositories/channelRepository'
 
 // Handlers
-export { handleChannelWebSocketEvent } from './handlers/channelSocketHandlers'
 
 // Types
 export type { CreateChannelRequest, ChannelUnreadCounts } from './repositories/channelRepository'
