@@ -1,0 +1,96 @@
+{
+  "post_create_request": {
+    "channel_id": "__CHANNEL_ID__",
+    "message": "__MESSAGE__"
+  },
+  "post_patch_request": {
+    "message": "__MESSAGE__"
+  },
+  "post_response": {
+    "id": "01234567890123456789012345",
+    "create_at": 1700000000000,
+    "update_at": 1700000000000,
+    "delete_at": 0,
+    "edit_at": 0,
+    "user_id": "01234567890123456789012345",
+    "channel_id": "01234567890123456789012345",
+    "root_id": "",
+    "original_id": "",
+    "message": "Post message",
+    "type": "",
+    "props": {},
+    "hashtags": "",
+    "file_ids": [],
+    "pending_post_id": "",
+    "is_pinned": false,
+    "is_bot": false
+  },
+  "post_list_response": {
+    "order": ["01234567890123456789012345"],
+    "posts": {},
+    "next_post_id": "",
+    "prev_post_id": ""
+  },
+  "post_delete_response": {
+    "status": "OK",
+    "id": "01234567890123456789012345"
+  },
+  "status_ok_response": {
+    "status": "OK"
+  },
+  "reaction_request": {
+    "user_id": "__USER_ID__",
+    "post_id": "__POST_ID__",
+    "emoji_name": "thumbsup"
+  },
+  "reaction_response": {
+    "user_id": "01234567890123456789012345",
+    "post_id": "01234567890123456789012345",
+    "emoji_name": "thumbsup",
+    "create_at": 1700000000000,
+    "update_at": 1700000000000,
+    "delete_at": 0,
+    "channel_id": "01234567890123456789012345",
+    "remote_id": ""
+  },
+  "file_info_response": {
+    "id": "01234567890123456789012345",
+    "user_id": "01234567890123456789012345",
+    "post_id": "",
+    "channel_id": "01234567890123456789012345",
+    "create_at": 1700000000000,
+    "update_at": 1700000000000,
+    "delete_at": 0,
+    "name": "image.png",
+    "extension": "png",
+    "size": 123,
+    "mime_type": "image/png",
+    "width": 2,
+    "height": 3,
+    "has_preview_image": true
+  },
+  "file_upload_response": {
+    "file_infos": [
+      {
+        "id": "01234567890123456789012345",
+        "user_id": "01234567890123456789012345",
+        "post_id": "",
+        "channel_id": "01234567890123456789012345",
+        "create_at": 1700000000000,
+        "update_at": 1700000000000,
+        "delete_at": 0,
+        "name": "image.png",
+        "extension": "png",
+        "size": 123,
+        "mime_type": "image/png",
+        "width": 2,
+        "height": 3,
+        "has_preview_image": true
+      }
+    ],
+    "client_ids": []
+  },
+  "file_link_response": {
+    "link": "/api/v4/files/01234567890123456789012345"
+  }
+}

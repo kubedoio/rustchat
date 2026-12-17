@@ -37,6 +37,9 @@ pub fn fixture(file: &str, key: &str) -> Value {
     let raw = match file {
         "auth.json" => include_str!("../fixtures/mobile/auth.json"),
         "mobile.json" => include_str!("../fixtures/mobile/mobile.json"),
+        "posts.json" => include_str!("../fixtures/mobile/posts.json"),
+        "interactions.json" => include_str!("../fixtures/mobile/interactions.json"),
+        "reconnect.json" => include_str!("../fixtures/mobile/reconnect.json"),
         other => panic!("unknown mobile fixture file {other}"),
     };
     let root: Value = serde_json::from_str(raw).expect("fixture file is valid JSON");
