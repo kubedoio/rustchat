@@ -46,6 +46,38 @@ interface LiveUserStatusUpdate {
   statusExpiresAt?: string | number | null
 }
 
+export interface UserCustomStatusFields {
+  text: string | null
+  emoji: string | null
+  expiresAt: string | number | null
+}
+
+const EMPTY_CUSTOM_STATUS: UserCustomStatusFields = { text: null, emoji: null, expiresAt: null }
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+
+export function parseV4UserCustomStatus(user: unknown): UserCustomStatusFields | null {
+  try {
+    const rawProps = isRecord(user) ? user.props : undefined
+    const props = isRecord(rawProps) ? rawProps : JSON.parse(String(rawProps))
+    if (!isRecord(props)) return null
+    const raw = props.customStatus ?? props.custom_status
+    if (raw === undefined || raw === null || raw === '') return { ...EMPTY_CUSTOM_STATUS }
+    const status = isRecord(raw) ? raw : JSON.parse(String(raw))
+    if (!isRecord(status)) return null
+    const text = typeof status.text === 'string' && status.text ? status.text : null
+    const emoji = typeof status.emoji === 'string' && status.emoji ? status.emoji : null
+    if (!text && !emoji) return { ...EMPTY_CUSTOM_STATUS }
+    const rawExpiry = status.expires_at ?? status.expiresAt
+    const expiryMs = parseStatusExpiryMs(rawExpiry)
+    const expiresAt = expiryMs && expiryMs > 0 ? (rawExpiry as string | number) : null
+    if (expiresAt && (expiryMs ?? 0) <= Date.now()) return { ...EMPTY_CUSTOM_STATUS }
+    return { text, emoji, expiresAt }
+  } catch {
+    return null
+  }
+}
+
 function isSafeUserId(userId: unknown): userId is string {
   return (
     typeof userId === 'string' &&
@@ -67,6 +99,16 @@ export function clearUserSummaryCache() {
   userErrors.value = {}
   expiryTimers.forEach(timer => clearTimeout(timer))
   expiryTimers.clear()
+}
+
+export function getCachedCustomStatus(userId: string): UserCustomStatusFields | null {
+  const hydrated = isSafeUserId(userId) ? hydratedUsers.value[userId] : null
+  const text = hydrated?.status_text || null
+  const emoji = hydrated?.status_emoji || null
+  const expiresAt = hydrated?.status_expires_at ?? null
+  const expiresMs = parseStatusExpiryMs(expiresAt)
+  if (!hydrated || (!text && !emoji) || (expiresMs !== null && expiresMs <= Date.now())) return null
+  return { text, emoji, expiresAt }
 }
 
 function clearExpiredCustomStatus(userId: string) {
