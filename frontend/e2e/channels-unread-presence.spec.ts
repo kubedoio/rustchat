@@ -200,6 +200,7 @@ test.describe('Channels, unread and mention state against the live backend', () 
     const adminDisplayName = `Live Hydrate ${suffix}`
     const ownChannelName = `live-hydrate-own-${suffix}`
     const ownDisplayName = `Live Hydrate Own ${suffix}`
+    const cleanup: Array<{ id: string; token: string }> = []
 
     await openLiveApp(page, liveState.secondUser.token)
     await selectLiveChannel(page, liveState.channels.general)
@@ -220,6 +221,7 @@ test.describe('Channels, unread and mention state against the live backend', () 
         adminChannelName,
         adminDisplayName
       )
+      cleanup.push({ id: created.id, token: liveState.admin.token })
       const channelPath = `/api/v4/channels/${created.id}`
       const memberPath = `/api/v4/channels/${created.id}/members/me`
       // The public channel_created broadcast reaches the team, but the logged-in
@@ -240,6 +242,7 @@ test.describe('Channels, unread and mention state against the live backend', () 
         ownChannelName,
         ownDisplayName
       )
+      cleanup.push({ id: ownCreated.id, token: liveState.secondUser.token })
       const ownChannelPath = `/api/v4/channels/${ownCreated.id}`
       const ownMemberPath = `/api/v4/channels/${ownCreated.id}/members/me`
       await expect
@@ -255,6 +258,19 @@ test.describe('Channels, unread and mention state against the live backend', () 
       await expect(ownRow).toContainText(ownDisplayName)
     } finally {
       page.off('response', collectLookup)
+      for (const { id, token } of cleanup) {
+        try {
+          const response = await fetch(`${liveState.apiBase}/channels/${id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          })
+          if (!response.ok) {
+            console.warn(`[live-e2e] failed to delete channel ${id}: HTTP ${response.status}`)
+          }
+        } catch (error) {
+          console.warn(`[live-e2e] failed to delete channel ${id}`, error)
+        }
+      }
     }
   })
 

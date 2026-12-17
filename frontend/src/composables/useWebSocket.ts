@@ -533,7 +533,8 @@ export function useWebSocket() {
   const statusGens = new Map<string, number>()
   const followUps = new Set<string>()
   const isSelf = (id: string) => normalizeUnreadId(authStore.user?.id) === id
-  const resetLoads = () => [hydrations, statusLoads, statusGens, followUps].forEach(m => m.clear())
+  const resetLoads = () =>
+    [refreshes, hydrations, statusLoads, statusGens, followUps].forEach(m => m.clear())
   function applyFields(id: string, f: WsCustomStatus, status?: PresenceStatus) {
     userSummary.applyUserStatusSnapshot({
       userId: id,
@@ -542,8 +543,7 @@ export function useWebSocket() {
       statusEmoji: f.emoji,
       statusExpiresAt: f.expiresAt,
     })
-    if (!isSelf(id)) return
-    authStore.syncUserStatusSnapshot({ ...(status ? { status } : {}), ...f })
+    if (isSelf(id)) authStore.syncUserStatusSnapshot({ ...(status ? { status } : {}), ...f })
   }
   function reconcileCustomStatus(userId: string): Promise<void> {
     const gen = statusGens.get(userId) ?? 0
@@ -564,6 +564,7 @@ export function useWebSocket() {
         statusLoads.delete(userId)
         if (followUps.delete(userId) && userSummary.getCachedCustomStatus?.(userId))
           void reconcileCustomStatus(userId)
+        else statusGens.delete(userId)
       })
     statusLoads.set(userId, promise)
     return promise
@@ -576,12 +577,13 @@ export function useWebSocket() {
     presenceStore.updatePresenceFromEvent(userId, status)
     const fields = parseWsCustomStatusEvent(data)
     if (fields) {
-      void [statusLoads, followUps].forEach(m => m.delete(userId))
+      void [statusLoads, statusGens, followUps].forEach(m => m.delete(userId))
       return applyFields(userId, fields, status)
     }
     userSummary.applyUserStatusSnapshot({ userId, presence: status })
     if (isSelf(userId)) authStore.syncUserStatusSnapshot({ status })
     if (userSummary.getCachedCustomStatus?.(userId)) void reconcileCustomStatus(userId)
+    else statusGens.delete(userId)
   }
   function upsertChannel(channel: Channel) {
     const existing = channelStore.channels.find(c => c.id === channel.id)
@@ -590,20 +592,18 @@ export function useWebSocket() {
     channelStore.updateChannel({ ...channel, unreadCount, mentionCount })
   }
   function hydrateChannel(channelId: string): Promise<void> {
-    const existing = hydrations.get(channelId)
-    if (existing) return existing
+    if (hydrations.has(channelId)) return hydrations.get(channelId)!
     const load = (url: string) =>
-      (async () => v4Api.get<unknown>(url))().catch(error => {
+      v4Api.get<unknown>(url).catch(error => {
         logWsLookupFailure('Channel hydration skipped', channelId, error)
         return null
       })
     const lookup: { promise?: Promise<void> } = {}
     const active = () => hydrations.get(channelId) === lookup.promise
     const hydration = (async () => {
-      const [channelRes, memberRes] = await Promise.all([
-        load(`/channels/${channelId}`),
-        load(`/channels/${channelId}/members/me`),
-      ])
+      const [channelRes, memberRes] = await Promise.all(
+        [`/channels/${channelId}`, `/channels/${channelId}/members/me`].map(load)
+      )
       if (!active()) return
       if (normalizeUnreadId(asWsRecord(memberRes?.data)?.channel_id) !== channelId) {
         if (memberRes) log.warn('Ignoring invalid channel membership payload', channelId)
@@ -624,6 +624,7 @@ export function useWebSocket() {
       .get<Record<string, unknown>>(`/channels/${channelId}/unread`)
       .then(({ data }) => {
         const mention = toFinite(data?.mention_count)
+        if (refreshes.get(channelId) !== refresh) return
         if (mention === undefined || unreadStore.getMentionVersion(channelId) !== version) return
         if ((unreadStore.channelUnreads[channelId] || 0) <= 0) return
         unreadStore.setChannelMentions(channelId, mention)
@@ -1179,8 +1180,10 @@ export function useWebSocket() {
       case 'channel_created': {
         const channelId = resolveWsChannelId(asWsRecord(envelope.data), envelope)
         if (!channelId) break
-        if (envelope.event === 'channel_deleted') channelStore.removeChannel(channelId)
-        else void hydrateChannel(channelId)
+        if (envelope.event === 'channel_deleted') {
+          channelStore.removeChannel(channelId)
+          unreadStore.clearChannelUnread(channelId)
+        } else void hydrateChannel(channelId)
         break
       }
 

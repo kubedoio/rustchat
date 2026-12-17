@@ -1639,6 +1639,37 @@ describe('useWebSocket', () => {
     expect(mocks.unreadStore.setChannelMentions).toHaveBeenCalledWith('ch-1', 4)
   })
 
+  it('ignores a mention refresh dropped by disconnect and refreshes after reconnect', async () => {
+    const first = deferred<{ data: { mention_count: number } }>()
+    const second = deferred<{ data: { mention_count: number } }>()
+    mocks.v4ApiGet.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    mocks.unreadStore.channelUnreads['ch-1'] = 3
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+    const data = { channel_id: 'ch-1', team_id: 'team-1', unread_count: 3 }
+
+    emitEvent(sock, 'unread_counts_updated', data)
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
+    ws.disconnect()
+    ws.connect()
+    const next = FakeWebSocket.instances[1]!
+    openSocket(next)
+    emitEvent(next, 'unread_counts_updated', data)
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(2)
+
+    first.resolve({ data: { mention_count: 9 } })
+    await flushMicrotasks()
+    expect(mocks.unreadStore.setChannelMentions).not.toHaveBeenCalled()
+
+    second.resolve({ data: { mention_count: 4 } })
+    await flushMicrotasks()
+    expect(mocks.unreadStore.setChannelMentions).toHaveBeenCalledTimes(1)
+    expect(mocks.unreadStore.setChannelMentions).toHaveBeenCalledWith('ch-1', 4)
+  })
+
   it('ignores a stale mention refresh after a newer explicit mention_count', async () => {
     const pending = deferred<{ data: { mention_count: number } }>()
     mocks.v4ApiGet.mockReturnValue(pending.promise)
@@ -2228,11 +2259,14 @@ describe('useWebSocket', () => {
     })
     expect(mocks.channelStore.removeChannel).toHaveBeenCalledWith('ch-current')
     expect(mocks.channelStore.removeChannel).toHaveBeenCalledTimes(1)
+    expect(mocks.unreadStore.clearChannelUnread).toHaveBeenCalledWith('ch-current')
 
     emitEvent(sock, 'channel_deleted', { channel_id: 'ch-absent' })
     expect(mocks.channelStore.removeChannel).toHaveBeenCalledWith('ch-absent')
+    expect(mocks.unreadStore.clearChannelUnread).toHaveBeenCalledWith('ch-absent')
     emitEvent(sock, 'channel_deleted', { channel_id: 'bad/id' })
     expect(mocks.channelStore.removeChannel).toHaveBeenCalledTimes(2)
+    expect(mocks.unreadStore.clearChannelUnread).toHaveBeenCalledTimes(2)
 
     emitEvent(sock, 'channel_restored', { channel_id: 'ch-restored' })
     await flushMicrotasks()
@@ -2575,6 +2609,44 @@ describe('useWebSocket', () => {
     expect(mocks.applyUserStatusSnapshot).toHaveBeenLastCalledWith(
       expect.objectContaining({ statusText: 'New status', statusEmoji: ':new:' })
     )
+  })
+
+  it('does not invalidate an in-flight reconcile for malformed status events', async () => {
+    const userDeferred = deferred<{ data: unknown }>()
+    mocks.getCachedCustomStatus.mockReturnValue({ text: 'Cached', emoji: null, expiresAt: null })
+    mocks.parseV4UserCustomStatus.mockReturnValue({
+      text: 'Still here',
+      emoji: null,
+      expiresAt: null,
+    })
+    mocks.v4ApiGet.mockReturnValue(userDeferred.promise)
+    const sock = await connectSocket()
+
+    emitEvent(sock, 'status_change', {
+      user_id: 'user-2',
+      status: 'away',
+      text: null,
+      emoji: null,
+      expires_at: null,
+    })
+    await flushMicrotasks()
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
+    emitEvent(sock, 'status_change', { user_id: 'user-2', status: 'bogus' })
+    emitEvent(sock, 'status_change', { status: 'dnd' })
+    userDeferred.resolve({
+      data: { id: 'user-2', props: { customStatus: '{"text":"Still here"}' } },
+    })
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    expect(mocks.parseV4UserCustomStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.applyUserStatusSnapshot).toHaveBeenLastCalledWith({
+      userId: 'user-2',
+      statusText: 'Still here',
+      statusEmoji: null,
+      statusExpiresAt: null,
+    })
   })
 
   it('ignores a stale custom status reconcile when newer ambiguous updates arrive and reconciles once', async () => {

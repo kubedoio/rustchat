@@ -65,9 +65,8 @@ export function parseV4UserCustomStatus(user: unknown): StatusFields | null {
     const rawExpiry = status.expires_at ?? status.expiresAt
     const expiry = parseStatusExpiryMs(rawExpiry)
     const expiresAt = expiry && expiry > 0 ? (rawExpiry as string | number) : null
-    if ((!text && !emoji) || (expiresAt && expiry && expiry <= Date.now()))
-      return { ...EMPTY_CUSTOM_STATUS }
-    return { text, emoji, expiresAt }
+    const active = (text || emoji) && !(expiresAt && expiry && expiry <= Date.now())
+    return active ? { text, emoji, expiresAt } : { ...EMPTY_CUSTOM_STATUS }
   } catch {
     return null
   }

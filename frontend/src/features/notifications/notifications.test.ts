@@ -15,10 +15,14 @@ const auto = <T extends object>(s: T) =>
   new Proxy(s, {
     get: (t, k) => (k in t ? Reflect.get(t, k) : (Reflect.set(t, k, vi.fn()), Reflect.get(t, k))),
   }) as T & Record<string, M>
-const channel = auto({
+const channel = reactive({
   channels: [{ id: 'channel-1', name: 'general' }],
   currentChannelId: null as string | null,
   loading: false,
+  getChannelById: vi.fn(),
+  addChannel: vi.fn(),
+  selectChannel: vi.fn(),
+  clearChannels: vi.fn(),
 })
 const team = auto({ teams: [{ id: 'team-1' }], error: null as string | null })
 type Msg = { id: string; timestamp?: string }
@@ -322,6 +326,22 @@ describe('App notification lifecycle', () => {
     resolvers[1]!(lateStatus)
     await flushPromises()
     eq(lateStatus.onchange, null)
+  })
+  it('syncs the route when the current channel changes or clears under a channel path', async () => {
+    setActivePinia(createPinia())
+    setRoute('/channels/channel-old')
+    channel.currentChannelId = 'channel-old'
+    await mountApp()
+    await flushPromises()
+    replace.mockClear()
+    channel.currentChannelId = 'channel-1'
+    await nextTick()
+    eq(replace.mock.lastCall?.[0], '/channels/channel-1')
+    replace.mockClear()
+    setRoute('/channels/channel-1')
+    channel.currentChannelId = null
+    await nextTick()
+    eq(replace.mock.lastCall?.[0], '/')
   })
   it('waits for a delayed sidebar fetch, re-adds the target, and selects it last', async () => {
     await signIn()
