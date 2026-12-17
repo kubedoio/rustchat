@@ -2,10 +2,12 @@ import { expect, test, type Page } from '@playwright/test'
 import {
   clearLiveRateLimits,
   isLiveRun,
+  livePostCount,
   loadLiveState,
   markAllLiveRead,
   openLiveApp,
   selectLiveChannel,
+  sendLiveMessage,
   uniqueMessage,
   type LiveState,
 } from './support/live'
@@ -299,6 +301,47 @@ test.describe('WebSocket Reconnection Sync against the live backend', () => {
     await expect(page.locator('.message-content', { hasText: message })).toBeVisible({
       timeout: 15000,
     })
+  })
+
+  test('browser network flap shows offline state and syncs missed messages on reconnect', async ({
+    page,
+    context,
+  }) => {
+    const channelId = liveState.channels.general.id
+    const queuedMessage = uniqueMessage('queued during network flap')
+    const missedMessage = uniqueMessage('missed during network flap')
+    const banner = page.locator(INITIAL_RECONNECT_BANNER)
+    const input = page.locator('[aria-label="Message composer"]')
+
+    await context.setOffline(true)
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false)
+    await expect(banner).toHaveAttribute('data-status', 'offline')
+    await expect(banner).toContainText('You are offline')
+    await expect(page.locator(CONNECTION_INDICATOR)).toHaveAttribute('data-status', 'offline')
+
+    await input.fill(queuedMessage)
+    await input.press('Enter')
+    const queuedRow = page.locator('[data-message-id]', { hasText: queuedMessage })
+    await expect(queuedRow).toHaveCount(1)
+    await expect(queuedRow.getByTestId('message-status-queued')).toBeVisible()
+
+    await sendLiveMessage(liveState.secondUser, channelId, missedMessage)
+    await context.setOffline(false)
+
+    await expect(page.locator(`${CONNECTION_INDICATOR}[data-status="connected"]`)).toBeVisible({
+      timeout: 30000,
+    })
+    await expect(banner).not.toBeVisible({ timeout: 15000 })
+    await expect(queuedRow).toHaveCount(1, { timeout: 15000 })
+    await expect(queuedRow.getByTestId('message-status-queued')).toHaveCount(0, { timeout: 15000 })
+    const missedMessageRow = page.locator('.message-content', { hasText: missedMessage })
+    await expect(missedMessageRow).toHaveCount(1, { timeout: 15000 })
+    await expect(missedMessageRow).toBeVisible()
+    await expect
+      .poll(() => livePostCount(liveState.admin, channelId, queuedMessage), { timeout: 15000 })
+      .toBe(1)
+    await expect(queuedRow).toHaveCount(1)
+    await expect(missedMessageRow).toHaveCount(1)
   })
 
   test('delivers unread counts through the real unread store', async ({ page }) => {
