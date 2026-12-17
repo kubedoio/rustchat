@@ -22,6 +22,12 @@ permissions:
 jobs:
   ci:
     name: CI
+    # Reusable workflows cannot exceed the caller's permissions. The called
+    # CI workflow's GHCR jobs (`compose-smoke`, `upgrade-rehearsal`) request
+    # `packages: read`, so grant it here alongside `contents: read`.
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/ci.yml
 
   upgrade-rehearsal:
