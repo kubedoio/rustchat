@@ -153,6 +153,10 @@ const ingestRoute = () => {
   void applyDeepLink()
 }
 watch(() => route.fullPath, ingestRoute, { immediate: true })
+const syncChannelRoute = (id: string | null, prev: string | null) => {
+  if (prev && route.path === `/channels/${prev}`) void router.replace(id ? `/channels/${id}` : '/')
+}
+watch(() => channelStore.currentChannelId, syncChannelRoute)
 const syncSources = () => [authStore.isAuthenticated, authStore.token, preferencesStore.preferences]
 watch(syncSources, syncDevice, { immediate: true })
 const onAuthChange = (isAuthenticated: boolean, wasAuthenticated?: boolean) =>
