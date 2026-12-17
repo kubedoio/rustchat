@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Response } from '@playwright/test'
 import {
   clearLiveRateLimits,
   isLiveRun,
@@ -13,10 +13,6 @@ import {
 } from './support/live'
 
 let liveState: LiveState
-
-function liveV4Base(): string {
-  return liveState.apiBase.replace(/\/api\/v1\/?$/, '/api/v4')
-}
 
 async function updateLiveUserStatus(token: string, body: Record<string, unknown>): Promise<void> {
   const response = await fetch(`${liveState.apiBase}/users/me/status`, {
@@ -56,27 +52,6 @@ async function createLivePublicChannel(
     throw new Error(`live API POST /channels failed: HTTP ${response.status} ${text}`)
   }
   return (await response.json()) as { id: string; display_name: string }
-}
-
-async function addLiveChannelMember(
-  token: string,
-  channelId: string,
-  userId: string
-): Promise<void> {
-  const response = await fetch(`${liveV4Base()}/channels/${channelId}/members`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ user_id: userId }),
-  })
-  if (!response.ok) {
-    const text = await response.text().catch(() => '')
-    throw new Error(
-      `live API POST /channels/${channelId}/members failed: HTTP ${response.status} ${text}`
-    )
-  }
 }
 
 async function openLiveDm(page: Page) {
@@ -221,34 +196,66 @@ test.describe('Channels, unread and mention state against the live backend', () 
     clearLiveRateLimits()
     liveState = loadLiveState()
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    const channelName = `live-hydrate-${suffix}`
-    const displayName = `Live Hydrate ${suffix}`
+    const adminChannelName = `live-hydrate-${suffix}`
+    const adminDisplayName = `Live Hydrate ${suffix}`
+    const ownChannelName = `live-hydrate-own-${suffix}`
+    const ownDisplayName = `Live Hydrate Own ${suffix}`
 
     await openLiveApp(page, liveState.secondUser.token)
     await selectLiveChannel(page, liveState.channels.general)
 
-    const hydrationDone = Promise.all([
-      page.waitForResponse(
-        response =>
-          response.request().method() === 'GET' &&
-          /\/api\/v4\/channels\/[^/]+$/.test(new URL(response.url()).pathname)
-      ),
-      page.waitForResponse(
-        response =>
-          response.request().method() === 'GET' &&
-          /\/api\/v4\/channels\/[^/]+\/members\/me$/.test(new URL(response.url()).pathname)
-      ),
-    ])
-    const created = await createLivePublicChannel(liveState.admin.token, channelName, displayName)
-    const row = page.locator(`[data-channel-id="${created.id}"]`)
-    // The public channel_created broadcast reaches the team, but the logged-in
-    // user is not a member yet so authoritative hydration must not add it.
-    await hydrationDone
-    await expect(row).toHaveCount(0)
+    type ChannelLookup = { path: string; status: number; url: string }
+    const lookups: ChannelLookup[] = []
+    const collectLookup = (response: Response) => {
+      if (response.request().method() !== 'GET') return
+      const url = new URL(response.url())
+      if (!/^\/api\/v4\/channels\/[^/]+(?:\/members\/me)?$/.test(url.pathname)) return
+      lookups.push({ path: url.pathname, status: response.status(), url: response.url() })
+    }
+    page.on('response', collectLookup)
 
-    await addLiveChannelMember(liveState.admin.token, created.id, liveState.secondUser.id)
-    await expect(row).toBeVisible({ timeout: 15000 })
-    await expect(row).toContainText(displayName)
+    try {
+      const created = await createLivePublicChannel(
+        liveState.admin.token,
+        adminChannelName,
+        adminDisplayName
+      )
+      const channelPath = `/api/v4/channels/${created.id}`
+      const memberPath = `/api/v4/channels/${created.id}/members/me`
+      // The public channel_created broadcast reaches the team, but the logged-in
+      // user is not a member yet so authoritative hydration must not add it.
+      await expect
+        .poll(
+          () =>
+            lookups.some(lookup => lookup.path === channelPath && lookup.status === 403) &&
+            lookups.some(lookup => lookup.path === memberPath && lookup.status === 403),
+          { timeout: 15000, message: `expected 403 hydration lookups for ${created.id}` }
+        )
+        .toBe(true)
+      const nonMemberRow = page.locator(`[data-channel-id="${created.id}"]`)
+      await expect(nonMemberRow).toHaveCount(0)
+
+      const ownCreated = await createLivePublicChannel(
+        liveState.secondUser.token,
+        ownChannelName,
+        ownDisplayName
+      )
+      const ownChannelPath = `/api/v4/channels/${ownCreated.id}`
+      const ownMemberPath = `/api/v4/channels/${ownCreated.id}/members/me`
+      await expect
+        .poll(
+          () =>
+            lookups.some(lookup => lookup.path === ownChannelPath && lookup.status === 200) &&
+            lookups.some(lookup => lookup.path === ownMemberPath && lookup.status === 200),
+          { timeout: 15000, message: `expected 200 hydration lookups for ${ownCreated.id}` }
+        )
+        .toBe(true)
+      const ownRow = page.locator(`[data-channel-id="${ownCreated.id}"]`)
+      await expect(ownRow).toBeVisible({ timeout: 15000 })
+      await expect(ownRow).toContainText(ownDisplayName)
+    } finally {
+      page.off('response', collectLookup)
+    }
   })
 
   test('preserves custom status on presence-only updates and clears it live without reload', async ({
@@ -259,63 +266,71 @@ test.describe('Channels, unread and mention state against the live backend', () 
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const initialText = `Live status ${suffix}`
     const fixtureMessage = uniqueMessage('channels-presence fixture')
-    await setLiveUserStatus(liveState.secondUser, {
-      presence: 'away',
-      text: initialText,
-      emoji: '📅',
-    })
-    await sendLiveMessage(liveState.secondUser, liveState.dm.id, fixtureMessage)
+    try {
+      await setLiveUserStatus(liveState.secondUser, {
+        presence: 'away',
+        text: initialText,
+        emoji: '📅',
+      })
+      await sendLiveMessage(liveState.secondUser, liveState.dm.id, fixtureMessage)
 
-    await openLiveApp(page, liveState.admin.token)
-    const dmRow = await openLiveDm(page)
-    const sidebarStatus = dmRow.locator('[data-testid="dm-sidebar-status"]')
-    await expect(sidebarStatus).toContainText(initialText, { timeout: 15000 })
+      await openLiveApp(page, liveState.admin.token)
+      const dmRow = await openLiveDm(page)
+      const sidebarStatus = dmRow.locator('[data-testid="dm-sidebar-status"]')
+      await expect(sidebarStatus).toContainText(initialText, { timeout: 15000 })
 
-    await openLiveChannelInfo(page)
-    const infoPresence = page.locator('[data-testid="channel-info-presence"]')
-    const infoCustomStatus = page.locator('[data-testid="channel-info-custom-status"]')
-    await expect(infoPresence).toContainText('Away', { timeout: 15000 })
-    await expect(infoCustomStatus).toContainText(initialText)
+      await openLiveChannelInfo(page)
+      const infoPresence = page.locator('[data-testid="channel-info-presence"]')
+      const infoCustomStatus = page.locator('[data-testid="channel-info-custom-status"]')
+      await expect(infoPresence).toContainText('Away', { timeout: 15000 })
+      await expect(infoCustomStatus).toContainText(initialText)
 
-    await openLiveProfileFromMessage(page, fixtureMessage)
-    await expect(page.locator('[data-testid="profile-modal-presence"]')).toContainText('Away', {
-      timeout: 15000,
-    })
-    await expect(page.locator('[data-testid="profile-modal-custom-status"]')).toContainText(
-      initialText
-    )
-    await page.click('[data-testid="profile-modal-close"]')
-    await expect(page.locator('[data-testid="profile-modal-status"]')).not.toBeVisible()
+      await openLiveProfileFromMessage(page, fixtureMessage)
+      await expect(page.locator('[data-testid="profile-modal-presence"]')).toContainText('Away', {
+        timeout: 15000,
+      })
+      await expect(page.locator('[data-testid="profile-modal-custom-status"]')).toContainText(
+        initialText
+      )
+      await page.click('[data-testid="profile-modal-close"]')
+      await expect(page.locator('[data-testid="profile-modal-status"]')).not.toBeVisible()
 
-    // Presence-only update carries no custom status fields. The cached custom
-    // status must survive while presence updates live.
-    await updateLiveUserStatus(liveState.secondUser.token, { status: 'dnd' })
-    await expect(infoPresence).toContainText('Do not disturb', { timeout: 15000 })
-    await expect(infoCustomStatus).toContainText(initialText)
-    await expect(sidebarStatus).toContainText(initialText)
+      // Presence-only update carries no custom status fields. The cached custom
+      // status must survive while presence updates live.
+      await updateLiveUserStatus(liveState.secondUser.token, { status: 'dnd' })
+      await expect(infoPresence).toContainText('Do not disturb', { timeout: 15000 })
+      await expect(infoCustomStatus).toContainText(initialText)
+      await expect(sidebarStatus).toContainText(initialText)
 
-    await openLiveProfileFromMessage(page, fixtureMessage)
-    await expect(page.locator('[data-testid="profile-modal-presence"]')).toContainText(
-      'Do not disturb',
-      { timeout: 15000 }
-    )
-    await expect(page.locator('[data-testid="profile-modal-custom-status"]')).toContainText(
-      initialText
-    )
-    await page.click('[data-testid="profile-modal-close"]')
+      await openLiveProfileFromMessage(page, fixtureMessage)
+      await expect(page.locator('[data-testid="profile-modal-presence"]')).toContainText(
+        'Do not disturb',
+        { timeout: 15000 }
+      )
+      await expect(page.locator('[data-testid="profile-modal-custom-status"]')).toContainText(
+        initialText
+      )
+      await page.click('[data-testid="profile-modal-close"]')
 
-    // Explicit clear removes the custom status live across all surfaces.
-    await updateLiveUserStatus(liveState.secondUser.token, { status: 'away', clear: true })
-    await expect(infoPresence).toContainText('Away', { timeout: 15000 })
-    await expect(infoCustomStatus).toHaveCount(0, { timeout: 15000 })
-    await expect(sidebarStatus).not.toContainText(initialText)
-    await expect(sidebarStatus).toContainText('Away')
+      // Explicit clear removes the custom status live across all surfaces.
+      await updateLiveUserStatus(liveState.secondUser.token, { status: 'away', clear: true })
+      await expect(infoPresence).toContainText('Away', { timeout: 15000 })
+      await expect(infoCustomStatus).toHaveCount(0, { timeout: 15000 })
+      await expect(sidebarStatus).not.toContainText(initialText)
+      await expect(sidebarStatus).toContainText('Away')
 
-    await openLiveProfileFromMessage(page, fixtureMessage)
-    await expect(page.locator('[data-testid="profile-modal-presence"]')).toContainText('Away', {
-      timeout: 15000,
-    })
-    await expect(page.locator('[data-testid="profile-modal-custom-status"]')).toHaveCount(0)
-    await page.click('[data-testid="profile-modal-close"]')
+      await openLiveProfileFromMessage(page, fixtureMessage)
+      await expect(page.locator('[data-testid="profile-modal-presence"]')).toContainText('Away', {
+        timeout: 15000,
+      })
+      await expect(page.locator('[data-testid="profile-modal-custom-status"]')).toHaveCount(0)
+      await page.click('[data-testid="profile-modal-close"]')
+    } finally {
+      try {
+        await updateLiveUserStatus(liveState.secondUser.token, { status: 'online', clear: true })
+      } catch (error) {
+        console.warn('[live-e2e] failed to reset second user status', error)
+      }
+    }
   })
 })
