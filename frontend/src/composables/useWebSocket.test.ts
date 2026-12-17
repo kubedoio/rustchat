@@ -1969,6 +1969,45 @@ describe('useWebSocket', () => {
     )
   })
 
+  it('hydrates direct and group channels with empty or missing team_id', async () => {
+    mocks.v4ApiGet.mockImplementation(async (url: string) => {
+      if (url === '/channels/ch-dm') {
+        return { data: channelPayload('ch-dm', { type: 'D', team_id: '' }) }
+      }
+      if (url === '/channels/ch-dm/members/me') return { data: { channel_id: 'ch-dm' } }
+      if (url === '/channels/ch-group') {
+        return { data: { id: 'ch-group', type: 'G', name: 'group' } }
+      }
+      if (url === '/channels/ch-group/members/me') {
+        return { data: { channel_id: 'ch-group' } }
+      }
+      if (url === '/channels/ch-public-missing') {
+        return { data: { id: 'ch-public-missing', type: 'O', name: 'public' } }
+      }
+      if (url === '/channels/ch-public-missing/members/me') {
+        return { data: { channel_id: 'ch-public-missing' } }
+      }
+      throw new Error(`unexpected ${url}`)
+    })
+    const sock = await connectSocket()
+
+    emitEvent(sock, 'channel_created', { channel_id: 'ch-dm' })
+    emitEvent(sock, 'channel_restored', { channel_id: 'ch-group' })
+    emitEvent(sock, 'channel_created', { channel_id: 'ch-public-missing' })
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    expect(mocks.channelStore.addChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ch-dm', team_id: '', channel_type: 'direct' })
+    )
+    expect(mocks.channelStore.addChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ch-group', team_id: '', channel_type: 'group' })
+    )
+    expect(mocks.channelStore.addChannel).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ch-public-missing' })
+    )
+  })
+
   it('suppresses 403/404 channel hydration and degrades other failures without rejecting', async () => {
     mocks.v4ApiGet.mockImplementation(async (url: string) => {
       if (url === '/channels/ch-404') {
@@ -2031,6 +2070,67 @@ describe('useWebSocket', () => {
     expect(mocks.channelStore.addChannel).toHaveBeenCalledTimes(1)
   })
 
+  it('ignores stale channel hydration after disconnect and hydrates fresh after reconnect', async () => {
+    const oldChannel = deferred<{ data: unknown }>()
+    const oldMember = deferred<{ data: unknown }>()
+    const newChannel = deferred<{ data: unknown }>()
+    const newMember = deferred<{ data: unknown }>()
+    mocks.v4ApiGet
+      .mockReturnValueOnce(oldChannel.promise)
+      .mockReturnValueOnce(oldMember.promise)
+      .mockReturnValueOnce(newChannel.promise)
+      .mockReturnValueOnce(newMember.promise)
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const first = FakeWebSocket.instances[0]!
+    openSocket(first)
+
+    emitEvent(first, 'channel_created', { channel_id: 'ch-stale', team_id: 'team-1' })
+    await flushMicrotasks()
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(2)
+
+    ws.disconnect()
+    ws.connect()
+    const second = FakeWebSocket.instances[1]!
+    openSocket(second)
+    emitEvent(second, 'channel_created', { channel_id: 'ch-stale', team_id: 'team-1' })
+    await flushMicrotasks()
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(4)
+
+    oldChannel.resolve({ data: channelPayload('ch-stale') })
+    oldMember.resolve({ data: { channel_id: 'ch-stale' } })
+    await flushMicrotasks()
+    expect(mocks.channelStore.addChannel).not.toHaveBeenCalled()
+
+    newChannel.resolve({ data: channelPayload('ch-stale') })
+    newMember.resolve({ data: { channel_id: 'ch-stale' } })
+    await flushMicrotasks()
+    expect(mocks.channelStore.addChannel).toHaveBeenCalledTimes(1)
+    expect(mocks.channelStore.addChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ch-stale' })
+    )
+  })
+
+  it('drops in-flight channel hydration after a terminal auth close', async () => {
+    const channelRes = deferred<{ data: unknown }>()
+    const memberRes = deferred<{ data: unknown }>()
+    mocks.v4ApiGet.mockReturnValueOnce(channelRes.promise).mockReturnValueOnce(memberRes.promise)
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const sock = FakeWebSocket.instances[0]!
+    openSocket(sock)
+
+    emitEvent(sock, 'channel_created', { channel_id: 'ch-auth', team_id: 'team-1' })
+    await flushMicrotasks()
+    sock.emitClose(4001, 'Session revoked')
+    expect(mocks.authStore.logout).toHaveBeenCalledWith('revoked')
+
+    channelRes.resolve({ data: channelPayload('ch-auth') })
+    memberRes.resolve({ data: { channel_id: 'ch-auth' } })
+    await flushMicrotasks()
+    expect(mocks.channelStore.addChannel).not.toHaveBeenCalled()
+  })
+
   it('normalizes stringified and object channel_updated payloads and updates existing channels safely', async () => {
     mocks.channelStore.channels = [
       { id: 'ch-upd', name: 'old-name', unreadCount: 4, mentionCount: 2 },
@@ -2065,20 +2165,50 @@ describe('useWebSocket', () => {
     )
 
     mocks.channelStore.updateChannel.mockClear()
+    mocks.channelStore.addChannel.mockClear()
     mocks.channelStore.channels = []
     emitEvent(sock, 'channel_updated', {
       channel: JSON.stringify(channelPayload('ch-unknown')),
     })
-    expect(mocks.channelStore.updateChannel).toHaveBeenCalledWith(
+    expect(mocks.channelStore.addChannel).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'ch-unknown' })
     )
-    expect(mocks.channelStore.addChannel).not.toHaveBeenCalled()
+    expect(mocks.channelStore.updateChannel).not.toHaveBeenCalled()
 
-    mocks.channelStore.updateChannel.mockClear()
+    mocks.channelStore.addChannel.mockClear()
     emitEvent(sock, 'channel_updated', { channel: '{not-json' })
     emitEvent(sock, 'channel_updated', { channel: { id: 'missing-team' } })
     emitEvent(sock, 'channel_updated', null)
+    expect(mocks.channelStore.addChannel).not.toHaveBeenCalled()
     expect(mocks.channelStore.updateChannel).not.toHaveBeenCalled()
+  })
+
+  it('normalizes direct and group channel_updated payloads with empty or missing team_id', async () => {
+    const sock = await connectSocket()
+
+    emitEvent(sock, 'channel_updated', {
+      channel: JSON.stringify(channelPayload('ch-dm', { type: 'D', team_id: '' })),
+    })
+    expect(mocks.channelStore.addChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ch-dm', channel_type: 'direct', team_id: '' })
+    )
+
+    mocks.channelStore.addChannel.mockClear()
+    emitEvent(sock, 'channel_updated', {
+      channel: JSON.stringify({ id: 'ch-group', type: 'G', name: 'group' }),
+    })
+    expect(mocks.channelStore.addChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ch-group', channel_type: 'group', team_id: '' })
+    )
+
+    mocks.channelStore.addChannel.mockClear()
+    emitEvent(sock, 'channel_updated', {
+      channel: JSON.stringify({ id: 'ch-public-missing', type: 'O' }),
+    })
+    emitEvent(sock, 'channel_updated', {
+      channel: JSON.stringify({ id: 'ch-dm-bad-team', type: 'D', team_id: 123 }),
+    })
+    expect(mocks.channelStore.addChannel).not.toHaveBeenCalled()
   })
 
   it('removes channels on channel_deleted and rehydrates membership before channel_restored', async () => {
@@ -2186,6 +2316,20 @@ describe('useWebSocket', () => {
     expect(mocks.presenceStore.updatePresenceFromEvent).not.toHaveBeenCalled()
     expect(mocks.applyUserStatusSnapshot).not.toHaveBeenCalled()
     expect(mocks.authStore.syncUserStatusSnapshot).not.toHaveBeenCalled()
+    expect(mocks.v4ApiGet).not.toHaveBeenCalled()
+  })
+
+  it('syncs self presence snapshots from user_presence without custom status fields', async () => {
+    const sock = await connectSocket()
+
+    emitEvent(sock, 'user_presence', { user_id: 'user-1', status: 'Away' })
+
+    expect(mocks.presenceStore.updatePresenceFromEvent).toHaveBeenCalledWith('user-1', 'away')
+    expect(mocks.applyUserStatusSnapshot).toHaveBeenCalledWith({
+      userId: 'user-1',
+      presence: 'away',
+    })
+    expect(mocks.authStore.syncUserStatusSnapshot).toHaveBeenCalledWith({ status: 'away' })
     expect(mocks.v4ApiGet).not.toHaveBeenCalled()
   })
 
@@ -2402,6 +2546,13 @@ describe('useWebSocket', () => {
 
     emitEvent(sock, 'status_change', {
       user_id: 'user-2',
+      status: 'online',
+      text: null,
+      emoji: null,
+      expires_at: null,
+    })
+    emitEvent(sock, 'status_change', {
+      user_id: 'user-2',
       status: 'dnd',
       text: 'New status',
       emoji: ':new:',
@@ -2419,17 +2570,21 @@ describe('useWebSocket', () => {
     await flushMicrotasks()
     await flushMicrotasks()
 
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
     expect(mocks.parseV4UserCustomStatus).not.toHaveBeenCalled()
     expect(mocks.applyUserStatusSnapshot).toHaveBeenLastCalledWith(
       expect.objectContaining({ statusText: 'New status', statusEmoji: ':new:' })
     )
   })
 
-  it('coalesces concurrent custom status reconciles for the same user', async () => {
-    const userDeferred = deferred<{ data: unknown }>()
-    mocks.getCachedCustomStatus.mockReturnValue({ text: 'Busy', emoji: null, expiresAt: null })
-    mocks.parseV4UserCustomStatus.mockReturnValue({ text: 'Busy', emoji: null, expiresAt: null })
-    mocks.v4ApiGet.mockReturnValue(userDeferred.promise)
+  it('ignores a stale custom status reconcile when newer ambiguous updates arrive and reconciles once', async () => {
+    const oldDeferred = deferred<{ data: unknown }>()
+    const freshDeferred = deferred<{ data: unknown }>()
+    mocks.getCachedCustomStatus.mockReturnValue({ text: 'Old', emoji: null, expiresAt: null })
+    mocks.parseV4UserCustomStatus.mockReturnValue({ text: null, emoji: null, expiresAt: null })
+    mocks.v4ApiGet
+      .mockReturnValueOnce(oldDeferred.promise)
+      .mockReturnValueOnce(freshDeferred.promise)
     const sock = await connectSocket()
 
     emitEvent(sock, 'status_change', {
@@ -2439,7 +2594,65 @@ describe('useWebSocket', () => {
       emoji: null,
       expires_at: null,
     })
+    await flushMicrotasks()
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
     emitEvent(sock, 'status_change', {
+      user_id: 'user-2',
+      status: 'online',
+      text: null,
+      emoji: null,
+      expires_at: null,
+    })
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
+    oldDeferred.resolve({ data: { id: 'user-2', props: { customStatus: '{"text":"Stale"}' } } })
+    await flushMicrotasks()
+    expect(mocks.parseV4UserCustomStatus).not.toHaveBeenCalled()
+    expect(mocks.applyUserStatusSnapshot).not.toHaveBeenCalledWith(
+      expect.objectContaining({ statusText: 'Stale' })
+    )
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(2)
+
+    freshDeferred.resolve({ data: { id: 'user-2', props: { customStatus: '{}' } } })
+    await flushMicrotasks()
+    expect(mocks.parseV4UserCustomStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.applyUserStatusSnapshot).toHaveBeenLastCalledWith({
+      userId: 'user-2',
+      statusText: null,
+      statusEmoji: null,
+      statusExpiresAt: null,
+    })
+  })
+
+  it('ignores stale custom status reconciles after disconnect and reconciles fresh after reconnect', async () => {
+    const oldDeferred = deferred<{ data: unknown }>()
+    const freshDeferred = deferred<{ data: unknown }>()
+    mocks.getCachedCustomStatus.mockReturnValue({ text: 'Cached', emoji: null, expiresAt: null })
+    mocks.parseV4UserCustomStatus.mockReturnValue({ text: 'Fresh', emoji: null, expiresAt: null })
+    mocks.v4ApiGet
+      .mockReturnValueOnce(oldDeferred.promise)
+      .mockReturnValueOnce(freshDeferred.promise)
+    const ws = await useFreshWebSocket()
+    ws.connect()
+    const first = FakeWebSocket.instances[0]!
+    openSocket(first)
+
+    emitEvent(first, 'status_change', {
+      user_id: 'user-2',
+      status: 'away',
+      text: null,
+      emoji: null,
+      expires_at: null,
+    })
+    await flushMicrotasks()
+    expect(mocks.v4ApiGet).toHaveBeenCalledWith('/users/user-2')
+
+    ws.disconnect()
+    ws.connect()
+    const second = FakeWebSocket.instances[1]!
+    openSocket(second)
+    emitEvent(second, 'status_change', {
       user_id: 'user-2',
       status: 'dnd',
       text: null,
@@ -2447,15 +2660,61 @@ describe('useWebSocket', () => {
       expires_at: null,
     })
     await flushMicrotasks()
-    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(2)
 
-    userDeferred.resolve({ data: { id: 'user-2', props: { customStatus: '{"text":"Busy"}' } } })
+    oldDeferred.resolve({ data: { id: 'user-2', props: { customStatus: '{"text":"Stale"}' } } })
     await flushMicrotasks()
+    expect(mocks.parseV4UserCustomStatus).not.toHaveBeenCalled()
+
+    freshDeferred.resolve({ data: { id: 'user-2', props: { customStatus: '{"text":"Fresh"}' } } })
     await flushMicrotasks()
-    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
     expect(mocks.parseV4UserCustomStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.applyUserStatusSnapshot).toHaveBeenLastCalledWith({
+      userId: 'user-2',
+      statusText: 'Fresh',
+      statusEmoji: null,
+      statusExpiresAt: null,
+    })
   })
 
+  it('coalesces concurrent ambiguous status updates into one follow-up reconcile', async () => {
+    const firstDeferred = deferred<{ data: unknown }>()
+    const secondDeferred = deferred<{ data: unknown }>()
+    mocks.getCachedCustomStatus.mockReturnValue({ text: 'Busy', emoji: null, expiresAt: null })
+    mocks.parseV4UserCustomStatus.mockReturnValue({ text: 'Busy', emoji: null, expiresAt: null })
+    mocks.v4ApiGet
+      .mockReturnValueOnce(firstDeferred.promise)
+      .mockReturnValueOnce(secondDeferred.promise)
+    const sock = await connectSocket()
+
+    for (const status of ['away', 'dnd', 'online']) {
+      emitEvent(sock, 'status_change', {
+        user_id: 'user-2',
+        status,
+        text: null,
+        emoji: null,
+        expires_at: null,
+      })
+    }
+    await flushMicrotasks()
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(1)
+
+    firstDeferred.resolve({ data: { id: 'user-2', props: { customStatus: '{"text":"Busy"}' } } })
+    await flushMicrotasks()
+    expect(mocks.parseV4UserCustomStatus).not.toHaveBeenCalled()
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(2)
+
+    secondDeferred.resolve({ data: { id: 'user-2', props: { customStatus: '{"text":"Busy"}' } } })
+    await flushMicrotasks()
+    expect(mocks.v4ApiGet).toHaveBeenCalledTimes(2)
+    expect(mocks.parseV4UserCustomStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.applyUserStatusSnapshot).toHaveBeenLastCalledWith({
+      userId: 'user-2',
+      statusText: 'Busy',
+      statusEmoji: null,
+      statusExpiresAt: null,
+    })
+  })
   it('reconciles ambiguous initial_load statuses when a custom status is cached', async () => {
     mocks.getCachedCustomStatus.mockReturnValue({ text: 'Cached', emoji: null, expiresAt: null })
     mocks.parseV4UserCustomStatus.mockReturnValue({ text: 'Cached', emoji: null, expiresAt: null })

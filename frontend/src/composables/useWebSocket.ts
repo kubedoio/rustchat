@@ -361,10 +361,8 @@ function normalizeWsReactionPayload(data: unknown): Record<string, unknown> | nu
   }
 }
 
-const asWsRecord = (value: unknown) =>
-  value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
+const asWsRecord = (v: unknown) =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 function normalizeWsChannelType(value: unknown): Channel['channel_type'] {
   const raw = String(value || '').toLowerCase()
   if (raw === 'o' || raw === 'public') return 'public'
@@ -381,8 +379,11 @@ function normalizeWsChannelPayload(data: unknown): Channel | null {
 
   const dataObj = data as Record<string, unknown>
   const id = normalizeEntityId(dataObj.id) ?? (dataObj.id as string | undefined)
-  const teamId = normalizeEntityId(dataObj.team_id) ?? (dataObj.team_id as string | undefined)
-  if (typeof id !== 'string' || !id || typeof teamId !== 'string' || !teamId) {
+  const type = normalizeWsChannelType(dataObj.channel_type ?? dataObj.type)
+  const rawTeam = dataObj.team_id
+  const teamId = normalizeEntityId(rawTeam) ?? (rawTeam as string | null | undefined)
+  const emptyTeamOk = (rawTeam == null || rawTeam === '') && /^(direct|group)$/.test(type)
+  if (typeof id !== 'string' || !id || (!emptyTeamOk && (typeof teamId !== 'string' || !teamId))) {
     return null
   }
 
@@ -396,10 +397,10 @@ function normalizeWsChannelPayload(data: unknown): Channel | null {
 
   return {
     id,
-    team_id: teamId,
+    team_id: teamId || '',
     name: typeof dataObj.name === 'string' ? dataObj.name : '',
     display_name: displayName,
-    channel_type: normalizeWsChannelType(dataObj.channel_type ?? dataObj.type),
+    channel_type: type,
     header: typeof dataObj.header === 'string' ? dataObj.header : '',
     purpose: typeof dataObj.purpose === 'string' ? dataObj.purpose : '',
     created_at: normalizeWsTimestamp(createdAtRaw, new Date().toISOString()),
@@ -408,6 +409,14 @@ function normalizeWsChannelPayload(data: unknown): Channel | null {
     unreadCount: typeof dataObj.unreadCount === 'number' ? dataObj.unreadCount : 0,
     mentionCount: typeof dataObj.mentionCount === 'number' ? dataObj.mentionCount : 0,
   }
+}
+
+function normalizeWsPresence(value: unknown): PresenceStatus {
+  const raw = String(value || '').toLowerCase()
+  if (raw === 'online' || raw === 'away' || raw === 'dnd' || raw === 'offline') {
+    return raw
+  }
+  return 'offline'
 }
 
 function parseWsChannelUpdated(data: unknown): Channel | null {
@@ -419,21 +428,19 @@ function parseWsChannelUpdated(data: unknown): Channel | null {
     return null
   }
 }
-function parseWsCustomStatusEvent(data: Record<string, unknown>) {
+function parseWsCustomStatusEvent(data: RawStatusData) {
   const text = typeof data.text === 'string' && data.text ? data.text : null
   const emoji = typeof data.emoji === 'string' && data.emoji ? data.emoji : null
-  if (!text && !emoji) return null
-  const rawExpiry = data.expires_at
-  const expiresAt =
-    typeof rawExpiry === 'string' || typeof rawExpiry === 'number' ? rawExpiry : null
-  return { text, emoji, expiresAt }
+  const expiry = data.expires_at
+  const expiresAt = typeof expiry === 'string' || typeof expiry === 'number' ? expiry : null
+  return text || emoji ? { text, emoji, expiresAt } : null
 }
 function parseWsPresenceEntry(raw: unknown) {
   const data = asWsRecord(raw)
   const userId = normalizeUnreadId(data?.user_id)
   const status = typeof data?.status === 'string' ? data.status.toLowerCase() : ''
   if (!data || !userId || !/^(online|away|dnd|offline)$/.test(status)) return null
-  return { data, userId, status: status as PresenceStatus }
+  return { data, userId, status: normalizeWsPresence(status) }
 }
 const resolveWsChannelId = (data: Record<string, unknown> | null, envelope: WsEnvelope) =>
   normalizeUnreadId(data?.channel_id ?? envelope.channel_id ?? envelope.broadcast?.channel_id)
@@ -495,6 +502,15 @@ function extractActivityReadIds(data: Record<string, unknown>): string[] {
   return [...ids]
 }
 
+// Raw status data from WebSocket
+interface RawStatusData {
+  user_id?: unknown
+  status?: unknown
+  text?: unknown
+  emoji?: unknown
+  expires_at?: unknown
+}
+
 // Raw unread data from WebSocket
 interface RawUnreadData {
   channel_id?: unknown
@@ -512,8 +528,12 @@ export function useWebSocket() {
   const activityStore = useActivityStore()
   const toast = useToast()
   const refreshes = new Map<string, Promise<void>>()
-  const channelHydrations = new Map<string, Promise<void>>()
-  const statusReconciles = new Map<string, Promise<void>>()
+  const hydrations = new Map<string, Promise<void>>()
+  const statusLoads = new Map<string, Promise<void>>()
+  const statusGens = new Map<string, number>()
+  const followUps = new Set<string>()
+  const isSelf = (id: string) => normalizeUnreadId(authStore.user?.id) === id
+  const resetLoads = () => [hydrations, statusLoads, statusGens, followUps].forEach(m => m.clear())
   function applyFields(id: string, f: WsCustomStatus, status?: PresenceStatus) {
     userSummary.applyUserStatusSnapshot({
       userId: id,
@@ -522,78 +542,79 @@ export function useWebSocket() {
       statusEmoji: f.emoji,
       statusExpiresAt: f.expiresAt,
     })
-    if (normalizeUnreadId(authStore.user?.id) !== id) return
-    authStore.syncUserStatusSnapshot({
-      ...(status ? { status } : {}),
-      text: f.text,
-      emoji: f.emoji,
-      expiresAt: f.expiresAt,
-    })
+    if (!isSelf(id)) return
+    authStore.syncUserStatusSnapshot({ ...(status ? { status } : {}), ...f })
   }
   function reconcileCustomStatus(userId: string): Promise<void> {
-    const existing = statusReconciles.get(userId)
-    if (existing) return existing
+    const gen = statusGens.get(userId) ?? 0
+    if (statusLoads.has(userId)) {
+      followUps.add(userId)
+      return statusLoads.get(userId)!
+    }
     const promise = (async () => v4Api.get<unknown>(`/users/${userId}`))()
       .then(({ data }): void => {
-        if (statusReconciles.get(userId) !== promise) return
+        if (statusLoads.get(userId) !== promise || statusGens.get(userId) !== gen) return
         const parsed = userSummary.parseV4UserCustomStatus?.(data)
         if (parsed) applyFields(userId, parsed)
         else log.warn('Ignoring malformed custom status reconcile', userId)
       })
       .catch(error => logWsLookupFailure('Custom status reconcile skipped', userId, error))
-      .finally(() => statusReconciles.get(userId) === promise && statusReconciles.delete(userId))
-    statusReconciles.set(userId, promise)
+      .finally(() => {
+        if (statusLoads.get(userId) !== promise) return
+        statusLoads.delete(userId)
+        if (followUps.delete(userId) && userSummary.getCachedCustomStatus?.(userId))
+          void reconcileCustomStatus(userId)
+      })
+    statusLoads.set(userId, promise)
     return promise
   }
   function handleStatusEntry(raw: unknown) {
     const entry = parseWsPresenceEntry(raw)
     if (!entry) return
     const { data, userId, status } = entry
+    statusGens.set(userId, (statusGens.get(userId) ?? 0) + 1)
     presenceStore.updatePresenceFromEvent(userId, status)
     const fields = parseWsCustomStatusEvent(data)
     if (fields) {
-      statusReconciles.delete(userId)
+      void [statusLoads, followUps].forEach(m => m.delete(userId))
       return applyFields(userId, fields, status)
     }
     userSummary.applyUserStatusSnapshot({ userId, presence: status })
-    const selfId = normalizeUnreadId(authStore.user?.id)
-    if (selfId === userId) authStore.syncUserStatusSnapshot({ status })
+    if (isSelf(userId)) authStore.syncUserStatusSnapshot({ status })
     if (userSummary.getCachedCustomStatus?.(userId)) void reconcileCustomStatus(userId)
   }
-  function mergeChannel(channel: Channel): Channel {
-    const existing = channelStore.channels.find(c => c.id === channel.id)
-    if (!existing) return channel
-    const { unreadCount = channel.unreadCount, mentionCount = channel.mentionCount } = existing
-    return { ...channel, unreadCount, mentionCount }
-  }
   function upsertChannel(channel: Channel) {
-    const merged = mergeChannel(channel)
-    if (channelStore.channels.some(c => c.id === channel.id)) channelStore.updateChannel(merged)
-    else channelStore.addChannel(merged)
+    const existing = channelStore.channels.find(c => c.id === channel.id)
+    if (!existing) return channelStore.addChannel(channel)
+    const { unreadCount = channel.unreadCount, mentionCount = channel.mentionCount } = existing
+    channelStore.updateChannel({ ...channel, unreadCount, mentionCount })
   }
   function hydrateChannel(channelId: string): Promise<void> {
-    const existing = channelHydrations.get(channelId)
+    const existing = hydrations.get(channelId)
     if (existing) return existing
     const load = (url: string) =>
       (async () => v4Api.get<unknown>(url))().catch(error => {
         logWsLookupFailure('Channel hydration skipped', channelId, error)
         return null
       })
+    const lookup: { promise?: Promise<void> } = {}
+    const active = () => hydrations.get(channelId) === lookup.promise
     const hydration = (async () => {
       const [channelRes, memberRes] = await Promise.all([
         load(`/channels/${channelId}`),
         load(`/channels/${channelId}/members/me`),
       ])
-      const member = asWsRecord(memberRes?.data)
-      if (normalizeUnreadId(member?.channel_id) !== channelId) {
+      if (!active()) return
+      if (normalizeUnreadId(asWsRecord(memberRes?.data)?.channel_id) !== channelId) {
         if (memberRes) log.warn('Ignoring invalid channel membership payload', channelId)
         return
       }
       const channel = normalizeWsChannelPayload(channelRes?.data)
       if (channel) upsertChannel(channel)
       else if (channelRes) log.warn('Ignoring malformed channel payload', channelId)
-    })().finally(() => channelHydrations.delete(channelId))
-    channelHydrations.set(channelId, hydration)
+    })().finally(() => active() && hydrations.delete(channelId))
+    lookup.promise = hydration
+    hydrations.set(channelId, hydration)
     return hydration
   }
   function refreshChannelMentions(channelId: string): Promise<void> {
@@ -692,7 +713,9 @@ export function useWebSocket() {
     }
 
     if (Array.isArray(dataObj.statuses)) {
-      dataObj.statuses.forEach(handleStatusEntry)
+      dataObj.statuses.forEach((rawStatus: unknown) => {
+        handleStatusEntry(rawStatus)
+      })
     }
   }
 
@@ -849,6 +872,7 @@ export function useWebSocket() {
           reconnectAttempt.value = 0
           stopCountdown()
           stopStatusTimer()
+          resetLoads()
           const reason =
             terminalAuthReason === 'token_changed' && authStore.logoutAllInFlight
               ? 'logout_all'
@@ -864,6 +888,7 @@ export function useWebSocket() {
           reconnectAttempt.value = 0
           stopCountdown()
           stopStatusTimer()
+          resetLoads()
           return
         }
 
@@ -1137,6 +1162,11 @@ export function useWebSocket() {
       case 'user_presence': {
         const entry = parseWsPresenceEntry(envelope.data)
         if (entry) presenceStore.updatePresenceFromEvent(entry.userId, entry.status)
+        // user_presence carries no custom metadata; sync self without touching status fields.
+        if (entry && isSelf(entry.userId)) {
+          userSummary.applyUserStatusSnapshot({ userId: entry.userId, presence: entry.status })
+          authStore.syncUserStatusSnapshot({ status: entry.status })
+        }
         break
       }
 
@@ -1144,9 +1174,9 @@ export function useWebSocket() {
         handleStatusEntry(envelope.data)
         break
 
-      case 'channel_created':
+      case 'channel_deleted':
       case 'channel_restored':
-      case 'channel_deleted': {
+      case 'channel_created': {
         const channelId = resolveWsChannelId(asWsRecord(envelope.data), envelope)
         if (!channelId) break
         if (envelope.event === 'channel_deleted') channelStore.removeChannel(channelId)
@@ -1156,16 +1186,15 @@ export function useWebSocket() {
 
       case 'channel_updated': {
         const channel = parseWsChannelUpdated(envelope.data)
-        if (channel) channelStore.updateChannel(mergeChannel(channel))
+        if (channel) upsertChannel(channel)
         break
       }
       case 'user_added': {
         const data = asWsRecord(envelope.data)
         const selfId = normalizeUnreadId(authStore.user?.id)
         const channelId = resolveWsChannelId(data, envelope)
-        if (selfId && channelId && normalizeUnreadId(data?.user_id) === selfId) {
+        if (selfId && channelId && normalizeUnreadId(data?.user_id) === selfId)
           void hydrateChannel(channelId)
-        }
         break
       }
 
@@ -1274,6 +1303,7 @@ export function useWebSocket() {
     wsConnectionId = null
     wsLastSeq = 0
     lastResyncRequestAt = null
+    resetLoads()
     updateConnectionStatus()
   }
 
