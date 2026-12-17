@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type APIResponse, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -242,7 +242,7 @@ export function uniqueMessage(prefix: string): string {
   return `${prefix} ${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-async function liveApi<T>(
+export async function liveApi<T>(
   user: Pick<LiveUser, 'token'>,
   path: string,
   init: { method?: string; body?: unknown } = {}
@@ -265,6 +265,76 @@ async function liveApi<T>(
   }
 
   return (await response.json()) as T
+}
+
+export async function livePostCount(
+  user: Pick<LiveUser, 'token'>,
+  channelId: string,
+  message: string
+): Promise<number> {
+  const path = `/channels/${channelId}/posts?limit=100`
+  const { messages } = await liveApi<{ messages: Array<{ message: string }> }>(user, path)
+  return messages.filter(post => post.message === message).length
+}
+
+/** Match the POST /posts response whose request body carries `message`. */
+export function isPostResponseFor(response: APIResponse, message: string): boolean {
+  const request = response.request()
+  try {
+    return (
+      request.method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/posts') &&
+      (request.postDataJSON() as { message?: string } | null)?.message === message
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Forward live WebSocket traffic while optionally dropping or injecting a frame.
+ * Call at most once per page: Playwright has no `unrouteWebSocket` API, so page
+ * teardown clears the tap (and `page.unrouteAll()` does not remove it).
+ */
+export async function tapLiveWebSocket(page: Page) {
+  let dropMessage: string | null = null
+  let dropped = false
+  let sendToPage: ((frame: string) => void) | null = null
+  const serverFrames: string[] = []
+  const clientFrames: string[] = []
+  const urls: string[] = []
+  await page.routeWebSocket(/\/api\/v4\/websocket/, ws => {
+    urls.push(ws.url())
+    const server = ws.connectToServer()
+    sendToPage = frame => ws.send(frame)
+    ws.onMessage(message => {
+      clientFrames.push(String(message))
+      server.send(message)
+    })
+    server.onMessage(message => {
+      const text = String(message)
+      serverFrames.push(text)
+      if (dropMessage && text.includes('"event":"posted"') && text.includes(dropMessage)) {
+        dropped = true
+        return
+      }
+      ws.send(message)
+    })
+  })
+  return {
+    urls,
+    serverFrames,
+    clientFrames,
+    dropped: () => dropped,
+    setDropMessage: (message: string | null) => {
+      dropMessage = message
+      if (message !== null) dropped = false
+    },
+    sendToPage: (frame: string) => {
+      if (!sendToPage) throw new Error('live websocket is not connected')
+      sendToPage(frame)
+    },
+  }
 }
 
 /**
