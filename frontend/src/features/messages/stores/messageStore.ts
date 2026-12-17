@@ -2,7 +2,6 @@ import { log } from '@/utils/log'
 import { defineStore } from 'pinia'
 import { ref, computed, type ComputedRef } from 'vue'
 import { postsApi, type Post } from '../../../api/posts'
-import { useChannelStore } from '@/features/channels/stores/channelStore'
 import { useUnreadStore } from '@/features/unreads/stores/unreadStore'
 import { useAuthStore } from '../../auth/stores/authStore'
 import { useTeamStore } from '@/features/teams/stores/teamStore'
@@ -579,23 +578,6 @@ export const useMessageStore = defineStore('messageStore', () => {
         } else {
           channelMessages.push(message)
         }
-      }
-    }
-
-    // Handle notifications
-    const channelStore = useChannelStore()
-    const authStore = useAuthStore()
-
-    // Unread message counts are authoritative from websocket unread events.
-    // Keep only local mention hinting for now.
-    if (channelStore.currentChannelId !== message.channelId) {
-      const unreadStore = useUnreadStore()
-
-      // Check for mention
-      const currentUser = authStore.user
-      if (currentUser && message.content.includes(`@${currentUser.username}`)) {
-        unreadStore.channelMentions[message.channelId] =
-          (unreadStore.channelMentions[message.channelId] || 0) + 1
       }
     }
   }
