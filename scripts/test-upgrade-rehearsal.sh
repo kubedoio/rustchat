@@ -341,6 +341,11 @@ if grep -Fq "docker image inspect upgrade-rehearsal-backend:0.0.0-head" "${CLEAN
 else
   bad "clean rehearsal uses the locally built target image"
 fi
+if grep -Eq '^docker run -d --name rustchat-upgrade-[^ ]+-pg .* -e LANG=en_US\.utf8 ' "${CLEAN_DOCKER_LOG}" 2>/dev/null; then
+  ok "clean rehearsal initializes Postgres with a UTF8 locale"
+else
+  bad "clean rehearsal initializes Postgres with a UTF8 locale"
+fi
 
 # ---------- Generated secrets avoid the published backend's weak patterns ----------
 

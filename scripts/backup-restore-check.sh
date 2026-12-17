@@ -531,32 +531,34 @@ note "restored dump into a fresh database"
 collect_facts "${DST_DB}" > "${WORK_DIR}/facts_restored.txt"
 
 # Compare source and restored inventory. The pinned Quay EDB client image
-# does not ship diffutils, so compare checksums first and fall back to an awk
-# line-by-line report when the files differ.
+# does not ship diffutils, so use awk to emit a line-by-line report and fail
+# closed on any difference (or if awk cannot read either file).
 compare_facts() {
   local source="$1" restored="$2" report="$3"
-  if [[ "$(sha256sum "${source}" | cut -d' ' -f1)" == "$(sha256sum "${restored}" | cut -d' ' -f1)" ]]; then
-    : > "${report}"
-    return 0
-  fi
-  if command -v diff >/dev/null 2>&1; then
-    diff -u "${source}" "${restored}" > "${report}" || true
-    return 1
-  fi
   awk '
-    FNR == NR { expected[FNR] = $0; count = FNR; next }
+    FILENAME == ARGV[1] {
+      expected[FNR] = $0
+      count = FNR
+      next
+    }
     {
+      seen = FNR
       if (FNR > count) {
         printf "+%s\n", $0
+        different = 1
       } else if ($0 != expected[FNR]) {
         printf "-%s\n+%s\n", expected[FNR], $0
+        different = 1
       }
     }
     END {
-      for (i = FNR + 1; i <= count; i++) printf "-%s\n", expected[i]
+      for (i = seen + 1; i <= count; i++) {
+        printf "-%s\n", expected[i]
+        different = 1
+      }
+      exit (different ? 1 : 0)
     }
   ' "${source}" "${restored}" > "${report}"
-  return 1
 }
 if ! compare_facts "${WORK_DIR}/facts_source.txt" "${WORK_DIR}/facts_restored.txt" "${WORK_DIR}/facts.diff"; then
   sed -n '1,60p' "${WORK_DIR}/facts.diff" >&2
