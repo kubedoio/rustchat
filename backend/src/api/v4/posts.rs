@@ -526,6 +526,7 @@ async fn get_post_thread(
                 hashtags: String::new(),
                 file_ids: post.file_ids.into_iter().map(encode_mm_id).collect(),
                 pending_post_id: post.client_msg_id.unwrap_or_default(),
+                is_pinned: post.is_pinned,
                 metadata: None,
                 is_bot: false,
                 edit_history,
@@ -891,10 +892,7 @@ async fn delete_post(
 
     let broadcast = WsEnvelope::event(
         EventType::MessageDeleted,
-        serde_json::json!({
-            "post_id": post_id,
-            "channel_id": post_channel_id
-        }),
+        deleted_post,
         Some(post_channel_id),
     )
     .with_broadcast(WsBroadcast {
@@ -1289,6 +1287,7 @@ async fn create_ephemeral_post(
         hashtags: "".to_string(),
         file_ids: input.post.file_ids,
         pending_post_id: input.post.pending_post_id.unwrap_or_default(),
+        is_pinned: false,
         metadata: None,
         is_bot: false,
         edit_history: Vec::new(),

@@ -316,19 +316,17 @@ async fn delete_post(
         return Err(AppError::Forbidden("Cannot delete this post".to_string()));
     }
 
-    repo.soft_delete_post_simple(id).await?;
+    let deleted_post: PostResponse = repo.soft_delete_post(id).await?.into();
+    let channel_id = deleted_post.channel_id;
 
     // Broadcast deletion
     let broadcast = crate::realtime::WsEnvelope::event(
         crate::realtime::EventType::MessageDeleted,
-        serde_json::json!({
-            "post_id": id,
-            "channel_id": post.channel_id
-        }),
-        Some(post.channel_id),
+        deleted_post,
+        Some(channel_id),
     )
     .with_broadcast(crate::realtime::WsBroadcast {
-        channel_id: Some(post.channel_id),
+        channel_id: Some(channel_id),
         team_id: None,
         user_id: None,
         exclude_user_id: None,
