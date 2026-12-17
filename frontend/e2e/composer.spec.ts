@@ -2,9 +2,12 @@ import { expect, test, type Page } from '@playwright/test'
 import {
   clearLiveRateLimits,
   isLiveRun,
+  isPostResponseFor,
+  livePostCount,
   loadLiveState,
   openLiveApp,
   selectLiveChannel,
+  tapLiveWebSocket,
   uniqueMessage,
   type LiveState,
 } from './support/live'
@@ -17,6 +20,7 @@ const ONE_PIXEL_PNG = Buffer.from(
 )
 
 let liveState: LiveState
+let liveSocket: Awaited<ReturnType<typeof tapLiveWebSocket>>
 
 async function composer(page: Page) {
   const input = page.locator('[aria-label="Message composer"]')
@@ -30,6 +34,7 @@ test.describe('Mattermost Composer against the live backend', () => {
   test.beforeEach(async ({ page }) => {
     clearLiveRateLimits()
     liveState = loadLiveState()
+    liveSocket = await tapLiveWebSocket(page)
     await openLiveApp(page, liveState.admin.token)
     await selectLiveChannel(page, liveState.channels.general)
   })
@@ -66,6 +71,57 @@ test.describe('Mattermost Composer against the live backend', () => {
     await expect(page.getByTestId('user-menu-trigger')).toBeVisible({ timeout: 30000 })
     await selectLiveChannel(page, liveState.channels.general)
     await expect(page.getByText(message, { exact: true })).toBeVisible({ timeout: 15000 })
+  })
+
+  test('retries a failed send and persists exactly one post', async ({ page }) => {
+    const input = await composer(page)
+    const message = uniqueMessage('live retry')
+    const channelId = liveState.channels.general.id
+    const postPattern = `**/channels/${channelId}/posts`
+    let firstClientId = ''
+    await page.route(postPattern, async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      const body = route.request().postDataJSON() as { client_msg_id?: string } | null
+      firstClientId = body?.client_msg_id ?? ''
+      const committed = await route.fetch()
+      expect(committed.ok(), `first POST failed with HTTP ${committed.status()}`).toBe(true)
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'forced retry after commit' }),
+      })
+    })
+    liveSocket.setDropMessage(message)
+    try {
+      await input.fill(message)
+      await input.press('Enter')
+      const row = page.locator('[data-message-id]', { hasText: message })
+      await expect(row.getByTestId('message-status-failed')).toBeVisible({ timeout: 15000 })
+      await expect(row.getByTestId('message-retry-button')).toBeVisible()
+      await expect.poll(liveSocket.dropped, { timeout: 15000 }).toBe(true)
+      await expect
+        .poll(() => livePostCount(liveState.admin, channelId, message), { timeout: 15000 })
+        .toBe(1)
+      const retry = page.waitForResponse(r => isPostResponseFor(r, message))
+      liveSocket.setDropMessage(null)
+      await page.unroute(postPattern)
+      await row.getByTestId('message-retry-button').click()
+      const retryResponse = await retry
+      expect(retryResponse.ok(), `retry POST failed with HTTP ${retryResponse.status()}`).toBe(true)
+      const retryBody = retryResponse.request().postDataJSON() as { client_msg_id?: string } | null
+      await expect(row.getByTestId('message-status-failed')).toHaveCount(0, { timeout: 15000 })
+      await expect(page.getByText('Sending...', { exact: true })).toHaveCount(0, {
+        timeout: 15000,
+      })
+      await expect(row).toHaveCount(1, { timeout: 15000 })
+      await expect
+        .poll(() => livePostCount(liveState.admin, channelId, message), { timeout: 15000 })
+        .toBe(1)
+      expect(firstClientId).toBeTruthy()
+      expect(retryBody?.client_msg_id).toBe(firstClientId)
+    } finally {
+      liveSocket.setDropMessage(null)
+    }
   })
 
   test('inserts a newline on Shift+Enter', async ({ page }) => {
