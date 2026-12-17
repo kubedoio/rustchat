@@ -37,6 +37,10 @@ pub fn fixture(file: &str, key: &str) -> Value {
     let raw = match file {
         "auth.json" => include_str!("../fixtures/mobile/auth.json"),
         "mobile.json" => include_str!("../fixtures/mobile/mobile.json"),
+        "threads.json" => include_str!("../fixtures/mobile/threads.json"),
+        "search.json" => include_str!("../fixtures/mobile/search.json"),
+        "notifications.json" => include_str!("../fixtures/mobile/notifications.json"),
+        "calls.json" => include_str!("../fixtures/mobile/calls.json"),
         "posts.json" | "interactions.json" | "reconnect.json" => {
             include_str!("../fixtures/mobile/journeys.json")
         }

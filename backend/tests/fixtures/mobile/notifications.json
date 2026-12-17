@@ -1,0 +1,98 @@
+{
+  "device_request": {
+    "device_id": "__DEVICE_ID__",
+    "token": "__TOKEN__",
+    "platform": "__PLATFORM__"
+  },
+  "device_delete_request": {
+    "device_id": "__DEVICE_ID__"
+  },
+  "status_ok_response": {
+    "status": "OK"
+  },
+  "preference_response": {
+    "user_id": "01234567890123456789012345",
+    "category": "notifications",
+    "name": "push",
+    "value": "all"
+  },
+  "push_preference_update": [
+    {
+      "user_id": "__USER_ID__",
+      "category": "notifications",
+      "name": "push",
+      "value": "__VALUE__"
+    }
+  ],
+  "profile_notify_props_request": {
+    "notify_props": {
+      "desktop": "mention",
+      "email": "true",
+      "push": "mention"
+    }
+  },
+  "profile_notify_props_response": {
+    "id": "01234567890123456789012345",
+    "username": "mobileuser",
+    "notify_props": {
+      "desktop": "mention",
+      "email": "true",
+      "push": "mention"
+    }
+  },
+  "profile_notify_props_disable_email_request": {
+    "notify_props": {
+      "desktop": "mention",
+      "email": "false",
+      "push": "mention"
+    }
+  },
+  "profile_notify_props_disable_email_response": {
+    "id": "01234567890123456789012345",
+    "username": "mobileuser",
+    "notify_props": {
+      "desktop": "mention",
+      "email": "false",
+      "push": "mention"
+    }
+  },
+  "push_proxy_message_payload": {
+    "token": "device-token",
+    "title": "alice in Town Square",
+    "body": "hello mobile",
+    "platform": "ios",
+    "type": "message",
+    "data": {
+      "channel_id": "01234567890123456789012345",
+      "post_id": "01234567890123456789012345",
+      "type": "message",
+      "version": "2",
+      "sender_name": "alice",
+      "server_url": ""
+    }
+  },
+  "push_proxy_call_payload": {
+    "token": "device-token",
+    "title": "Incoming call from Bob",
+    "body": "Tap to answer",
+    "platform": "ios",
+    "type": "call",
+    "data": {
+      "channel_id": "01234567890123456789012345",
+      "post_id": "01234567890123456789012345",
+      "type": "message",
+      "sub_type": "calls",
+      "version": "2",
+      "sender_name": "Bob",
+      "server_url": "",
+      "call_uuid": "01234567-89ab-cdef-0123-456789abcdef"
+    }
+  },
+  "notification_ack_501": {
+    "id": "api.context.501",
+    "message": "This endpoint is not implemented on this server",
+    "detailed_error": "notifications_ack",
+    "request_id": "",
+    "status_code": 501
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "participant": {
+    "id": "01234567890123456789012345",
+    "create_at": 1700000000000,
+    "update_at": 1700000000000,
+    "delete_at": 0,
+    "username": "mobileuser",
+    "first_name": "",
+    "last_name": "",
+    "nickname": "Mobile User",
+    "email": "",
+    "email_verified": false,
+    "auth_service": "",
+    "roles": "system_user",
+    "locale": "en",
+    "notify_props": {},
+    "props": {},
+    "last_password_update": 0,
+    "last_picture_update": 0,
+    "failed_attempts": 0,
+    "mfa_active": false,
+    "timezone": {
+      "automaticTimezone": "UTC",
+      "manualTimezone": "UTC",
+      "useAutomaticTimezone": "true"
+    }
+  },
+  "post_in_thread": {
+    "id": "01234567890123456789012345",
+    "channel_id": "01234567890123456789012345",
+    "user_id": "01234567890123456789012345",
+    "message": "Thread root",
+    "create_at": 1700000000000
+  },
+  "thread": {
+    "id": "01234567890123456789012345",
+    "reply_count": 1,
+    "last_reply_at": 1700000000001,
+    "last_viewed_at": 0,
+    "participants": [
+      {
+        "id": "01234567890123456789012345",
+        "create_at": 1700000000000,
+        "update_at": 1700000000000,
+        "delete_at": 0,
+        "username": "mobileuser",
+        "first_name": "",
+        "last_name": "",
+        "nickname": "Mobile User",
+        "email": "",
+        "email_verified": false,
+        "auth_service": "",
+        "roles": "system_user",
+        "locale": "en",
+        "notify_props": {},
+        "props": {},
+        "last_password_update": 0,
+        "last_picture_update": 0,
+        "failed_attempts": 0,
+        "mfa_active": false,
+        "timezone": {
+          "automaticTimezone": "UTC",
+          "manualTimezone": "UTC",
+          "useAutomaticTimezone": "true"
+        }
+      }
+    ],
+    "post": {
+      "id": "01234567890123456789012345",
+      "channel_id": "01234567890123456789012345",
+      "user_id": "01234567890123456789012345",
+      "message": "Thread root",
+      "create_at": 1700000000000
+    },
+    "unread_replies": 0,
+    "unread_mentions": 0,
+    "is_following": true
+  },
+  "thread_list_response": {
+    "threads": [
+      {
+        "id": "01234567890123456789012345",
+        "reply_count": 1,
+        "last_reply_at": 1700000000001,
+        "last_viewed_at": 0,
+        "participants": [
+          {
+            "id": "01234567890123456789012345",
+            "create_at": 1700000000000,
+            "update_at": 1700000000000,
+            "delete_at": 0,
+            "username": "mobileuser",
+            "first_name": "",
+            "last_name": "",
+            "nickname": "Mobile User",
+            "email": "",
+            "email_verified": false,
+            "auth_service": "",
+            "roles": "system_user",
+            "locale": "en",
+            "notify_props": {},
+            "props": {},
+            "last_password_update": 0,
+            "last_picture_update": 0,
+            "failed_attempts": 0,
+            "mfa_active": false,
+            "timezone": {
+              "automaticTimezone": "UTC",
+              "manualTimezone": "UTC",
+              "useAutomaticTimezone": "true"
+            }
+          }
+        ],
+        "post": {
+          "id": "01234567890123456789012345",
+          "channel_id": "01234567890123456789012345",
+          "user_id": "01234567890123456789012345",
+          "message": "Thread root",
+          "create_at": 1700000000000
+        },
+        "unread_replies": 0,
+        "unread_mentions": 0,
+        "is_following": true
+      }
+    ],
+    "total": 1,
+    "total_unread_threads": 0,
+    "total_unread_mentions": 0
+  },
+  "thread_posts_response": {
+    "order": ["01234567890123456789012345"],
+    "posts": {},
+    "next_cursor": null
+  }
+}
