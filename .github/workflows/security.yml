@@ -31,6 +31,9 @@ jobs:
           POSTGRES_USER: rustchat
           POSTGRES_PASSWORD: rustchat
           POSTGRES_DB: rustchat
+          # The Quay EDB image has no default LANG; without this initdb creates
+          # a SQL_ASCII cluster whose varchar lengths count bytes, not chars.
+          LANG: en_US.utf8
         ports:
           - 5432/tcp
         options: >-

@@ -184,6 +184,7 @@ jobs:
             -e POSTGRES_USER=rustchat \
             -e POSTGRES_PASSWORD=rustchat \
             -e POSTGRES_DB=rustchat \
+            -e LANG=en_US.utf8 \
             -p 5433:5432 \
             --health-cmd pg_isready \
             --health-interval 10s \
@@ -751,6 +752,9 @@ jobs:
           # Trust auth for the throwaway CI database: no credentials exist
           # to leak (the service is only reachable from the job runner).
           POSTGRES_HOST_AUTH_METHOD: trust
+          # The Quay EDB image has no default LANG; without this initdb creates
+          # a SQL_ASCII cluster whose varchar lengths count bytes, not chars.
+          LANG: en_US.utf8
         ports:
           - 5433:5432
         options: >-
@@ -791,6 +795,9 @@ jobs:
           # Trust auth for the throwaway CI database: no credentials exist
           # to leak (the service is only reachable from the job runner).
           POSTGRES_HOST_AUTH_METHOD: trust
+          # The Quay EDB image has no default LANG; without this initdb creates
+          # a SQL_ASCII cluster whose varchar lengths count bytes, not chars.
+          LANG: en_US.utf8
         ports:
           - 5433:5432
         options: >-
@@ -909,9 +916,14 @@ jobs:
           source = Path("docker-compose.prod.yml").read_text()
           old = "    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
           new = "    image: quay.io/enterprisedb/postgresql:16@sha256:e5aae5376a8e9a2a1f29044076a05726f2cd501a7aab884fd6b24c17ca3ff94a"
+          old_env = "      POSTGRES_DB: rustchat\n"
+          new_env = old_env + "      LANG: en_US.utf8\n"
           if source.count(old) != 1:
               raise SystemExit("expected exactly one pinned postgres image in docker-compose.prod.yml")
-          Path(os.environ["UPGRADE_COMPOSE"]).write_text(source.replace(old, new))
+          if source.count(old_env) != 1:
+              raise SystemExit("expected exactly one postgres database entry in docker-compose.prod.yml")
+          staged = source.replace(old, new).replace(old_env, new_env)
+          Path(os.environ["UPGRADE_COMPOSE"]).write_text(staged)
           PY
 
       - name: Run upgrade and rollback rehearsal
