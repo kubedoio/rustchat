@@ -1,0 +1,228 @@
+{
+  "posts": {
+    "post_response": {
+      "id": "01234567890123456789012345",
+      "create_at": 1700000000000,
+      "update_at": 1700000000000,
+      "delete_at": 0,
+      "edit_at": 0,
+      "user_id": "01234567890123456789012345",
+      "channel_id": "01234567890123456789012345",
+      "root_id": "",
+      "original_id": "",
+      "message": "",
+      "type": "",
+      "props": {},
+      "hashtags": "",
+      "file_ids": [],
+      "pending_post_id": "",
+      "is_pinned": false,
+      "is_bot": false
+    },
+    "post_list_response": {
+      "order": [
+        ""
+      ],
+      "posts": {},
+      "next_post_id": "",
+      "prev_post_id": ""
+    }
+  },
+  "interactions": {
+    "post_create_request": {
+      "channel_id": "__CHANNEL_ID__",
+      "message": "__MESSAGE__"
+    },
+    "post_patch_request": {
+      "message": "__MESSAGE__"
+    },
+    "post_response": {
+      "id": "01234567890123456789012345",
+      "create_at": 1700000000000,
+      "update_at": 1700000000000,
+      "delete_at": 0,
+      "edit_at": 0,
+      "user_id": "01234567890123456789012345",
+      "channel_id": "01234567890123456789012345",
+      "root_id": "",
+      "original_id": "",
+      "message": "Post message",
+      "type": "",
+      "props": {},
+      "hashtags": "",
+      "file_ids": [],
+      "pending_post_id": "",
+      "is_pinned": false,
+      "is_bot": false
+    },
+    "post_list_response": {
+      "order": [
+        "01234567890123456789012345"
+      ],
+      "posts": {},
+      "next_post_id": "",
+      "prev_post_id": ""
+    },
+    "post_delete_response": {
+      "status": "OK",
+      "id": "01234567890123456789012345"
+    },
+    "status_ok_response": {
+      "status": "OK"
+    },
+    "reaction_request": {
+      "user_id": "__USER_ID__",
+      "post_id": "__POST_ID__",
+      "emoji_name": "thumbsup"
+    },
+    "reaction_response": {
+      "user_id": "01234567890123456789012345",
+      "post_id": "01234567890123456789012345",
+      "emoji_name": "thumbsup",
+      "create_at": 1700000000000,
+      "update_at": 1700000000000,
+      "delete_at": 0,
+      "channel_id": "01234567890123456789012345",
+      "remote_id": ""
+    },
+    "file_info_response": {
+      "id": "01234567890123456789012345",
+      "user_id": "01234567890123456789012345",
+      "post_id": "",
+      "channel_id": "01234567890123456789012345",
+      "create_at": 1700000000000,
+      "update_at": 1700000000000,
+      "delete_at": 0,
+      "name": "image.png",
+      "extension": "png",
+      "size": 123,
+      "mime_type": "image/png",
+      "width": 2,
+      "height": 3,
+      "has_preview_image": true
+    },
+    "file_upload_response": {
+      "file_infos": [
+        {
+          "id": "01234567890123456789012345",
+          "user_id": "01234567890123456789012345",
+          "post_id": "",
+          "channel_id": "01234567890123456789012345",
+          "create_at": 1700000000000,
+          "update_at": 1700000000000,
+          "delete_at": 0,
+          "name": "image.png",
+          "extension": "png",
+          "size": 123,
+          "mime_type": "image/png",
+          "width": 2,
+          "height": 3,
+          "has_preview_image": true
+        }
+      ],
+      "client_ids": []
+    },
+    "file_link_response": {
+      "link": "/api/v4/files/01234567890123456789012345"
+    }
+  },
+  "reconnect": {
+    "hello": {
+      "event": "hello",
+      "seq": 0,
+      "data": {
+        "connection_id": "01234567890123456789012345",
+        "server_version": "rustchat-0.1.0",
+        "protocol_version": "1.0"
+      },
+      "broadcast": {
+        "omit_users": null,
+        "user_id": "",
+        "channel_id": "",
+        "team_id": ""
+      }
+    },
+    "initial_load": {
+      "event": "initial_load",
+      "seq": 1,
+      "data": {
+        "channels": [
+          {
+            "id": "01234567890123456789012345",
+            "create_at": 1700000000000,
+            "update_at": 1700000000000,
+            "delete_at": 0,
+            "team_id": "01234567890123456789012345",
+            "type": "O",
+            "display_name": "Journey Channel",
+            "name": "journey",
+            "header": "",
+            "purpose": "",
+            "last_post_at": 1700000000000,
+            "total_msg_count": 1,
+            "extra_update_at": 0,
+            "creator_id": "01234567890123456789012345"
+          }
+        ],
+        "channel_members": [
+          {
+            "channel_id": "01234567890123456789012345",
+            "user_id": "01234567890123456789012345",
+            "roles": "channel_user",
+            "last_viewed_at": 1700000000000,
+            "msg_count": 0,
+            "mention_count": 0,
+            "mention_count_root": 0,
+            "urgent_mention_count": 0,
+            "msg_count_root": 0,
+            "notify_props": {
+              "desktop": "default",
+              "mark_unread": "all"
+            },
+            "last_update_at": 0,
+            "scheme_guest": false,
+            "scheme_user": true,
+            "scheme_admin": false
+          }
+        ],
+        "channel_unreads": [
+          {
+            "channel_id": "01234567890123456789012345",
+            "msg_count": 1,
+            "msg_count_root": 1,
+            "mention_count": 0,
+            "mention_count_root": 0,
+            "urgent_mention_count": 0,
+            "last_viewed_at": 1700000000000
+          }
+        ],
+        "statuses": [
+          {
+            "user_id": "01234567890123456789012345",
+            "status": "online",
+            "manual": false,
+            "last_activity_at": 1700000000000,
+            "text": null,
+            "emoji": null,
+            "expires_at": null
+          }
+        ],
+        "server_time": 1700000000000
+      },
+      "broadcast": {
+        "omit_users": null,
+        "user_id": "01234567890123456789012345",
+        "channel_id": "",
+        "team_id": ""
+      }
+    },
+    "resync_required": {
+      "event": "resync_required",
+      "data": {
+        "reason": "replay_window_exceeded",
+        "connection_id": "01234567890123456789012345",
+        "last_seq": 1
+      }
+    }
+  }
+}
