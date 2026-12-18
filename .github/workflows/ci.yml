@@ -668,7 +668,22 @@ jobs:
       - name: Run live-stack E2E suite twice
         env:
           E2E_RUNS: '2'
-        run: scripts/e2e-live-stack.sh run -- e2e/auth.spec.ts e2e/composer.spec.ts e2e/settings_parity.spec.ts e2e/dm-consistency.spec.ts e2e/websocket-disconnection.spec.ts --project=chromium
+        run: >-
+          scripts/e2e-live-stack.sh run --
+          e2e/auth.spec.ts
+          e2e/composer.spec.ts
+          e2e/settings_parity.spec.ts
+          e2e/dm-consistency.spec.ts
+          e2e/websocket-disconnection.spec.ts
+          e2e/threads.spec.ts
+          e2e/search.spec.ts
+          e2e/calls-mobile.spec.ts
+          e2e/notification-deeplink.spec.ts
+          e2e/mobile-ux.spec.ts
+          e2e/channels-unread-presence.spec.ts
+          e2e/light-interactions.spec.ts
+          e2e/mobile-resilience.spec.ts
+          --project=chromium
 
       - name: Upload Playwright report
         if: failure()

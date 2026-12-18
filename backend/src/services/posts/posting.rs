@@ -1143,7 +1143,7 @@ pub async fn create_post(
         .await
         .unwrap_or_default();
     if let Some(team_id) = team_id_opt {
-        let _ = crate::services::unreads::increment_unreads_external(
+        if let Err(err) = crate::services::unreads::increment_unreads_external(
             state,
             channel_id,
             user_id,
@@ -1152,7 +1152,14 @@ pub async fn create_post(
             members,
             &input.message,
         )
-        .await;
+        .await
+        {
+            tracing::warn!(
+                channel_id = %channel_id,
+                error = %err,
+                "Failed to increment unread counts for new post"
+            );
+        }
     }
 
     // Push notifications

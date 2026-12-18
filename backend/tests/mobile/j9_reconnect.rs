@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
+use rustchat::mattermost_compat::id::parse_mm_or_uuid;
 use serde_json::{json, Value};
 
 use crate::harness::{assert_shape, create_post, fixture};
@@ -29,6 +30,39 @@ fn posted_post_id(envelope: &Value) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("embedded post has id: {post}"))
         .to_string()
+}
+
+fn channel_uuid(journey: &Journey) -> String {
+    parse_mm_or_uuid(&journey.channel.mm_id)
+        .unwrap_or_else(|| panic!("journey channel id decodes: {}", journey.channel.mm_id))
+        .to_string()
+}
+
+async fn receive_unread_update(
+    ws: &mut WsClient,
+    expected_seq: i64,
+    channel_uuid: &str,
+    expected_count: i64,
+) -> Value {
+    let envelope = ws.next_envelope(TIMEOUT).await;
+    assert_eq!(
+        envelope["event"], "unread_counts_updated",
+        "expected sequenced unread update: {envelope}"
+    );
+    assert_eq!(
+        envelope_seq(&envelope, "unread_counts_updated"),
+        expected_seq,
+        "unread updates share the reliable sequence stream: {envelope}"
+    );
+    assert_eq!(
+        envelope["data"]["channel_id"], channel_uuid,
+        "unread update targets the journey channel: {envelope}"
+    );
+    assert_eq!(
+        envelope["data"]["unread_count"], expected_count,
+        "unread update reports the incremented count: {envelope}"
+    );
+    envelope
 }
 
 fn assert_hello(envelope: &Value, connection_id: &str, expected_seq: i64) {
@@ -158,6 +192,7 @@ async fn j9_reconnect_with_sequence_number_replays_missed_events_once() {
         .as_str()
         .expect("hello data.connection_id")
         .to_string();
+    let channel_uuid = channel_uuid(&journey);
 
     // The online presence broadcast reaches the user themselves and is the
     // first sequenced event on the stream.
@@ -172,9 +207,16 @@ async fn j9_reconnect_with_sequence_number_replays_missed_events_once() {
     )
     .await;
     let p1_id = p1["id"].as_str().expect("p1 id").to_string();
-    let p1_event = ws_a.wait_event("posted", TIMEOUT).await;
+    let p1_event = ws_a.next_envelope(TIMEOUT).await;
     assert_eq!(posted_post_id(&p1_event), p1_id);
     assert_eq!(envelope_seq(&p1_event, "p1"), 2);
+    let _p1_unread = receive_unread_update(
+        &mut ws_a,
+        envelope_seq(&p1_event, "p1") + 1,
+        &channel_uuid,
+        1,
+    )
+    .await;
 
     let p2 = create_post(
         &journey.app,
@@ -184,20 +226,28 @@ async fn j9_reconnect_with_sequence_number_replays_missed_events_once() {
     )
     .await;
     let p2_id = p2["id"].as_str().expect("p2 id").to_string();
-    let p2_event = ws_a.wait_event("posted", TIMEOUT).await;
+    let p2_event = ws_a.next_envelope(TIMEOUT).await;
     assert_eq!(posted_post_id(&p2_event), p2_id);
     assert_eq!(
         envelope_seq(&p2_event, "p2"),
-        envelope_seq(&p1_event, "p1") + 1,
-        "posted events advance the reliable sequence by one"
+        envelope_seq(&_p1_unread, "p1 unread") + 1,
+        "posted events and unread updates advance the reliable sequence contiguously"
     );
+    let _p2_unread = receive_unread_update(
+        &mut ws_a,
+        envelope_seq(&p2_event, "p2") + 1,
+        &channel_uuid,
+        2,
+    )
+    .await;
 
     let last_seen_before_close = envelope_seq(&p1_event, "p1");
     ws_a.close().await;
     wait_user_offline(&journey.app, &journey.user_a, &journey.token_a).await;
 
-    // Resume from p1: p2 was already buffered on this connection while A was
-    // still attached, so it must be replayed exactly once.
+    // Resume from p1: every event after p1 (the p1 unread update, p2, and the
+    // p2 unread update) was buffered on this connection while A was still
+    // attached, so it must be replayed exactly once and in order.
     let mut ws_b = connect_ws(
         &journey.app,
         &journey.token_a,
@@ -208,16 +258,34 @@ async fn j9_reconnect_with_sequence_number_replays_missed_events_once() {
     let resumed_hello = ws_b.next_envelope(TIMEOUT).await;
     assert_hello(&resumed_hello, &connection_id, last_seen_before_close);
 
+    let replayed_p1_unread = receive_unread_update(
+        &mut ws_b,
+        envelope_seq(&p1_event, "p1") + 1,
+        &channel_uuid,
+        1,
+    )
+    .await;
     let replay = ws_b.next_envelope(TIMEOUT).await;
     assert_eq!(replay["event"], "posted");
     assert_eq!(posted_post_id(&replay), p2_id);
     assert_eq!(
         envelope_seq(&replay, "replayed p2"),
+        envelope_seq(&replayed_p1_unread, "replayed p1 unread") + 1
+    );
+    assert_eq!(
+        envelope_seq(&replay, "replayed p2"),
         envelope_seq(&p2_event, "p2")
     );
+    let replayed_p2_unread = receive_unread_update(
+        &mut ws_b,
+        envelope_seq(&replay, "replayed p2") + 1,
+        &channel_uuid,
+        2,
+    )
+    .await;
 
     let snapshot = ws_b.next_envelope(TIMEOUT).await;
-    let snapshot_seq = envelope_seq(&p2_event, "p2") + 1;
+    let snapshot_seq = envelope_seq(&replayed_p2_unread, "replayed p2 unread") + 1;
     assert_initial_load_snapshot(
         &snapshot,
         snapshot_seq,
@@ -240,7 +308,7 @@ async fn j9_reconnect_with_sequence_number_replays_missed_events_once() {
     )
     .await;
     let p3_id = p3["id"].as_str().expect("p3 id").to_string();
-    let p3_event = ws_b.wait_event("posted", TIMEOUT).await;
+    let p3_event = ws_b.next_envelope(TIMEOUT).await;
     assert_eq!(posted_post_id(&p3_event), p3_id);
     assert_eq!(
         envelope_seq(&p3_event, "p3"),
@@ -381,6 +449,7 @@ async fn j9_resync_required_for_unservable_sequence_emits_fresh_stream_and_snaps
         .as_str()
         .expect("hello data.connection_id")
         .to_string();
+    let channel_uuid = channel_uuid(&journey);
 
     let presence = receive_status_change(&mut ws_a).await;
     assert_eq!(envelope_seq(&presence, "presence"), 1);
@@ -393,10 +462,18 @@ async fn j9_resync_required_for_unservable_sequence_emits_fresh_stream_and_snaps
     )
     .await;
     let p1_id = p1["id"].as_str().expect("p1 id").to_string();
-    let p1_event = ws_a.wait_event("posted", TIMEOUT).await;
+    let p1_event = ws_a.next_envelope(TIMEOUT).await;
     assert_eq!(posted_post_id(&p1_event), p1_id);
-    let last_seq = envelope_seq(&p1_event, "p1");
-    assert_eq!(last_seq, 2);
+    assert_eq!(envelope_seq(&p1_event, "p1"), 2);
+    let p1_unread = receive_unread_update(
+        &mut ws_a,
+        envelope_seq(&p1_event, "p1") + 1,
+        &channel_uuid,
+        1,
+    )
+    .await;
+    let last_seq = envelope_seq(&p1_unread, "p1 unread");
+    assert_eq!(last_seq, 3);
 
     let post_path = format!("/api/v4/posts/{p1_id}");
     let (post_status, post_body) = get_json(&journey.app, &journey.token_a, &post_path).await;

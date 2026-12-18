@@ -1069,6 +1069,10 @@ pub async fn update_author_channel_read_in_tx(
 
 /// External (best-effort) unread increments: Redis cache + WS broadcast.
 /// Call this only after the DB transaction has committed.
+///
+/// Failures are logged and returned for observability, but post creation must
+/// remain best-effort: callers should log errors rather than failing the
+/// already-committed request.
 pub async fn increment_unreads_external(
     state: &AppState,
     channel_id: Uuid,
@@ -1078,14 +1082,33 @@ pub async fn increment_unreads_external(
     members: Vec<Uuid>,
     message: &str,
 ) -> ApiResult<()> {
+    let non_author_members: Vec<Uuid> = members.into_iter().filter(|m| *m != author_id).collect();
+
+    // Resolve mentions before checking out a Redis connection so a slow DB read
+    // cannot pin a pooled connection under concurrent posts.
+    let (mentioned_members, has_here) = if non_author_members.is_empty() {
+        (HashSet::new(), false)
+    } else {
+        let member_usernames = match fetch_member_usernames(state, &non_author_members).await {
+            Ok(usernames) => usernames,
+            Err(err) => {
+                warn!(
+                    channel_id = %channel_id,
+                    error = %err,
+                    "Failed to fetch member usernames during increment_unreads_external"
+                );
+                return Err(err);
+            }
+        };
+        resolve_mentioned_members(&non_author_members, &member_usernames, message)
+    };
+
     let mut conn = match state.redis.get().await {
         Ok(conn) => conn,
         Err(err) => {
             warn!(channel_id = %channel_id, error = %err, "Redis unavailable during increment_unreads_external; marking members dirty");
-            for mid in members {
-                if mid != author_id {
-                    mark_dirty_best_effort(state, mid, &format!("channel:{}", channel_id)).await;
-                }
+            for mid in &non_author_members {
+                mark_dirty_best_effort(state, *mid, &format!("channel:{}", channel_id)).await;
             }
             return Ok(());
         }
@@ -1094,15 +1117,9 @@ pub async fn increment_unreads_external(
     let last_msg_key = format!("rc:channel:{}:last_msg_id", channel_id);
     let _: () = conn.set(last_msg_key, message_seq).await.unwrap_or(());
 
-    let non_author_members: Vec<Uuid> = members.into_iter().filter(|m| *m != author_id).collect();
-
     if non_author_members.is_empty() {
         return Ok(());
     }
-
-    let member_usernames = fetch_member_usernames(state, &non_author_members).await?;
-    let (mentioned_members, has_here) =
-        resolve_mentioned_members(&non_author_members, &member_usernames, message);
 
     // Batch all per-member Redis writes and the final GET for each
     // unread count into a single pipeline.
@@ -1116,8 +1133,8 @@ pub async fn increment_unreads_external(
         let marker = format!("channel:{}", channel_id);
         let is_mentioned = mentioned_members.contains(mid);
 
-        pipe.cmd("INCR").arg(&unread_key).arg(1).ignore();
-        pipe.cmd("INCR").arg(&team_unread_key).arg(1).ignore();
+        pipe.cmd("INCR").arg(&unread_key).ignore();
+        pipe.cmd("INCR").arg(&team_unread_key).ignore();
         pipe.cmd("HINCRBY")
             .arg(&channel_hash_key)
             .arg("msg_count")
@@ -1181,7 +1198,28 @@ pub async fn increment_unreads_external(
         pipe.cmd("GET").arg(&unread_key);
     }
 
-    let counts: Vec<Option<i64>> = pipe.query_async(&mut conn).await.unwrap_or_default();
+    let counts_result = pipe.query_async(&mut conn).await;
+    // Release the pooled connection before any WebSocket broadcast or dirty
+    // marker write that can check out another Redis connection. Holding this
+    // connection across `state.ws_hub.broadcast` nested-acquires the same pool
+    // and deadlocks once concurrent posts fill the pool.
+    drop(conn);
+
+    let counts: Vec<Option<i64>> = match counts_result {
+        Ok(counts) => counts,
+        Err(err) => {
+            warn!(
+                channel_id = %channel_id,
+                error = %err,
+                "Redis pipeline failed during increment_unreads_external; marking members dirty"
+            );
+            let marker = format!("channel:{}", channel_id);
+            for mid in &non_author_members {
+                mark_dirty_best_effort(state, *mid, &marker).await;
+            }
+            return Err(err.into());
+        }
+    };
 
     for (mid, count) in non_author_members.iter().zip(counts.iter()) {
         let broadcast = crate::realtime::WsEnvelope::event(

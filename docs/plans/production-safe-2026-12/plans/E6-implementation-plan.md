@@ -490,6 +490,29 @@ below is wired and counted.
 `frontend/e2e/quarantine.json` (`expectedTests` and valid quarantine entries),
 `scripts/**` only if result-count tooling needs repair.
 
+**Approved scope extension (2026-12-18):** including the two pre-existing
+backend unread bugs that prevented the newly wired
+`e2e/channels-unread-presence.spec.ts` from passing in `frontend-e2e-live`:
+`INCR key 1` aborted the unread pipeline so no `unread_counts_updated` broadcast
+was emitted, and the v1 member read endpoint did not refresh the Redis unread
+caches so `/api/v1/unreads/overview` stayed stale. Scope adds
+`backend/src/services/unreads.rs`, `backend/src/services/posts/posting.rs`,
+`backend/src/services/posts/system.rs`, `backend/src/api/channels.rs`, and
+`backend/tests/service_unreads.rs`. `backend/src/api/v4/**` is not touched
+(gated; requires compat-reviewer co-approval if changed later).
+
+**CI-failure follow-up (2026-12-18):** once unread broadcasts were emitted, CI
+exposed a nested Redis-pool checkout in `increment_unreads_external`: it held a
+pooled connection while broadcasting to the cluster broadcaster, which checks
+out another connection, deadlocking under concurrent posts on small CPU-count
+runners (seen as `notification-deeplink.spec.ts` timing out after 50 parallel
+posts). `backend/src/services/unreads.rs` now resolves mentions before checking
+out a connection and drops the connection before broadcasting or writing dirty
+markers; `backend/tests/service_unreads.rs` adds a one-connection-pool
+regression test. `backend/tests/mobile/j9_reconnect.rs` now consumes the newly
+sequenced `unread_counts_updated` events instead of assuming posted events have
+contiguous sequence numbers. No additional production files were added.
+
 **Changes:** the observed `frontend-e2e-live` job runs an explicit spec list
 (`e2e/auth.spec.ts`, `e2e/composer.spec.ts`, `e2e/settings_parity.spec.ts`,
 `e2e/dm-consistency.spec.ts`, `e2e/websocket-disconnection.spec.ts`) twice via
