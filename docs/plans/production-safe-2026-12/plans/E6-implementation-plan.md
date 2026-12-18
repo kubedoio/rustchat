@@ -490,6 +490,17 @@ below is wired and counted.
 `frontend/e2e/quarantine.json` (`expectedTests` and valid quarantine entries),
 `scripts/**` only if result-count tooling needs repair.
 
+**Approved scope extension (2026-12-18):** including the two pre-existing
+backend unread bugs that prevented the newly wired
+`e2e/channels-unread-presence.spec.ts` from passing in `frontend-e2e-live`:
+`INCR key 1` aborted the unread pipeline so no `unread_counts_updated` broadcast
+was emitted, and the v1 member read endpoint did not refresh the Redis unread
+caches so `/api/v1/unreads/overview` stayed stale. Scope adds
+`backend/src/services/unreads.rs`, `backend/src/services/posts/posting.rs`,
+`backend/src/services/posts/system.rs`, `backend/src/api/channels.rs`, and
+`backend/tests/service_unreads.rs`. `backend/src/api/v4/**` is not touched
+(gated; requires compat-reviewer co-approval if changed later).
+
 **Changes:** the observed `frontend-e2e-live` job runs an explicit spec list
 (`e2e/auth.spec.ts`, `e2e/composer.spec.ts`, `e2e/settings_parity.spec.ts`,
 `e2e/dm-consistency.spec.ts`, `e2e/websocket-disconnection.spec.ts`) twice via
