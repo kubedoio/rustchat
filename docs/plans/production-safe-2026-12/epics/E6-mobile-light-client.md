@@ -8,43 +8,48 @@
 **Implementation plan:** [E6-implementation-plan](../plans/E6-implementation-plan.md).
 **Target:** 5 weeks after E2/E3 land.
 
-## Status (2026-12-16)
+## Status (2026-12-18)
 
-**In progress — issue [#419](https://github.com/kubedoio/rustchat/issues/419) remains open.**
+**Automated implementation complete — external gates pending; issue
+[#419](https://github.com/kubedoio/rustchat/issues/419) remains open.**
 
-The integrated E6 stack merged into `main` at merge commit `fa17c4b5` via
-[#588](https://github.com/kubedoio/rustchat/pull/588) on 2026-12-16
-(`target-v0.6.2` was the source branch; the v0.6.2 release is still pending).
-Integrated so far:
+E6 automated work is merged on `main` @ `2df65da9` (2026-12-18).
+Recently merged:
 
-- plan: #560
-- T1a only — real-backend harness plus J1/J2/J10 journeys in
-  `backend/tests/mobile/` (#563)
-- T2 — auth/session mobile UX and logout-all (#562)
-- T4a — messaging resilience (#569, closed and integrated through #588)
-- T5a threads (#566), T5b team-scoped paged search (#564), T5c light
-  interactions (#587)
-- T6 through `be009190` (#570 stack integrated through #588); #570 was closed
-  as superseded by #589, and its follow-up commits (`01e17b93`, `9b0f6a85`,
-  `7d6f4abb`, `c475ef53`) are included in integration PR #593 and are not on
-  the `fa17c4b5` baseline
-- T7 light mobile calls (#565)
-- T8 mobile UX baseline (#561)
-- supporting v4 contract fixes (#567, #568, #585) and CI merge-queue triggers
-  (#571)
+- [#603](https://github.com/kubedoio/rustchat/pull/603) (`ed402d67`, 2026-12-17)
+  — E6-T1c J5–J8 contract journeys.
+- [#604](https://github.com/kubedoio/rustchat/pull/604) (`b2b6418f`, 2026-12-18)
+  — E6-T9 live-spec/quarantine wiring added 8 mobile specs to the existing 5,
+  making the live suite 13 specs total with `expectedTests=67` suite-wide, plus
+  approved unread-cache/broadcast fixes.
+- [#605](https://github.com/kubedoio/rustchat/pull/605) (`2df65da9`, 2026-12-18)
+  — runtime images migrated to digest-pinned Debian `bookworm-slim` with
+  `frontend/nginx.conf` Lua module loading updated to fix the Trivy
+  HIGH/CRITICAL Alpine busybox scan blocker (`CVE-2026-124747`). Post-merge
+  `Docker Publish` succeeded on `2df65da9` (run
+  [50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303);
+  amd64 build/scan/merge jobs passed); arm64/promotion scan confirmation is
+  still pending via `Promote Moving Aliases`.
 
-Remaining work:
+Automated coverage is complete: T1 (journeys J1–J10, 29
+`backend/tests/mobile/` contract tests present), T2, T3, T4a/T4b, T5, T7, T8,
+and T9 are merged; T6 push/deep-link code is integrated. The live E2E suite has
+67 tests wired in total.
 
-- **T1b/T1c** — real-backend journeys J3–J9 (T1a covers only J1/J2/J10).
-- **T3** — channel list/unread/presence live behavior and
-  `frontend/e2e/channels-unread-presence.spec.ts` are still missing.
-- **T4b** — mobile-resilience/reconnect E2E
-  (`frontend/e2e/mobile-resilience.spec.ts`) is still missing.
-- **T9** — human/infra-owned live CI spec list and
-  `frontend/e2e/quarantine.json` `expectedTests` wiring for the new mobile
-  specs.
-- **P4 evidence** — pending the remaining automated journeys/E2E, T9 wiring,
-  P2/P3 staging evidence, and external device checks.
+Remaining external gates:
+
+- **T6 manual device checklist** — the real Android/iOS checklist
+  ([E6-T1c manual device checklist](../plans/E6-T1c-manual-device-checklist.md))
+  is open/external; integrated code does not replace device validation.
+- **P2 staging evidence** — E2 `AUTH_SESSION_ENFORCEMENT=on` enablement and
+  HTTP ≤1s / WS ≤5s evidence remain pending
+  ([#415](https://github.com/kubedoio/rustchat/issues/415)).
+- **P3 staging evidence** — E3 24-hour staging burn-in with
+  `REALTIME_REPLAY_ENABLED=true` remains pending
+  ([#416](https://github.com/kubedoio/rustchat/issues/416)).
+- **P4 exit evidence** — pending the external T6 manual and P2/P3 staging
+  evidence above. Post-#605 arm64/promotion scan confirmation is a separate
+  release gate, and `v0.6.2` remains pending.
 
 E6 depends on E2 (staging enablement/P2) and E3 (24-hour staging burn-in/P3),
 both of which are still awaiting staging evidence.
@@ -129,13 +134,13 @@ both of which are still awaiting staging evidence.
 
 ## Exit checklist
 
-- [ ] T1 API journeys — partial: T1a J1/J2/J10 harness merged (#563); T1b (J3/J4/J9) and T1c (J5–J8) pending
+- [x] T1 API journeys — J1–J10 complete: T1a harness (#563), T1b (#596/#597), T1c J5–J8 (#603); 29 `backend/tests/mobile/` contract tests present
 - [x] T2 auth/session (#562)
-- [ ] T3 channels/unread/presence — live behavior and E2E spec missing
-- [ ] T4 messaging/reconnect — partial: T4a merged (#569 via #588); T4b mobile-resilience/reconnect E2E missing
+- [x] T3 channels/unread/presence (#602)
+- [x] T4 messaging/reconnect — T4a (#569 via #588), T4b reconnect E2E (#598)
 - [x] T5 threads/search/interactions (#564, #566, #587)
-- [ ] T6 push/deep links — integrated through `be009190`; #570 closed as superseded by #589, follow-up commits (`01e17b93`, `9b0f6a85`, `7d6f4abb`, `c475ef53`) are included in integration PR #593 and are not on the `fa17c4b5` baseline; manual device checklist pending
+- [ ] T6 push/deep links — code integrated through `be009190`; #570 closed as superseded by #589, follow-up commits (`01e17b93`, `9b0f6a85`, `7d6f4abb`, `c475ef53`) are included in integration PR #593; real Android/iOS manual checklist ([E6-T1c manual device checklist](../plans/E6-T1c-manual-device-checklist.md)) remains open/external
 - [x] T7 voice calls (#565)
 - [x] T8 mobile UX baseline (#561) — built-in role/label smoke per D9; axe dependency gated follow-up
-- [ ] T9 mobile live-spec CI/quarantine wiring (human/infra-owned)
+- [x] T9 mobile live-spec CI/quarantine wiring (#604) — added 8 mobile specs to the existing 5, live suite 13 specs total, `expectedTests=67` suite-wide
 - [ ] P4 gate demonstrated

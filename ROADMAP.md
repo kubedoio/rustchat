@@ -12,11 +12,14 @@ be updated as priorities evolve.
 
 **Theme**: Make RustChat safe to run as a real team's communication system and
 make the production-safe gates demonstrable on the published `v0.6.1` baseline
-(latest release, 2026-12-14). `main` @ `fa17c4b5` includes the integrated E6
-mobile light-client stack awaiting the `v0.6.2` release. Manual full-stack
+(latest release, 2026-12-14). `main` @ `2df65da9` (2026-12-18) includes the
+complete automated E6 mobile light-client implementation plus #605 runtime
+image migration; the `v0.6.2` release remains pending. Manual full-stack
 release gates tracked in
 [#259](https://github.com/kubedoio/rustchat/issues/259) remain unevidenced;
-moving-alias registry evidence is tracked separately.
+post-#605 `Docker Publish` succeeded for amd64 on `2df65da9` (run 50320859303);
+promotion/arm64 scan confirmation and moving-alias registry evidence are
+tracked separately.
 
 Priorities:
 
@@ -48,18 +51,22 @@ Priorities:
       writer/resume, `resync_required`, compaction, fan-out scoping and
       failure-injection suite. P3 remains open pending the 24-hour staging
       burn-in with replay enabled.
-- [~] **E6 — Mobile light client** (issue #419 open) — integrated into `main`
-      @ `fa17c4b5` via #588: T1a harness only (J1/J2/J10), T2, T4a, T5a/b/c,
-      T6 through `be009190`, T7, T8. #570 was closed as superseded by #589;
-      its follow-up commits (`01e17b93`, `9b0f6a85`, `7d6f4abb`, `c475ef53`)
-      are included in integration PR #593 and are not on the `fa17c4b5`
-      baseline. Remaining: T1b/T1c (J3–J9 real-backend
-      journeys), T3 channels/unread/presence live behavior + E2E, T4b
-      mobile-resilience/reconnect E2E, T9 live CI/quarantine wiring, E2/P2 and
-      E3/P3 staging evidence, and P4. `v0.6.2` is pending.
+- [~] **E6 — Mobile light client** (issue #419 open) — automated implementation
+      complete on `main` @ `2df65da9`: T1–T5, T7–T9 merged, including #603
+      (T1c J5–J8 contract journeys) and #604 (T9 live CI/quarantine wiring
+      added 8 mobile specs to the existing 5, making the live suite 13 specs
+      total with `expectedTests=67` suite-wide, plus unread-cache/broadcast
+      fixes). 29 `backend/tests/mobile/` contract tests are present and the
+      live E2E suite has 67 tests wired. T6 push/deep-link code is integrated,
+      but the real Android/iOS manual checklist remains open. Remaining
+      external gates: E2/P2 and E3/P3 staging evidence, P4 exit evidence, and
+      the pending `v0.6.2` release.
 - [ ] **E7 — RustChat Lite (native Android/iOS)** (proposed, tracked separately
-      in #572–#584; #573 proposed) — follow-on program separate from
-      Production-safe E1–E6; does not block #419/P4 or #259.
+      in #572–#584) — only E7-T01 docs baseline is merged; ADR-011 remains
+      Proposed, and G0 governance/path-ownership approval is pending, so #574+
+      production code is blocked. Follow-on program separate from
+      Production-safe E1–E6; does not block #419/P4 or #259. #351 remains an
+      unplanned Feature request needing an ADR.
 - [~] **Repository integrity hardening** — Implement
       [ADR-006](docs/adr/ADR-006-repository-integrity-and-maintainability.md):
       P001–P005 (green-main gates, verified protection, persistence-boundary
@@ -71,12 +78,17 @@ Priorities:
 - [ ] **Manual release validation (#259)** — clean Docker Compose install, smoke
       flow (user, team, channel, message, file, thread, reaction), OIDC/Keycloak
       login, WebSocket reconnect/resync, and backup/restore smoke remain
-      unevidenced for `v0.6.1` (and pending `v0.6.2`); moving-alias registry
-      evidence is checked separately.
+      unevidenced for `v0.6.1` (and pending `v0.6.2`); post-#605 promotion/
+      arm64 scan confirmation and moving-alias registry evidence are checked
+      separately.
 - [x] **v0.6.x releases** — `v0.6.0` and `v0.6.1` published 2026-12-14 with
       signed tags, digest records, and SPDX SBOMs (`v0.6.1` is latest).
-      `main` @ `fa17c4b5` includes the integrated E6 stack awaiting `v0.6.2`;
-      see `docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md`.
+      `main` @ `2df65da9` includes the complete automated E6 implementation and
+      #605 runtime image migration; `v0.6.2` is pending. Post-#605
+      `Docker Publish` succeeded for amd64 on `2df65da9` (run 50320859303);
+      arm64/promotion scan confirmation via `Promote Moving Aliases` and manual
+      evidence remain outstanding. See
+      `docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md`.
 - [x] **Rate limiting coverage** — File upload and search endpoints (wired: `upload_ip_rate_limit` and `websocket_ip_rate_limit` in `backend/src/api/v4/mod.rs`, `search_ip_rate_limit` in `backend/src/api/search.rs`; the Redis-backed service tests in `backend/tests/test_rate_limiting.rs` cover the limiting service — endpoint-level middleware tests are not yet present).
 - [x] **Defects** — Resolve the open compliance-export and audit-dashboard
       bugs honestly (working behavior or explicitly unsupported).
@@ -102,9 +114,10 @@ Priorities:
       decompose only the highest-value oversized modules. (RI-C05 active;
       pilot: `backend/src/services/posts.rs`.)
 - [~] **Test coverage** — E4 made backend integration, compatibility contract
-      and live-backend E2E checks merge-required; E6 mobile journey coverage is
-      partially integrated (T1a J1/J2/J10) with T1b/T1c, T3, T4b and T9
-      pending.
+      and live-backend E2E checks merge-required; E6 automated mobile coverage
+      is complete and merged (E6 automated work via #603/#604; 29 contract
+      tests present; live E2E suite at 67 tests total wired via #604), with
+      external manual/P2/P3/P4 gates remaining.
 - [x] **Migration upgrade matrix** — CI proves empty→HEAD and
       latest-published-stable→HEAD convergence with readiness checks
       (`Migration Matrix` / `scripts/migration-matrix.sh`); release
