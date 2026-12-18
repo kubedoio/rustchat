@@ -12,19 +12,19 @@ COPY . .
 RUN npm run build
 
 # Production stage
-FROM public.ecr.aws/docker/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
-# Pick up patched Alpine packages (OpenSSL, expat, libxml2, brotli, ...) so the
-# published image stays clear of the image scan barrier in
-# docker-build-push.yml even when the pinned index is older than the fixes.
-RUN apk upgrade --no-cache && \
-    apk add --no-cache \
-      ca-certificates \
-      openresty \
-      wget
+# Pick up patched Debian packages so the published image stays clear of the
+# image scan barrier in docker-build-push.yml even when the pinned base index
+# is older than the security fixes.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates nginx libnginx-mod-http-lua wget \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create a dedicated non-root user and group for running the frontend server.
-RUN addgroup -S rustchat && adduser -S rustchat -G rustchat
+RUN groupadd --system --gid 1000 rustchat && \
+    useradd --uid 1000 --gid rustchat --no-create-home --shell /usr/sbin/nologin rustchat
 
 # Create required directories and ensure the non-root user owns the paths
 # nginx needs to write to (logs, pid file, temp directories).

@@ -51,7 +51,7 @@ RUN --mount=type=cache,id=backend-cargo-registry,target=/usr/local/cargo/registr
     cp /app/target/release/rustchat /tmp/rustchat
 
 # Runtime stage
-FROM public.ecr.aws/docker/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG VERSION
 ARG BUILD_DATE
@@ -65,7 +65,10 @@ LABEL org.opencontainers.image.title="rustchat-backend" \
       org.opencontainers.image.revision=$VCS_REF \
       org.opencontainers.image.licenses="Apache-2.0"
 
-RUN apk add --no-cache ca-certificates libgcc wget
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libgcc-s1 wget \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -76,7 +79,7 @@ COPY --from=app-builder /tmp/rustchat /usr/local/bin/rustchat
 COPY --from=app-builder /app/migrations ./migrations
 
 # Create non-root user
-RUN adduser -D -u 1000 rustchat
+RUN useradd -m -u 1000 rustchat
 USER rustchat
 
 EXPOSE 3000
