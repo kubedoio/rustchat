@@ -318,6 +318,21 @@ async fn get_redis_channel_unread(
         .collect()
 }
 
+async fn get_redis_legacy_channel_unread(
+    app: &common::TestApp,
+    user_id: Uuid,
+    channel_id: Uuid,
+) -> Option<i64> {
+    let key = format!("rc:unread:{}:{}", user_id, channel_id);
+    let mut conn = app.redis_pool.get().await.expect("redis connection");
+
+    redis::cmd("GET")
+        .arg(&key)
+        .query_async(&mut conn)
+        .await
+        .expect("legacy unread get should succeed")
+}
+
 async fn create_post(
     app: &common::TestApp,
     token: &str,
@@ -516,6 +531,141 @@ async fn user_mention_increments_mention_counts_for_that_user_only() {
         "observer should not be mentioned"
     );
     assert_eq!(observer_counts["urgent_mention_count"], 0);
+}
+
+#[tokio::test]
+async fn legacy_channel_unread_key_increments_after_post() {
+    let ctx = setup_context().await;
+
+    create_post(&ctx.app, &ctx.sender_token, ctx.channel_id, "Hello world").await;
+
+    for user_id in [ctx.receiver_id, ctx.observer_id] {
+        let value = get_redis_legacy_channel_unread(&ctx.app, user_id, ctx.channel_id).await;
+        assert_eq!(
+            value,
+            Some(1),
+            "legacy channel unread key should increment for non-author member"
+        );
+    }
+
+    let sender_value =
+        get_redis_legacy_channel_unread(&ctx.app, ctx.sender_id, ctx.channel_id).await;
+    assert_eq!(
+        sender_value.unwrap_or(0),
+        0,
+        "sender legacy channel unread key should stay absent or 0"
+    );
+}
+
+#[tokio::test]
+async fn mention_post_broadcasts_unread_counts_updated_on_v4_websocket() {
+    let ctx = setup_context().await;
+
+    let mut ws = ctx.app.connect_ws_v4(&ctx.receiver_token).await;
+    ctx.app.wait_for_event(&mut ws, "hello", 5000).await;
+
+    create_post(
+        &ctx.app,
+        &ctx.sender_token,
+        ctx.channel_id,
+        &format!("hey @{} check this", ctx.receiver_username),
+    )
+    .await;
+
+    let event = ctx
+        .app
+        .wait_for_event(&mut ws, "unread_counts_updated", 5000)
+        .await;
+    assert_eq!(
+        event["channel_id"],
+        ctx.channel_id.to_string(),
+        "unread_counts_updated should target the posted channel"
+    );
+    assert_eq!(
+        event["unread_count"], 1,
+        "unread_counts_updated should report one unread"
+    );
+
+    let unread = get_channel_unread(&ctx.app, &ctx.receiver_token, ctx.channel_id).await;
+    assert_eq!(
+        unread["mention_count"], 1,
+        "channel unread endpoint should report mention_count 1"
+    );
+
+    let _ = ws.close(None).await;
+}
+
+async fn get_unreads_overview(app: &common::TestApp, token: &str) -> serde_json::Value {
+    app.api_client
+        .get(format!("{}/api/v1/unreads/overview", app.address))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("failed to get unreads overview")
+        .error_for_status()
+        .expect("unreads overview should succeed")
+        .json::<serde_json::Value>()
+        .await
+        .expect("unreads overview should be json")
+}
+
+fn overview_channel_unread(overview: &serde_json::Value, channel_id: Uuid) -> Option<i64> {
+    overview["channels"]
+        .as_array()
+        .map(|channels| {
+            channels
+                .iter()
+                .find(|channel| channel["channel_id"] == channel_id.to_string())
+                .map(|channel| channel["unread_count"].as_i64().unwrap_or(0))
+        })
+        .unwrap_or(None)
+}
+
+#[tokio::test]
+async fn mark_channel_read_refreshes_unread_overview_and_legacy_cache() {
+    let ctx = setup_context().await;
+
+    create_post(&ctx.app, &ctx.sender_token, ctx.channel_id, "Hello world").await;
+
+    let overview = get_unreads_overview(&ctx.app, &ctx.receiver_token).await;
+    assert_eq!(
+        overview_channel_unread(&overview, ctx.channel_id),
+        Some(1),
+        "receiver should see one unread in overview"
+    );
+
+    let legacy_before =
+        get_redis_legacy_channel_unread(&ctx.app, ctx.receiver_id, ctx.channel_id).await;
+    assert_eq!(legacy_before, Some(1));
+
+    let res = ctx
+        .app
+        .api_client
+        .post(format!(
+            "{}/api/v1/channels/{}/members/me/read",
+            ctx.app.address, ctx.channel_id
+        ))
+        .header("Authorization", format!("Bearer {}", ctx.receiver_token))
+        .send()
+        .await
+        .expect("failed to mark channel read")
+        .error_for_status()
+        .expect("mark channel read should succeed");
+    assert_eq!(res.status().as_u16(), 200);
+
+    let overview = get_unreads_overview(&ctx.app, &ctx.receiver_token).await;
+    assert_eq!(
+        overview_channel_unread(&overview, ctx.channel_id),
+        None,
+        "channel should be absent from overview after marking read"
+    );
+
+    let legacy_after =
+        get_redis_legacy_channel_unread(&ctx.app, ctx.receiver_id, ctx.channel_id).await;
+    assert_eq!(
+        legacy_after, None,
+        "legacy unread key should be cleared after marking read"
+    );
 }
 
 #[tokio::test]

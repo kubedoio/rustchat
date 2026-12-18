@@ -106,10 +106,17 @@ pub async fn create_system_message(
                 .fetch_all(&state.db)
                 .await
                 .unwrap_or_default();
-        let _ = crate::services::unreads::increment_unreads_external(
+        if let Err(err) = crate::services::unreads::increment_unreads_external(
             state, channel_id, bot_user, post.seq, team_id, members, &message,
         )
-        .await;
+        .await
+        {
+            tracing::warn!(
+                channel_id = %channel_id,
+                error = %err,
+                "Failed to increment unread counts for system message"
+            );
+        }
     }
 
     Ok(())

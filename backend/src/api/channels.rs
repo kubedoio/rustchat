@@ -708,6 +708,9 @@ async fn mark_channel_member_as_read(
     repo.update_channel_reads_to_latest(auth.user_id, channel_id)
         .await?;
 
+    // Refresh unread caches and broadcast unread count updates
+    crate::services::unreads::mark_channel_as_read(&state, auth.user_id, channel_id, None).await?;
+
     // Broadcast channel viewed event
     let broadcast = WsEnvelope::event(
         EventType::ChannelViewed,
