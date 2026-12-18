@@ -381,6 +381,41 @@ async fn increment_unreads_updates_counts() {
 }
 
 #[tokio::test]
+async fn increment_unreads_external_with_cluster_broadcast_does_not_deadlock_small_redis_pool() {
+    let ctx = setup_context().await;
+
+    // Reproduce the live stack topology: a one-connection Redis pool plus a
+    // cluster broadcaster that checks out another connection while the unread
+    // broadcast fans out.
+    let redis_url = ctx.app.state.config.redis_url.clone();
+    let mut redis_cfg = deadpool_redis::Config::from_url(&redis_url);
+    redis_cfg.pool = Some(deadpool_redis::PoolConfig::new(1));
+    let tiny_pool = redis_cfg
+        .create_pool(Some(deadpool_redis::Runtime::Tokio1))
+        .expect("tiny Redis pool should build");
+    let mut state = (*ctx.app.state).clone();
+    state.redis = tiny_pool.clone();
+    let cluster =
+        rustchat::realtime::ClusterBroadcast::new(tiny_pool, redis_url, state.ws_hub.clone());
+    state.ws_hub.set_cluster_broadcast(cluster).await;
+
+    let members = vec![ctx.sender_id, ctx.receiver_id, ctx.observer_id];
+    let increment = rustchat::services::unreads::increment_unreads_external(
+        &state,
+        ctx.channel_id,
+        ctx.sender_id,
+        1,
+        ctx.team_id,
+        members,
+        "Hello world",
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), increment)
+        .await
+        .expect("increment_unreads_external must not deadlock with a one-connection Redis pool")
+        .expect("increment_unreads_external should succeed");
+}
+
+#[tokio::test]
 async fn increment_unreads_skips_sender() {
     let ctx = setup_context().await;
 
