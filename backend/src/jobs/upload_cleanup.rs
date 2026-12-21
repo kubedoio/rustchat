@@ -16,12 +16,24 @@ use tracing::{error, info};
 
 use crate::repositories::UploadRepository;
 
-/// Rows (and buffered bytes) removed per batch, to keep each DELETE
-/// transaction bounded even after a long worker outage.
+/// Rows (and buffered bytes) removed per DELETE statement.
 const DELETE_BATCH_SIZE: i64 = 500;
+
+/// Bound the full pass to at most 10,000 rows while holding the job lock.
+const MAX_BATCHES_PER_PASS: usize = 20;
+
+/// Stable, job-specific PostgreSQL advisory lock key (`RUSTUPLD`).
+pub const UPLOAD_CLEANUP_LOCK_KEY: i64 = 0x5255_5354_5550_4c44;
 
 /// How often the worker scans for expired sessions.
 const SCAN_INTERVAL: Duration = Duration::from_secs(3600);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CleanupPassOutcome {
+    NotOwner,
+    Completed(u64),
+    Cancelled,
+}
 
 /// Spawn the upload-session expiry cleanup worker.
 pub fn spawn_upload_session_cleanup(
@@ -38,8 +50,18 @@ pub fn spawn_upload_session_cleanup(
                 _ = ticker.tick() => {}
             }
 
-            if let Err(e) = run_cleanup_pass(&db).await {
-                error!(error = %e, "Upload-session cleanup pass failed");
+            match run_cleanup_pass(&db, &shutdown).await {
+                Ok(CleanupPassOutcome::Completed(removed)) if removed > 0 => {
+                    info!(sessions_removed = removed, "Expired upload sessions purged");
+                }
+                Ok(CleanupPassOutcome::Completed(_)) => {
+                    tracing::debug!("No expired upload sessions to purge")
+                }
+                Ok(CleanupPassOutcome::NotOwner) => {
+                    tracing::debug!("Upload-session cleanup is owned by another node")
+                }
+                Ok(CleanupPassOutcome::Cancelled) => break,
+                Err(e) => error!(error = %e, "Upload-session cleanup pass failed"),
             }
         }
 
@@ -47,30 +69,51 @@ pub fn spawn_upload_session_cleanup(
     })
 }
 
-/// Drain all currently-expired sessions in bounded batches.
-async fn run_cleanup_pass(db: &PgPool) -> Result<(), sqlx::Error> {
-    let repo = UploadRepository::new(db);
+/// Run at most [`MAX_BATCHES_PER_PASS`] batches under a transaction-scoped
+/// owner lock. `NotOwner` means another backend currently owns this job.
+///
+/// The lock and deletes share one transaction: if its PostgreSQL connection is
+/// lost, the deletes roll back before another worker can acquire ownership.
+pub async fn run_cleanup_pass(
+    db: &PgPool,
+    shutdown: &CancellationToken,
+) -> Result<CleanupPassOutcome, sqlx::Error> {
+    let mut tx = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return Ok(CleanupPassOutcome::Cancelled),
+        tx = db.begin() => tx?,
+    };
+    let owns_job: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(UPLOAD_CLEANUP_LOCK_KEY)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !owns_job {
+        tx.rollback().await?;
+        return Ok(CleanupPassOutcome::NotOwner);
+    }
+
     let mut total_removed: u64 = 0;
 
-    loop {
-        let removed = repo.delete_expired_sessions(DELETE_BATCH_SIZE).await?;
+    for _ in 0..MAX_BATCHES_PER_PASS {
+        let removed = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Ok(CleanupPassOutcome::Cancelled),
+            result = UploadRepository::delete_expired_sessions_in_transaction(
+                &mut tx,
+                DELETE_BATCH_SIZE,
+            ) => result?,
+        };
         total_removed += removed;
         if removed < DELETE_BATCH_SIZE as u64 {
             break;
         }
     }
 
-    if total_removed > 0 {
-        info!(
-            sessions_removed = total_removed,
-            "Expired upload sessions purged"
-        );
-    } else {
-        // Quiet log for a healthy system; keep at debug to avoid noise.
-        tracing::debug!("No expired upload sessions to purge");
+    if shutdown.is_cancelled() {
+        return Ok(CleanupPassOutcome::Cancelled);
     }
-
-    Ok(())
+    tx.commit().await?;
+    Ok(CleanupPassOutcome::Completed(total_removed))
 }
 
 #[cfg(test)]
