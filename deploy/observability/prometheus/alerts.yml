@@ -105,14 +105,24 @@ groups:
           description: "Assigned-but-not-yet-durable realtime events have exceeded 1000 for 5 minutes."
           runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatRealtimeReplayResyncRequired
-        expr: 'sum by (reason) (rate(realtime_replay_resync_required_total[5m])) > 0'
-        for: 1m
+        expr: 'rustchat:realtime_replay_resume_resync_ratio:ratio10m > 0.01'
+        for: 10m
+        labels:
+          severity: critical
+          service: rustchat
+        annotations:
+          summary: "RustChat replay resync ratio is above 1 percent"
+          description: "More than 1 percent of replay-resume attempts required resync for 10 minutes; inspect replay retention and delivery gaps."
+          runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
+      - alert: RustchatRealtimeReplayFlushP99High
+        expr: 'rustchat:realtime_replay_flush_duration_seconds:p99_10m > 1'
+        for: 10m
         labels:
           severity: warning
           service: rustchat
         annotations:
-          summary: "RustChat is emitting resync_required"
-          description: "Clients are being told to resync for reason {{ $labels.reason }}; inspect replay retention and delivery gaps."
+          summary: "RustChat realtime replay flush p99 is above one second"
+          description: "The 99th percentile replay flush duration has exceeded one second for 10 minutes."
           runbook_url: 'https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping'
       - alert: RustchatRealtimeReplayDroppedTail
         expr: 'rustchat:realtime_replay_dropped_tail:rate5m > 0'

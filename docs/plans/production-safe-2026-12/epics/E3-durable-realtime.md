@@ -8,14 +8,42 @@
 **Adopted design:** `docs/plans/2026-09-29-tier3-durable-realtime-replay-design.md` §3.
 **Target:** 7 weeks.
 
-## Status (2026-12-15)
+## Status (2026-12-21)
 
 **In progress — issue [#416](https://github.com/kubedoio/rustchat/issues/416) remains open.**
 
-T1–T7 are merged. P3 remains open pending the 24-hour staging burn-in with
-`REALTIME_REPLAY_ENABLED=true` on the `v0.6.1` baseline, covering reconnect,
-restart, Redis-outage, node-kill and forced-gap scenarios plus the replay
-metrics/alerts. The flag stays off by default until that evidence exists.
+T1–T7 are merged. Six failure-matrix scenarios passed on both the exact v0.6.1
+QA backend image and the exact `ec37a481` candidate backend in separate
+two-node projects. They covered cross-node live fan-out, hard-kill restart
+replay, Redis subscriber recovery and durable replay, cross-node fail-closed
+resync, and forced-gap resync.
+
+The v0.6.1 QA-image soak ran from `2026-12-20T19:03:12Z` to
+`2026-12-21T08:02:30Z` with replay enabled. On 2026-12-21 the user approved a
+12-hour minimum in place of the planned 24 hours. The run exceeded that
+minimum at 12h59m: all 390/390 cross-node smoke checks and 1,560/1,560 metric
+scrapes passed, with zero container restarts. Its runner reports
+`status=interrupted` because it was deliberately stopped at the approved
+cutoff; the duration deviation and observed counts are recorded in the
+[continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md).
+
+P3 remains open pending alert-delivery and worker-ownership qualifications.
+Both isolated backend nodes ran the core worker set, so single-owner scheduling
+was not demonstrated. The checked-in alert assets now implement contract §6
+and pass repository and `promtool` tests, but these deploy-only assets have not
+been loaded and routed in isolated staging. Direct metric sampling does not
+prove Alertmanager delivery. The replay flag stays off by default until those
+remaining qualifications are resolved.
+
+The implementation sequence and acceptance checks for closing these remaining
+qualifications are tracked in the [E3/P3 closure plan](../plans/E3-P3-closure-plan.md).
+
+The maintainer identified the running v0.6.1 Compose stack as QA, with
+`REALTIME_REPLAY_ENABLED=true`. This does not establish a burn-in: the backend
+had less than 24 hours of uptime at inspection, and the stack has only one
+backend instance. The failure matrix and 12h59 observation ran on separate
+two-backend projects with the exact deployed image and fresh isolated stores.
+The deployed QA project remained untouched.
 
 ## Tasks
 

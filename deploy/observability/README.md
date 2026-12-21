@@ -92,6 +92,7 @@ Validate before reloading:
 promtool check rules \
   deploy/observability/prometheus/rules.yml \
   deploy/observability/prometheus/alerts.yml
+promtool test rules deploy/observability/prometheus/realtime-rules.test.yml
 curl -X POST http://prometheus.example.com:9090/-/reload
 ```
 

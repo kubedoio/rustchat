@@ -154,17 +154,31 @@ expect_fail "rules: selector label absent from the metric family is rejected" "$
 
 fixture="$(new_fixture aggregation_label_missing)"
 replace_literal \
-  "${fixture}/deploy/observability/prometheus/alerts.yml" \
+  "${fixture}/deploy/observability/prometheus/rules.yml" \
   'sum by (reason) (rate(realtime_replay_resync_required_total[5m]))' \
   'sum by (tenant) (rate(realtime_replay_resync_required_total[5m]))'
-expect_fail "alerts: aggregation label absent from the metric family is rejected" "${fixture}"
+expect_fail "rules: aggregation label absent from the metric family is rejected" "${fixture}"
+
+fixture="$(new_fixture replay_ratio_threshold_downgraded)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/alerts.yml" \
+  'rustchat:realtime_replay_resume_resync_ratio:ratio10m > 0.01' \
+  'rustchat:realtime_replay_resume_resync_ratio:ratio10m > 0'
+expect_fail "alerts: replay resync threshold is enforced" "${fixture}"
+
+fixture="$(new_fixture replay_flush_quantile_window_downgraded)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/rules.yml" \
+  'rate(realtime_replay_flush_duration_seconds_bucket[10m])' \
+  'rate(realtime_replay_flush_duration_seconds_bucket[5m])'
+expect_fail "rules: replay flush p99 keeps the 10-minute histogram window" "${fixture}"
 
 fixture="$(new_fixture annotation_instance_label)"
 # shellcheck disable=SC2016
 replace_literal \
   "${fixture}/deploy/observability/prometheus/alerts.yml" \
-  'exceeded 1 percent for 5 minutes."' \
-  'exceeded 1 percent for 5 minutes on {{ $labels.instance }}."'
+  'exceeded one second for 10 minutes."' \
+  'exceeded one second for 10 minutes on {{ $labels.instance }}."'
 expect_fail "alerts: annotation referencing a dropped instance label is rejected" "${fixture}"
 
 # ---------- syntax / structure ---------------------------------------------

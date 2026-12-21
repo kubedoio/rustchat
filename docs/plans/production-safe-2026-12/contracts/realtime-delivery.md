@@ -117,11 +117,18 @@ Metrics (Prometheus):
 - `realtime_replay_queue_depth` (gauge)
 - `realtime_replay_dropped_tail_total` (counter)
 - `realtime_replay_resync_required_total{reason}` (counter)
+- `realtime_replay_resume_attempts_total` (counter): authenticated,
+  session-valid WebSocket reconnects with a normalized non-empty
+  `connection_id` that reach replay resumption.
+- `realtime_replay_resume_resync_required_total{reason}` (counter): the
+  subset of replay-resume attempts where a pre-hello `resync_required` is
+  successfully sent. Live `queue_full` and `hub_lagged` resyncs are excluded.
 - `realtime_replay_durable_lag_events` (gauge)
 
 Alerts:
 
-- `resync_required` rate > 1% of reconnects for 10 min → page.
+- Replay-resume resyncs divided by replay-resume attempts over a rolling
+  10-minute window > 1% continuously for 10 minutes → page.
 - `durable_lag_events` > 1000 for 5 min → warn.
 - flush p99 > 1s for 10 min → warn.
 
