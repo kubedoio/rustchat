@@ -166,6 +166,23 @@ replace_literal \
   'rustchat:realtime_replay_resume_resync_ratio:ratio10m > 0'
 expect_fail "alerts: replay resync threshold is enforced" "${fixture}"
 
+fixture="$(new_fixture replay_lag_threshold_downgraded)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/alerts.yml" \
+  'max(realtime_replay_durable_lag_events) > 1000' \
+  'max(realtime_replay_durable_lag_events) > 10000'
+expect_fail "alerts: replay lag threshold is enforced" "${fixture}"
+
+fixture="$(new_fixture replay_lag_duration_downgraded)"
+sed -i '/RustchatRealtimeReplayLagHigh/,/RustchatRealtimeReplayResyncRequired/ s/for: 5m/for: 4m/' \
+  "${fixture}/deploy/observability/prometheus/alerts.yml"
+expect_fail "alerts: replay lag duration is enforced" "${fixture}"
+
+fixture="$(new_fixture replay_lag_severity_downgraded)"
+sed -i '/RustchatRealtimeReplayLagHigh/,/RustchatRealtimeReplayResyncRequired/ s/severity: warning/severity: critical/' \
+  "${fixture}/deploy/observability/prometheus/alerts.yml"
+expect_fail "alerts: replay lag severity is enforced" "${fixture}"
+
 fixture="$(new_fixture replay_flush_quantile_window_downgraded)"
 replace_literal \
   "${fixture}/deploy/observability/prometheus/rules.yml" \

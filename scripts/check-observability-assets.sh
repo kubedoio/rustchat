@@ -622,6 +622,15 @@ def check_realtime_recordings(label, recording_names, recording_exprs):
 
 def check_realtime_alerts(label, alerts):
     problems = []
+    lag = alerts.get("RustchatRealtimeReplayLagHigh")
+    if lag:
+        if (lag.get("expr") or "").strip() != \
+                "max(realtime_replay_durable_lag_events) > 1000":
+            problems.append("replay lag alert must fire above 1000 durable lag events")
+        if lag.get("for") != "5m":
+            problems.append("replay lag alert must keep for: 5m")
+        if lag.get("severity") != "warning":
+            problems.append("replay lag alert must use warning severity")
     resync = alerts.get("RustchatRealtimeReplayResyncRequired")
     if resync:
         if (resync.get("expr") or "").strip() != \
@@ -644,7 +653,7 @@ def check_realtime_alerts(label, alerts):
         for problem in problems:
             bad(label + ": " + problem)
         return False
-    ok(label + ": replay resync and flush p99 alerts match §6 thresholds, durations, and severities")
+    ok(label + ": replay lag, resync, and flush alerts match their contract thresholds, durations, and severities")
     return True
 
 
