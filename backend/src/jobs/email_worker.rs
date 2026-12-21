@@ -12,9 +12,39 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
 use crate::middleware::request_id::traceparent_parent_context;
-use crate::models::email::{EmailEventType, EmailOutbox, EmailStatus, MailProviderSettings};
+use crate::models::email::{EmailEventType, EmailOutbox, MailProviderSettings};
 use crate::services::email_provider::{EmailAddress, EmailContent, SmtpProvider};
 use crate::services::email_service::{extract_trace_context, EmailTraceContext};
+
+// EmailOutbox represents PostgreSQL INET as text. Use the same projection
+// during claiming and event recording, including rows with an origin address.
+const OUTBOX_COLUMNS: &str = "
+    id, tenant_id, workflow_key, template_family_id, template_version, locale,
+    recipient_email, recipient_user_id, subject, body_text, body_html, payload_json,
+    headers_json, status, priority, scheduled_at, send_after, attempt_count,
+    max_attempts, next_attempt_at, last_error_category, last_error_message,
+    provider_id, provider_message_id, sent_at, throttle_key, created_at, updated_at,
+    created_by, host(source_ip) AS source_ip, source_service";
+
+/// Claim only a still-due candidate. A concurrent update makes PostgreSQL
+/// recheck the predicates before returning the row to the winning worker.
+/// The lease starts here so later candidates do not age while waiting for SMTP.
+pub async fn claim_due_email(db: &PgPool, id: Uuid) -> Result<Option<EmailOutbox>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        r#"
+        UPDATE email_outbox
+        SET status = 'sending', updated_at = NOW()
+        WHERE id = $1 AND status = 'queued'
+          AND (scheduled_at IS NULL OR scheduled_at <= NOW())
+          AND (send_after IS NULL OR send_after <= NOW())
+          AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
+        RETURNING {OUTBOX_COLUMNS}
+        "#
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
 
 /// Configuration for the email worker
 #[derive(Debug, Clone)]
@@ -126,7 +156,7 @@ impl EmailWorker {
         }
 
         // Get pending emails
-        let pending = self.get_pending_emails().await?;
+        let pending = self.pending_email_ids().await?;
 
         if pending.is_empty() {
             return Ok(stats);
@@ -134,7 +164,10 @@ impl EmailWorker {
 
         debug!("Processing {} pending emails", pending.len());
 
-        for email in pending {
+        for id in pending {
+            let Some(email) = claim_due_email(&self.db, id).await? else {
+                continue;
+            };
             match self.process_email(email).await {
                 Ok(()) => {
                     stats.processed += 1;
@@ -163,12 +196,12 @@ impl EmailWorker {
     }
 
     /// Get pending emails from the outbox
-    async fn get_pending_emails(&self) -> Result<Vec<EmailOutbox>, sqlx::Error> {
+    async fn pending_email_ids(&self) -> Result<Vec<Uuid>, sqlx::Error> {
         let now = Utc::now();
 
-        let emails: Vec<EmailOutbox> = sqlx::query_as(
+        let emails: Vec<Uuid> = sqlx::query_scalar(
             r#"
-            SELECT * FROM email_outbox
+            SELECT id FROM email_outbox
             WHERE status = 'queued'
               AND (scheduled_at IS NULL OR scheduled_at <= $1)
               AND (send_after IS NULL OR send_after <= $1)
@@ -181,7 +214,6 @@ impl EmailWorker {
                 END,
                 created_at ASC
             LIMIT $2
-            FOR UPDATE SKIP LOCKED
             "#,
         )
         .bind(now)
@@ -197,7 +229,7 @@ impl EmailWorker {
     /// Crash recovery, mirroring `integration_outbox::reclaim_stale_in_flight`:
     /// if the worker dies after marking an email `sending` but before the
     /// delivery attempt finishes, the row would never be picked up again
-    /// (`get_pending_emails` only selects `queued`). Retrying after the lease
+    /// (`pending_email_ids` only selects `queued`). Retrying after the lease
     /// is safe: a delivery that actually completed before the crash is, at
     /// worst, re-sent — the same posture as the existing retry logic for
     /// transient send failures.
@@ -232,10 +264,6 @@ impl EmailWorker {
     }
 
     async fn process_email_inner(&self, email: EmailOutbox) -> Result<(), WorkerError> {
-        // Mark as sending
-        self.update_status(email.id, EmailStatus::Sending, None, None)
-            .await?;
-
         // Get provider
         let (provider, provider_settings) = match self
             .get_or_create_provider(email.provider_id, email.tenant_id)
@@ -441,34 +469,6 @@ impl EmailWorker {
         Ok(None)
     }
 
-    /// Update email status
-    async fn update_status(
-        &self,
-        id: Uuid,
-        status: EmailStatus,
-        error_category: Option<&str>,
-        error_message: Option<&str>,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r#"
-            UPDATE email_outbox SET
-                status = $2,
-                last_error_category = COALESCE($3, last_error_category),
-                last_error_message = COALESCE($4, last_error_message),
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(id)
-        .bind(status)
-        .bind(error_category)
-        .bind(error_message)
-        .execute(&self.db)
-        .await?;
-
-        Ok(())
-    }
-
     /// Mark email as sent
     async fn mark_sent(&self, id: Uuid, _server_response: &str) -> Result<(), sqlx::Error> {
         let now = Utc::now();
@@ -577,10 +577,12 @@ impl EmailWorker {
         error_message: Option<&str>,
     ) -> Result<(), sqlx::Error> {
         // Get outbox info first
-        let outbox: EmailOutbox = sqlx::query_as("SELECT * FROM email_outbox WHERE id = $1")
-            .bind(outbox_id)
-            .fetch_one(&self.db)
-            .await?;
+        let outbox: EmailOutbox = sqlx::query_as(&format!(
+            "SELECT {OUTBOX_COLUMNS} FROM email_outbox WHERE id = $1"
+        ))
+        .bind(outbox_id)
+        .fetch_one(&self.db)
+        .await?;
 
         sqlx::query(
             r#"

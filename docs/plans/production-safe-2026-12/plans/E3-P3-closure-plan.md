@@ -20,9 +20,13 @@ QA or production.
 The first Slice B implementation covers upload-session cleanup: each bounded
 pass holds a PostgreSQL transaction advisory lock in the same transaction as
 up to 20 batches of 500 deletes, and shutdown cancellation rolls back the pass.
-A two-pool integration test passed against disposable loopback PostgreSQL and
-Redis services, including a delete rollback and takeover. This does not close
-worker ownership for the other scheduled jobs or qualify a deployed candidate.
+The [worker inventory](../../../../backend/src/bootstrap/worker-ownership.md)
+records how each worker starts and which concurrency risks remain.
+Upload cleanup tests exercise explicit rollback and abrupt connection loss
+after an uncommitted delete. A competing pass must skip while the lock is held
+and a retry must commit the delete within five seconds of release in the test.
+This measures lock availability under active retries. Scheduled workers still
+retry on their hourly tick. Other jobs and deployed failover remain open.
 
 ## Exit conditions
 
