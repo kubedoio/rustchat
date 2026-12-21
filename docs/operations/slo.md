@@ -33,7 +33,7 @@ ratio visibly moves, and they are not the SLO measurement source.
 | Database pool | `quantile_over_time(0.99, rustchat_db_pool_saturation_ratio[30d]) < 0.8` and `max(max_over_time(rustchat_db_connections_active[30d]))` (peak, informational; ad hoc, no recording rule) | `max(rustchat_db_pool_saturation_ratio)` | saturation < 0.8 for 99% of samples |
 | WebSocket delivery | `sum by (reason) (increase(rustchat_websocket_dropped_messages_total[7d]))` (ad hoc, 7-day window) | `sum by (reason) (rate(rustchat_websocket_dropped_messages_total[5m]))` | no sustained drops; any sustained drop is an incident |
 | Realtime replay lag | `max(max_over_time(realtime_replay_durable_lag_events[7d]))` and `max(max_over_time(realtime_replay_queue_depth[7d]))` (ad hoc) | `max(realtime_replay_durable_lag_events)` | durable lag <= 1000 events |
-| Realtime resync | `sum by (reason) (increase(realtime_replay_resync_required_total[7d]))` (ad hoc) | `rustchat:realtime_replay_resume_resync_ratio:ratio10m` | replay-resume resync ratio <= 1% |
+| Realtime resync | `(sum(increase(realtime_replay_resume_resync_required_total[7d])) / sum(increase(realtime_replay_resume_attempts_total[7d]))) and sum(increase(realtime_replay_resume_attempts_total[7d])) > 0` (ad hoc; undefined when there were no replay-resume attempts) | `rustchat:realtime_replay_resume_resync_ratio:ratio10m` | replay-resume resync ratio <= 1% |
 | Replay flush latency | `histogram_quantile(0.99, sum by (le) (rate(realtime_replay_flush_duration_seconds_bucket[7d])))` (ad hoc) | `rustchat:realtime_replay_flush_duration_seconds:p99_10m` | p99 <= 1 second |
 
 **Retention requirement.** Every 30-day expression above (and the 7-day
@@ -102,7 +102,7 @@ in `backend/src/telemetry/metrics.rs` (or recording rules derived from them).
 | `RustchatDbPoolSaturationCritical` | Database pool | critical | 5m | Page on-call; expect connection timeouts; add capacity or stop non-critical work. |
 | `RustchatWebSocketDroppedMessages` | WebSocket delivery | warning | 5m | Inspect the `reason` label, backpressure and per-connection buffers. |
 | `RustchatRealtimeReplayLagHigh` | Realtime replay lag | warning | 5m | Inspect replay writer health, queue depth and database write latency. |
-| `RustchatRealtimeReplayResyncRequired` | Realtime resync | critical | 10m | Page on-call when more than 1% of authenticated, session-valid reconnects with a non-empty `connection_id` receive a successful pre-hello resync over the rolling 10-minute window. |
+| `RustchatRealtimeReplayResyncRequired` | Realtime resync | critical | 10m | Page on-call when more than 1% of authenticated, session-valid reconnects with a non-empty `connection_id` enqueue a pre-hello resync to the connection actor over the rolling 10-minute window. |
 | `RustchatRealtimeReplayFlushP99High` | Replay flush latency | warning | 10m | Inspect replay writer health and database write latency when p99 flush duration exceeds one second. |
 | `RustchatRealtimeReplayDroppedTail` | Realtime delivery | critical | 5m | Page on-call; unflushed replay events were lost; verify affected clients and session retention. |
 | `RustchatSloErrorBudget50Percent` | Availability (30-day error budget) | warning | 1h | Triage warnings as tickets and start the error-budget review; freeze risky schema, auth, realtime and deployment changes until the burn is understood. |

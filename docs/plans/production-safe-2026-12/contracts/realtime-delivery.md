@@ -122,7 +122,9 @@ Metrics (Prometheus):
   `connection_id` that reach replay resumption.
 - `realtime_replay_resume_resync_required_total{reason}` (counter): the
   subset of replay-resume attempts where a pre-hello `resync_required` is
-  successfully sent. Live `queue_full` and `hub_lagged` resyncs are excluded.
+  accepted by the connection actor's outbound queue. This does not measure
+  socket-write completion. Live `queue_full` and `hub_lagged` resyncs are
+  excluded.
 - `realtime_replay_durable_lag_events` (gauge)
 
 Alerts:
