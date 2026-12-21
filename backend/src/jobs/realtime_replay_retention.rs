@@ -34,6 +34,9 @@ pub const TRIM_BATCH: i64 = 100;
 /// runtime worker; the next tick continues.
 pub const MAX_BATCHES_PER_RUN: usize = 20;
 
+/// Session advisory lock reserved for replay retention ownership.
+pub const REALTIME_REPLAY_RETENTION_LOCK_KEY: i64 = 0x5254_5250_4c59_3031;
+
 /// Facts from one retention pass.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RealtimeReplayRetentionStats {
@@ -42,6 +45,13 @@ pub struct RealtimeReplayRetentionStats {
     pub trimmed_events: u64,
     /// Batches attempted (sessions + trim), useful for bounded-run tests.
     pub batches: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplayRetentionPassOutcome {
+    NotOwner,
+    Completed(RealtimeReplayRetentionStats),
+    Cancelled,
 }
 
 /// Spawn the periodic retention worker.
@@ -72,7 +82,9 @@ pub fn spawn_realtime_replay_retention(
             }
 
             match run_realtime_replay_retention(&store, &config, &shutdown).await {
-                Ok(stats) if stats.expired_sessions > 0 || stats.trimmed_events > 0 => {
+                Ok(ReplayRetentionPassOutcome::Completed(stats))
+                    if stats.expired_sessions > 0 || stats.trimmed_events > 0 =>
+                {
                     info!(
                         expired_sessions = stats.expired_sessions,
                         trimmed_connections = stats.trimmed_connections,
@@ -81,7 +93,13 @@ pub fn spawn_realtime_replay_retention(
                         "realtime replay retention pass complete"
                     );
                 }
-                Ok(_) => {}
+                Ok(ReplayRetentionPassOutcome::NotOwner) => {
+                    tracing::debug!("realtime replay retention is owned by another node");
+                }
+                Ok(
+                    ReplayRetentionPassOutcome::Completed(_)
+                    | ReplayRetentionPassOutcome::Cancelled,
+                ) => {}
                 Err(error) => {
                     warn!(
                         error = %error,
@@ -101,16 +119,59 @@ pub async fn run_realtime_replay_retention(
     store: &RealtimeReplayStore,
     config: &RealtimeReplayConfig,
     shutdown: &CancellationToken,
-) -> sqlx::Result<RealtimeReplayRetentionStats> {
+) -> sqlx::Result<ReplayRetentionPassOutcome> {
+    let mut connection = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return Ok(ReplayRetentionPassOutcome::Cancelled),
+        connection = store.acquire_retention_connection() => connection?,
+    };
+    // A session lock must never be returned to the pool if this future is
+    // cancelled or exits through an error while it is held.
+    connection.close_on_drop();
+    let owns_pass: bool = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return Ok(ReplayRetentionPassOutcome::Cancelled),
+        result = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(REALTIME_REPLAY_RETENTION_LOCK_KEY)
+            .fetch_one(&mut *connection) => result?,
+    };
+    if !owns_pass {
+        connection.close().await?;
+        return Ok(ReplayRetentionPassOutcome::NotOwner);
+    }
+
+    let outcome = run_owned_retention_pass(&mut connection, config, shutdown).await;
+    if outcome.is_ok() {
+        let unlocked: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+            .bind(REALTIME_REPLAY_RETENTION_LOCK_KEY)
+            .fetch_one(&mut *connection)
+            .await?;
+        if !unlocked {
+            return Err(sqlx::Error::Protocol(
+                "replay retention advisory lock was not held during release".into(),
+            ));
+        }
+        connection.close().await?;
+    }
+    outcome
+}
+
+async fn run_owned_retention_pass(
+    connection: &mut sqlx::pool::PoolConnection<sqlx::Postgres>,
+    config: &RealtimeReplayConfig,
+    shutdown: &CancellationToken,
+) -> sqlx::Result<ReplayRetentionPassOutcome> {
     let mut stats = RealtimeReplayRetentionStats::default();
 
     // Expired sessions first: their event rows cascade away, reducing the
     // amount of per-connection trimming needed below.
     for _ in 0..MAX_BATCHES_PER_RUN {
         if shutdown.is_cancelled() {
-            break;
+            return Ok(ReplayRetentionPassOutcome::Cancelled);
         }
-        let deleted = store.delete_expired_sessions(SESSION_DELETE_BATCH).await?;
+        let deleted =
+            RealtimeReplayStore::delete_expired_sessions_on(connection, SESSION_DELETE_BATCH)
+                .await?;
         if deleted > 0 {
             stats.batches += 1;
             stats.expired_sessions += deleted;
@@ -125,9 +186,10 @@ pub async fn run_realtime_replay_retention(
     let cap = config.max_events_per_connection.max(1);
     for _ in 0..MAX_BATCHES_PER_RUN {
         if shutdown.is_cancelled() {
-            break;
+            return Ok(ReplayRetentionPassOutcome::Cancelled);
         }
-        let connections = store.over_cap_connections(cap, TRIM_BATCH).await?;
+        let connections =
+            RealtimeReplayStore::over_cap_connections_on(connection, cap, TRIM_BATCH).await?;
         if connections.is_empty() {
             break;
         }
@@ -136,9 +198,11 @@ pub async fn run_realtime_replay_retention(
         let mut trimmed_any = false;
         for connection_id in connections {
             if shutdown.is_cancelled() {
-                break;
+                return Ok(ReplayRetentionPassOutcome::Cancelled);
             }
-            match store.trim_connection_events(connection_id, cap).await {
+            match RealtimeReplayStore::trim_connection_events_on(connection, connection_id, cap)
+                .await
+            {
                 Ok(deleted) => {
                     if deleted > 0 {
                         trimmed_any = true;
@@ -168,5 +232,9 @@ pub async fn run_realtime_replay_retention(
         metrics::record_realtime_replay_pruned(stats.expired_sessions, stats.trimmed_events);
     }
 
-    Ok(stats)
+    if shutdown.is_cancelled() {
+        Ok(ReplayRetentionPassOutcome::Cancelled)
+    } else {
+        Ok(ReplayRetentionPassOutcome::Completed(stats))
+    }
 }

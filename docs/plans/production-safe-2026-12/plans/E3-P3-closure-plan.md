@@ -28,6 +28,12 @@ and a retry must commit the delete within five seconds of release in the test.
 This measures lock availability under active retries. Scheduled workers still
 retry on their hourly tick. Other jobs and deployed failover remain open.
 
+Replay retention now guards each bounded pass with a session advisory lock on
+one checked-out PostgreSQL connection. Its delete and trim statements remain
+autocommit operations, so replay writes use independent connections. Tests
+cover competing passes, writer progress, takeover after owner disconnect, and
+preserving a session refreshed while expiry cleanup waits on a row lock.
+
 ## Exit conditions
 
 P3 can close only after all of the following are true:
