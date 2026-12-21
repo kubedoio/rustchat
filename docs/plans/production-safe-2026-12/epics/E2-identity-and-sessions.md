@@ -7,13 +7,26 @@
 **Contract:** [identity-session](../contracts/identity-session.md).
 **Target:** 5 weeks.
 
-## Status (2026-12-15)
+## Status (2026-12-20)
 
 **In progress — issue [#415](https://github.com/kubedoio/rustchat/issues/415) remains open.**
 
-E2-T1 through E2-T7 are merged. E2-T8's flag is documented (default `off`,
-startup summary, configuration docs) but **staging enablement and the P2
-evidence are pending**, so E2-T8 and P2 stay open.
+E2-T1 through E2-T8 are implemented. The flag is documented (default `off`,
+startup summary, configuration docs) and enabled on the QA backend. P2 checks
+passed twice against an isolated two-backend topology using current source and
+three times using the exact deployed v0.6.1 backend image, including one run in
+production mode. The P2 results are recorded in the
+[continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md);
+issue #415 closeout remains pending.
+
+The maintainer identified the running v0.6.1 Compose stack as QA. It has
+`AUTH_SESSION_ENFORCEMENT=on`. P2 passed twice in an isolated two-backend QA
+topology against current source and three times against the exact deployed
+v0.6.1 backend image, including one production-mode run;
+results are linked above. The deployed Compose stack remains single-backend,
+and the configured admin account is inactive with public registration disabled.
+Those access/topology limits remain relevant to other validation and rollout
+work, but do not invalidate the isolated P2 result.
 
 Merged task references:
 
@@ -34,8 +47,10 @@ revocation (#549), v4 system role-change revocation (#551), OIDC role-sync
 revocation (#554), group-sync team channel revocation (#556), and live
 WebSocket unsubscribe on group-sync revocation (#557).
 
-Documented residuals: **no `user_sessions` cleanup worker** and **no IP capture
-at issuance** (needs a migration and its own review, deferred but not dropped).
+Documented residuals: **no `user_sessions` cleanup worker** and login callers do
+not populate the existing nullable `user_sessions.ip_address` column. Defining
+which client address is trusted and recording it at issuance remain deferred
+for separate review.
 Previously documented gaps now resolved: v4 password policy enforcement (#531),
 fixed 24h tombstone TTL (#548), and close-before-eviction retries (#532).
 
@@ -118,5 +133,5 @@ fixed 24h tombstone TTL (#548), and close-before-eviction retries (#532).
 - [x] T5 personal tokens real (#460, #474, #471)
 - [x] T6 WS revocation enforced (#473, #477, #478; close-before-eviction #532)
 - [x] T7 admin triggers + audit (#459; soft delete #525)
-- [ ] T8 flag documented and enabled in staging — flag documented (default `off`); staging enablement and P2 evidence pending
-- [ ] P2 gate demonstrated (HTTP ≤1s, WS ≤5s) — pending staging evidence
+- [x] T8 enforcement flag documented, tested, and verified enabled on QA (default `off`)
+- [x] P2 gate demonstrated (HTTP ≤1s, WS ≤5s) — two-node QA checks passed twice against current source and three times against the exact v0.6.1 backend image, including production mode; evidence recorded in the continuation analysis

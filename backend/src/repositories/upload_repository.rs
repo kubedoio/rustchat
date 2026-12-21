@@ -164,6 +164,29 @@ impl<'a> UploadRepository<'a> {
         Ok(result.rows_affected())
     }
 
+    /// Delete one bounded batch as part of the caller's transaction.
+    ///
+    /// The upload cleanup worker uses this form while holding its PostgreSQL
+    /// transaction advisory lock, so lock ownership and the delete commit or
+    /// roll back together if the database connection is lost.
+    pub async fn delete_expired_sessions_in_transaction(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        limit: i64,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            "DELETE FROM upload_sessions WHERE id IN (
+                SELECT id FROM upload_sessions
+                WHERE expires_at < NOW()
+                ORDER BY expires_at
+                LIMIT $1
+            )",
+        )
+        .bind(limit)
+        .execute(&mut **tx)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Create a file record.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_file(

@@ -114,6 +114,7 @@ REQUIRED_ALERTS = [
     "RustchatWebSocketDroppedMessages",
     "RustchatRealtimeReplayLagHigh",
     "RustchatRealtimeReplayResyncRequired",
+    "RustchatRealtimeReplayFlushP99High",
     "RustchatRealtimeReplayDroppedTail",
     "RustchatSloErrorBudget50Percent",
     "RustchatSloErrorBudget75Percent",
@@ -128,6 +129,19 @@ REQUIRED_RECORDINGS = [
     ("rustchat:http_5xx_ratio:30d", ['[30d]', 'status="5xx"']),
     ("rustchat:http_request_duration_seconds:p99_30d", ["[30d]", "sum by (le)"]),
 ]
+REQUIRED_REALTIME_RECORDINGS = {
+    "rustchat:realtime_replay_resume_resync_ratio:ratio10m": [
+        "sum(increase(realtime_replay_resume_resync_required_total[10m]))",
+        "or vector(0)",
+        "sum(increase(realtime_replay_resume_attempts_total[10m]))",
+        "and sum(increase(realtime_replay_resume_attempts_total[10m])) > 0",
+    ],
+    "rustchat:realtime_replay_flush_duration_seconds:p99_10m": [
+        "histogram_quantile(0.99",
+        "sum by (le)",
+        "rate(realtime_replay_flush_duration_seconds_bucket[10m])",
+    ],
+}
 
 # Error-budget policy thresholds from docs/operations/slo.md section 2: the
 # 99.9% availability target leaves a 0.1% error budget, i.e. a 0.001 30-day 5xx
@@ -586,6 +600,64 @@ def check_slo_recordings(label, recording_names, recording_exprs):
     return True
 
 
+def check_realtime_recordings(label, recording_names, recording_exprs):
+    problems = []
+    for name, fragments in REQUIRED_REALTIME_RECORDINGS.items():
+        if name not in recording_names:
+            problems.append("missing realtime recording rule: " + name)
+            continue
+        expression = recording_exprs.get(name)
+        if expression is None:
+            continue
+        for fragment in fragments:
+            if fragment not in expression:
+                problems.append("realtime recording rule " + name +
+                                " is missing required expression fragment: " + fragment)
+    if problems:
+        for problem in problems:
+            bad(label + ": " + problem)
+        return False
+    ok(label + ": replay ratio and flush p99 recording rules match contract semantics")
+    return True
+
+
+def check_realtime_alerts(label, alerts):
+    problems = []
+    lag = alerts.get("RustchatRealtimeReplayLagHigh")
+    if lag:
+        if (lag.get("expr") or "").strip() != \
+                "max(realtime_replay_durable_lag_events) > 1000":
+            problems.append("replay lag alert must fire above 1000 durable lag events")
+        if lag.get("for") != "5m":
+            problems.append("replay lag alert must keep for: 5m")
+        if lag.get("severity") != "warning":
+            problems.append("replay lag alert must use warning severity")
+    resync = alerts.get("RustchatRealtimeReplayResyncRequired")
+    if resync:
+        if (resync.get("expr") or "").strip() != \
+                "rustchat:realtime_replay_resume_resync_ratio:ratio10m > 0.01":
+            problems.append("resync alert must fire above a 1 percent replay-resume resync ratio")
+        if resync.get("for") != "10m":
+            problems.append("resync alert must keep for: 10m")
+        if resync.get("severity") != "critical":
+            problems.append("resync alert must use critical severity to page")
+    flush = alerts.get("RustchatRealtimeReplayFlushP99High")
+    if flush:
+        if (flush.get("expr") or "").strip() != \
+                "rustchat:realtime_replay_flush_duration_seconds:p99_10m > 1":
+            problems.append("flush alert must fire when replay flush p99 exceeds 1 second")
+        if flush.get("for") != "10m":
+            problems.append("flush alert must keep for: 10m")
+        if flush.get("severity") != "warning":
+            problems.append("flush alert must use warning severity")
+    if problems:
+        for problem in problems:
+            bad(label + ": " + problem)
+        return False
+    ok(label + ": replay lag, resync, and flush alerts match their contract thresholds, durations, and severities")
+    return True
+
+
 def check_slo_budget_alerts(label, alerts):
     problems = []
     for name, threshold, percent, severity in SLO_BUDGET_ALERTS:
@@ -736,12 +808,14 @@ if rules_valid:
     check_histogram_quantiles("rules.yml", rule_exprs)
     check_promql_labels("rules.yml", rule_exprs)
     check_slo_recordings("rules.yml", recording_names, recording_exprs)
+    check_realtime_recordings("rules.yml", recording_names, recording_exprs)
 if alerts_valid:
     check_expr_metrics("alerts.yml", alert_exprs)
     check_status_selectors("alerts.yml", alert_exprs)
     check_histogram_quantiles("alerts.yml", alert_exprs)
     check_promql_labels("alerts.yml", alert_exprs)
     check_slo_budget_alerts("alerts.yml", alerts)
+    check_realtime_alerts("alerts.yml", alerts)
 
 # ---- required alert names and metadata -------------------------------------
 
@@ -860,6 +934,12 @@ for description, present in readme_checks:
 
 slo_text = read(SLO, "slo.md") or ""
 slo_lower = slo_text.lower()
+replay_ratio_slo_parts = [
+    "realtime_replay_resume_resync_required_total[7d]",
+    "or vector(0)",
+    "realtime_replay_resume_attempts_total[7d]",
+    "and sum(increase(realtime_replay_resume_attempts_total[7d])) > 0",
+]
 slo_checks = [
     ("SLIs and targets", "target" in slo_lower and "sli" in slo_lower),
     ("error-budget policy", "error budget" in slo_lower),
@@ -870,6 +950,8 @@ slo_checks = [
     ("30-day recording rules named", "rustchat:http_5xx_ratio:30d" in slo_text),
     ("30-day retention requirement", "retention" in slo_lower),
     ("error-budget alerts named", "RustchatSloErrorBudgetExhausted" in slo_text),
+    ("7-day replay-resume resync ratio handles an absent numerator",
+     all(part in slo_text for part in replay_ratio_slo_parts)),
 ]
 for description, present in slo_checks:
     if present:
