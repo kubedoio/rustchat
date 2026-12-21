@@ -79,6 +79,12 @@ fn send_resync_required(
     }
 }
 
+fn record_resume_resync_if_sent(sent: bool, reason: &str) {
+    if sent {
+        metrics::record_realtime_replay_resume_resync(reason);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_connection(
     socket: WebSocket,
@@ -200,6 +206,13 @@ pub(crate) async fn run_connection(
         return;
     }
 
+    // Count only authenticated, session-valid reconnects that supplied a
+    // normalized connection ID. Empty IDs were treated as fresh connections
+    // above, matching resume_or_create's predicate.
+    if requested_connection_id.is_some() {
+        metrics::record_realtime_replay_resume_attempt();
+    }
+
     let heartbeat_state = state.clone();
     let heartbeat_connection_id = presence_connection_id.clone();
 
@@ -222,12 +235,13 @@ pub(crate) async fn run_connection(
     // A failed resume must announce itself BEFORE hello so the client knows the
     // upcoming hello seq 0 / new connection_id means "resync", not a bug.
     if let Some(notice) = resync {
-        send_resync_required(
+        let sent = send_resync_required(
             &actor,
             &notice.connection_id,
             &notice.reason,
             notice.last_seq,
         );
+        record_resume_resync_if_sent(sent, &notice.reason);
     }
 
     // Send hello event. Mattermost reliable websocket clients reset their local sequence
@@ -1513,7 +1527,9 @@ fn map_broadcast(b_opt: Option<&crate::realtime::WsBroadcast>) -> mm::Broadcast 
 
 #[cfg(test)]
 mod tests {
-    use super::{map_envelope_to_mm, resync_required_message};
+    use super::{
+        map_envelope_to_mm, metrics, record_resume_resync_if_sent, resync_required_message,
+    };
     use crate::mattermost_compat::id::encode_mm_id;
     use crate::mattermost_compat::models as mm;
     use crate::realtime::{WsBroadcast, WsEnvelope};
@@ -2039,5 +2055,18 @@ mod tests {
         assert_eq!(watermark["data"]["reason"], "durable_gap_truncated");
         assert_eq!(watermark["data"]["connection_id"], "conn-2");
         assert_eq!(watermark["data"]["last_seq"], 42);
+    }
+
+    #[test]
+    fn replay_resume_resync_metric_requires_successful_pre_hello_send() {
+        let counter =
+            metrics::REALTIME_REPLAY_RESUME_RESYNC_REQUIRED.with_label_values(&["metric_test"]);
+        let before = counter.get();
+
+        record_resume_resync_if_sent(false, "metric_test");
+        assert_eq!(counter.get(), before);
+
+        record_resume_resync_if_sent(true, "metric_test");
+        assert_eq!(counter.get(), before + 1);
     }
 }
