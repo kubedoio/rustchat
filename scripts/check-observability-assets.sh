@@ -934,6 +934,12 @@ for description, present in readme_checks:
 
 slo_text = read(SLO, "slo.md") or ""
 slo_lower = slo_text.lower()
+replay_ratio_slo_parts = [
+    "realtime_replay_resume_resync_required_total[7d]",
+    "or vector(0)",
+    "realtime_replay_resume_attempts_total[7d]",
+    "and sum(increase(realtime_replay_resume_attempts_total[7d])) > 0",
+]
 slo_checks = [
     ("SLIs and targets", "target" in slo_lower and "sli" in slo_lower),
     ("error-budget policy", "error budget" in slo_lower),
@@ -944,6 +950,8 @@ slo_checks = [
     ("30-day recording rules named", "rustchat:http_5xx_ratio:30d" in slo_text),
     ("30-day retention requirement", "retention" in slo_lower),
     ("error-budget alerts named", "RustchatSloErrorBudgetExhausted" in slo_text),
+    ("7-day replay-resume resync ratio handles an absent numerator",
+     all(part in slo_text for part in replay_ratio_slo_parts)),
 ]
 for description, present in slo_checks:
     if present:

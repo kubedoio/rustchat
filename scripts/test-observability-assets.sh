@@ -297,6 +297,13 @@ replace_literal \
   'rustchat_http_request_duration_seconds_bucket[5m]'
 expect_fail "slo: 30d recording rule shortened to 5m is rejected" "${fixture}"
 
+fixture="$(new_fixture replay_slo_missing_zero_fallback)"
+replace_literal \
+  "${fixture}/docs/operations/slo.md" \
+  'or vector(0)' \
+  'or vector(1)'
+expect_fail "slo: replay resync ratio zero fallback is enforced" "${fixture}"
+
 # ---------- scrape/auth/docs contract --------------------------------------
 
 fixture="$(new_fixture missing_auth_guidance)"
