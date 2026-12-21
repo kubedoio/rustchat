@@ -31,7 +31,7 @@ groups:
       - record: rustchat:realtime_replay_resync_required:rate5m
         expr: 'sum by (reason) (rate(realtime_replay_resync_required_total[5m]))'
       - record: rustchat:realtime_replay_resume_resync_ratio:ratio10m
-        expr: '(sum(increase(realtime_replay_resume_resync_required_total[10m])) / sum(increase(realtime_replay_resume_attempts_total[10m]))) and sum(increase(realtime_replay_resume_attempts_total[10m])) > 0'
+        expr: '((sum(increase(realtime_replay_resume_resync_required_total[10m])) or vector(0)) / sum(increase(realtime_replay_resume_attempts_total[10m]))) and sum(increase(realtime_replay_resume_attempts_total[10m])) > 0'
       - record: rustchat:realtime_replay_flush_duration_seconds:p99_10m
         expr: 'histogram_quantile(0.99, sum by (le) (rate(realtime_replay_flush_duration_seconds_bucket[10m])))'
       - record: rustchat:realtime_replay_dropped_tail:rate5m

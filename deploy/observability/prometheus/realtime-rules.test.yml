@@ -5,6 +5,22 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - name: replay resync ratio is zero when no resync series exists
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_resume_attempts_total{instance="a"}'
+        values: '0+100x20'
+    promql_expr_test:
+      - expr: rustchat:realtime_replay_resume_resync_ratio:ratio10m
+        eval_time: 20m
+        exp_samples:
+          - labels: '{__name__="rustchat:realtime_replay_resume_resync_ratio:ratio10m"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts: []
+
   - name: replay resync ratio pages only above one percent
     interval: 1m
     input_series:

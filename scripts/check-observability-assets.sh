@@ -132,6 +132,7 @@ REQUIRED_RECORDINGS = [
 REQUIRED_REALTIME_RECORDINGS = {
     "rustchat:realtime_replay_resume_resync_ratio:ratio10m": [
         "sum(increase(realtime_replay_resume_resync_required_total[10m]))",
+        "or vector(0)",
         "sum(increase(realtime_replay_resume_attempts_total[10m]))",
         "and sum(increase(realtime_replay_resume_attempts_total[10m])) > 0",
     ],
