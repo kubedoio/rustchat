@@ -13,6 +13,7 @@
 
 use std::time::Duration;
 
+use sqlx::Connection;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -128,6 +129,12 @@ pub async fn run_realtime_replay_retention(
     // A session lock must never be returned to the pool if this future is
     // cancelled or exits through an error while it is held.
     connection.close_on_drop();
+    let backend_pid: i32 = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return Ok(ReplayRetentionPassOutcome::Cancelled),
+        result = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection) => result?,
+    };
     let owns_pass: bool = tokio::select! {
         biased;
         _ = shutdown.cancelled() => return Ok(ReplayRetentionPassOutcome::Cancelled),
@@ -147,7 +154,9 @@ pub async fn run_realtime_replay_retention(
     let outcome = tokio::select! {
         biased;
         _ = shutdown.cancelled() => {
-            drop(connection);
+            let termination = store.terminate_retention_backend(backend_pid).await;
+            let _ = connection.detach().close_hard().await;
+            termination?;
             return Ok(ReplayRetentionPassOutcome::Cancelled);
         }
         outcome = run_owned_retention_pass(&mut connection, config, shutdown) => outcome,

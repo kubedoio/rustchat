@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
+use sqlx::{Connection, PgConnection, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 /// Sanity cap for configured retention: ten years. Prevents a pathological
@@ -42,6 +42,19 @@ impl RealtimeReplayStore {
         &self,
     ) -> sqlx::Result<sqlx::pool::PoolConnection<Postgres>> {
         self.pool.acquire().await
+    }
+
+    /// Terminate a retention backend after its in-flight query is cancelled.
+    /// PostgreSQL may continue waiting on a row lock after the client future
+    /// is dropped, so closing the client socket alone is not always prompt.
+    pub async fn terminate_retention_backend(&self, backend_pid: i32) -> sqlx::Result<bool> {
+        let mut connection = PgConnection::connect_with(&self.pool.connect_options()).await?;
+        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(backend_pid)
+            .fetch_one(&mut connection)
+            .await?;
+        connection.close().await?;
+        Ok(terminated)
     }
 
     pub async fn delete_expired_sessions_on(

@@ -369,7 +369,7 @@ async fn cancellation_during_retention_query_releases_session_lock() {
     let mut probe = PgConnection::connect_with(&app.db_pool.connect_options())
         .await
         .expect("lock probe connection");
-    let acquired = timeout(Duration::from_secs(3), async {
+    let acquisition = timeout(Duration::from_secs(3), async {
         loop {
             let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
                 .bind(REALTIME_REPLAY_RETENTION_LOCK_KEY)
@@ -382,8 +382,22 @@ async fn cancellation_during_retention_query_releases_session_lock() {
             sleep(Duration::from_millis(10)).await;
         }
     })
-    .await
-    .expect("cancelled session should release its lock");
+    .await;
+    if acquisition.is_err() {
+        let holders: Vec<String> = sqlx::query_scalar(
+            "SELECT format('pid=%s db=%s state=%s wait=%s/%s key=%s/%s/%s granted=%s query=%s', \
+             a.pid, a.datname, a.state, COALESCE(a.wait_event_type, ''), \
+             COALESCE(a.wait_event, ''), l.classid, l.objid, l.objsubid, l.granted, \
+             left(a.query, 120)) \
+             FROM pg_locks l JOIN pg_stat_activity a USING (pid) \
+             WHERE l.locktype = 'advisory' ORDER BY a.pid",
+        )
+        .fetch_all(&app.db_pool)
+        .await
+        .expect("inspect advisory lock holders");
+        panic!("cancelled session did not release its advisory lock: {holders:?}");
+    }
+    let acquired = acquisition.expect("cancelled session should release its lock");
     assert!(acquired, "cancelled pass must release its session lock");
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(REALTIME_REPLAY_RETENTION_LOCK_KEY)
