@@ -12,28 +12,39 @@
 
 ---
 
-## Status snapshot (2026-12-18)
+## Status snapshot (2026-12-20)
 
-**Repository snapshot:** `main` @ `2df65da9` (2026-12-18), source version
+**Repository snapshot:** `main` @ `ec37a481` (2026-12-18), source version
 `0.6.1`; latest published release `v0.6.1` (2026-12-14, signed tag `6f9ab9f3`).
 `main` includes the complete automated E6 mobile light-client implementation
 (#603/#604) and #605 runtime image migration, and is awaiting the `v0.6.2`
 release; see the [v0.6.2 release evidence checklist](releases/v0.6.2-evidence.md).
-Manual full-stack release gates tracked in
-[#259](https://github.com/kubedoio/rustchat/issues/259) remain unevidenced;
-post-#605 `Docker Publish` succeeded for amd64 on `2df65da9` (run
-[50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303)),
-while promotion/arm64 scan confirmation and moving-alias registry evidence are
-tracked separately.
+On 2026-12-20, full CI (including live-stack E2E), integration tests, security,
+and the amd64/arm64 moving-alias promotion all passed for this exact revision.
+Isolated two-node P2 checks passed twice against current source and three times
+against the exact v0.6.1 QA backend image, including a production-mode run.
+The exact v0.6.1 image passed an isolated P3 failure matrix. The 24-hour soak
+was stopped after 12h59m under a user-approved 12-hour minimum waiver on
+2026-12-21: 390/390 cross-node smoke checks and 1,560/1,560 metric scrapes
+passed, with zero container restarts. P3 remains open for alert-contract and
+worker-ownership qualifications; P4/device and OIDC/Keycloak release evidence
+also remain open. The deployed QA stack is still on v0.6.1.
+The maintainer confirms it is QA; the backend has
+`AUTH_SESSION_ENFORCEMENT=on` and `REALTIME_REPLAY_ENABLED=true`, but there is
+only one backend instance. The actual Compose stack cannot itself run the
+cross-node scenario; that was covered using an isolated two-node topology with
+the exact QA backend image. The P3 failure matrix passed on that isolated
+topology; its 12h59 observation is complete under the user-approved duration
+waiver, with alert and worker qualifications still open.
 
 | Epic | Issue | Status |
 |---|---|---|
 | [E1](epics/E1-honesty-and-correctness.md) | [#414](https://github.com/kubedoio/rustchat/issues/414) | **Complete** (closed 2026-12-13). P1 enforced in CI; `validate_capabilities.py --strict` passes: `600 routes, 293 overrides (233 enforced, 60 pending E1-T2)` (the 60 are `partial` routes with route-level contract tests). |
-| [E2](epics/E2-identity-and-sessions.md) | [#415](https://github.com/kubedoio/rustchat/issues/415) | **In progress.** T1–T7 merged. T8 flag documented but staging enablement and P2 evidence pending. Residuals: no `user_sessions` cleanup worker, no IP capture at issuance. |
-| [E3](epics/E3-durable-realtime.md) | [#416](https://github.com/kubedoio/rustchat/issues/416) | **In progress.** T1–T7 merged. P3 open pending 24h staging burn-in with `REALTIME_REPLAY_ENABLED=true`. |
+| [E2](epics/E2-identity-and-sessions.md) | [#415](https://github.com/kubedoio/rustchat/issues/415) | **P2 verified; issue closeout pending.** T1–T8 implemented; isolated two-node checks passed twice against current source and three times against the exact v0.6.1 QA image, including production mode. Deployed host remains single-backend and its configured admin access is unavailable, but the isolated QA topology used the same backend image with fresh data stores. Deferred residuals: no `user_sessions` cleanup worker; login callers do not populate the existing nullable `ip_address` column. |
+| [E3](epics/E3-durable-realtime.md) | [#416](https://github.com/kubedoio/rustchat/issues/416) | **In progress.** Six exact-image failure-matrix scenarios passed against both v0.6.1 QA and the exact `ec37a481` candidate backend. The v0.6.1 soak ran 12h59m under the user-approved 12-hour minimum waiver: 390/390 cross-node smoke checks and 1,560/1,560 metric scrapes passed with zero restarts. §6 rules pass repository and `promtool` checks; staging load/Alertmanager delivery and single-owner worker semantics remain open. See the [E3/P3 closure plan](plans/E3-P3-closure-plan.md). |
 | [E4](epics/E4-verification-gates.md) | [#417](https://github.com/kubedoio/rustchat/issues/417) | **Complete** (closed 2026-12-13). P5 evidence in `docs/development/ci-gates.md`. |
 | [E5](epics/E5-operability-and-supply-chain.md) | [#418](https://github.com/kubedoio/rustchat/issues/418) | **Complete** (closed 2026-12-14). P6 delivered and shipped in v0.6.0. |
-| [E6](epics/E6-mobile-light-client.md) | [#419](https://github.com/kubedoio/rustchat/issues/419) | **Automated implementation complete; external gates pending.** T1–T5, T7–T9 merged on `main` @ `2df65da9`, including #603 (T1c J5–J8) and #604 (T9 live CI/quarantine wiring added 8 mobile specs to the existing 5, making the live suite 13 specs total with `expectedTests=67` suite-wide, plus unread-cache/broadcast fixes); 29 `backend/tests/mobile/` contract tests are present. T6 push/deep-link code is integrated, but the manual Android/iOS checklist remains open. P4 exit evidence and E2/P2 + E3/P3 staging evidence remain pending. |
+| [E6](epics/E6-mobile-light-client.md) | [#419](https://github.com/kubedoio/rustchat/issues/419) | **Automated implementation complete; external gates pending.** T1–T5, T7–T9 merged on `main` @ `ec37a481`; #603/#604 delivered T1c and T9 (13 live specs, `expectedTests=67`, 29 backend mobile contract tests). T6 push/deep-link code is integrated; the real Android/iOS checklist and P4 exit remain open, as do P3 staging alert-delivery and worker-ownership qualifications after the approved duration waiver. |
 | E7 — RustChat Lite ([#572](https://github.com/kubedoio/rustchat/issues/572)) | [#572](https://github.com/kubedoio/rustchat/issues/572) | **Proposed / tracked separately.** Follow-on native Android/iOS program tracked in #572–#584; only E7-T01 docs baseline is merged, ADR-011 remains Proposed, and G0 governance/path-ownership approval is pending, so #574+ production code is blocked. Not part of the Production-safe E1–E6 milestone and does not block #419/P4 or #259. #351 remains an unplanned Feature request needing an ADR. |
 
 ---
@@ -176,4 +187,6 @@ A task is done only when:
 | 2026-12-15 | Status reconciled: E2/E3 await staging evidence (P2/P3), E6 pending; post-v0.6.1 revocation/authz fixes merged |
 | 2026-12-16 | E6 mobile light-client implementation plan recorded (baseline `8d65a5c5`) |
 | 2026-12-16 | E6 stack integrated into `main` @ `fa17c4b5` (#588); v0.6.2 release evidence checklist added; E6/E7/release status reconciled |
-| 2026-12-18 | E6 automated implementation complete: #603 (T1c J5–J8 contract journeys) and #604 (T9 live CI/quarantine wiring added 8 mobile specs to the existing 5, making the live suite 13 specs total with `expectedTests=67` suite-wide, unread-cache/broadcast fixes) merged; #605 migrated runtime images to digest-pinned Debian `bookworm-slim` to fix the Alpine busybox Trivy blocker (`CVE-2026-124747`). Remaining external gates: T6 manual device checklist, E2/P2 and E3/P3 staging evidence, P4, post-#605 promotion/arm64 scan confirmation (`Docker Publish` succeeded for amd64 on `2df65da9` via run [50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303)), #259 manual gates, and `v0.6.2` version/tag/release |
+| 2026-12-18 | E6 automated implementation complete: #603 (T1c J5–J8 contract journeys) and #604 (T9 live CI/quarantine wiring added 8 mobile specs to the existing 5, making the live suite 13 specs total with `expectedTests=67` suite-wide, unread-cache/broadcast fixes) merged; #605 migrated runtime images to digest-pinned Debian `bookworm-slim` to fix the Alpine busybox Trivy blocker (`CVE-2026-124747`). At this snapshot, post-#605 promotion/arm64 confirmation was still pending; see the 2026-12-20 row for the subsequent pass. Manual T6 device checks, P2/P3 staging evidence, P4, #259 manual gates, and v0.6.2 version/tag/release remained open. |
+| 2026-12-20 | Reconciled the status snapshot to `main` @ `ec37a481`: nightly full CI including live E2E (run [50595474294](https://github.com/kubedoio/rustchat/actions/runs/50595474294)), integration (run [50606030137](https://github.com/kubedoio/rustchat/actions/runs/50606030137)), security (run [50332736139](https://github.com/kubedoio/rustchat/actions/runs/50332736139)), and amd64/arm64 moving-alias promotion (run [50608602203](https://github.com/kubedoio/rustchat/actions/runs/50608602203)) passed. Isolated two-node P2 checks passed twice against current source and three times against the exact v0.6.1 QA backend image, including a production-mode run. Six isolated exact-image P3 matrix scenarios passed; the 24-hour soak started at 19:03 UTC and remains in progress. P3 alerts, P4/device and manual release gates remain open; v0.6.2 remains unpublished. |
+| 2026-12-21 | Candidate phase advanced: the selected source-frontend live suite passed 47/47 Chromium tests against the isolated pinned candidate stack; it covered auth, composer, threads, light interactions and WebSocket disconnect/recovery. All six two-node replay/failure scenarios also passed against the exact `ec37a481` candidate backend. The published frontend image separately passed login; API and S3 backup/restore checks also passed. The source frontend ran in Vite development mode with Node 22, so this complements but does not replace exact-SHA CI against the published image. The user approved reducing P3 soak duration from 24h to a minimum 12h; the run stopped at 12h59m with 390/390 smoke checks and 1,560/1,560 scrapes passing, with zero restarts. Alert/worker qualifications remain open. OIDC/Keycloak remains blocked on a test realm/client; P4 needs real Android/iOS devices. See the [continuation analysis](../../audits/2026-12-20-production-safe-e6-continuation-analysis.md). |

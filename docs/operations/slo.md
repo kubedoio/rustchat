@@ -20,11 +20,12 @@ latency, readiness and the database pool, and 7 days for realtime delivery.
 For availability and latency it is computed by the 30-day recording rules in
 `deploy/observability/prometheus/rules.yml` (group `rustchat-slo-30d`); the
 remaining SLIs are evaluated with ad hoc range queries over the retained
-window. The **5-minute expressions are the alerting path only**: they exist so
-a page fires long before a long-window ratio visibly moves, and they are not
-the SLO measurement source.
+window. The alerting expressions are the alerting path only: most use a
+5-minute window, while the replay-resync and flush-latency contract alerts use
+10-minute windows. They exist so an alert fires long before a long-window
+ratio visibly moves, and they are not the SLO measurement source.
 
-| SLI | Long-window measurement | 5-minute alerting expression | Target |
+| SLI | Long-window measurement | Alerting expression | Target |
 |---|---|---|---|
 | Availability | `1 - rustchat:http_5xx_ratio:30d` (recording rule) | `rustchat:http_5xx_ratio:rate5m` | 99.9% non-5xx |
 | Latency | `rustchat:http_request_duration_seconds:p99_30d` (recording rule) | `rustchat:http_request_duration_seconds:p99_5m` | p99 <= 500 ms |
@@ -32,7 +33,8 @@ the SLO measurement source.
 | Database pool | `quantile_over_time(0.99, rustchat_db_pool_saturation_ratio[30d]) < 0.8` and `max(max_over_time(rustchat_db_connections_active[30d]))` (peak, informational; ad hoc, no recording rule) | `max(rustchat_db_pool_saturation_ratio)` | saturation < 0.8 for 99% of samples |
 | WebSocket delivery | `sum by (reason) (increase(rustchat_websocket_dropped_messages_total[7d]))` (ad hoc, 7-day window) | `sum by (reason) (rate(rustchat_websocket_dropped_messages_total[5m]))` | no sustained drops; any sustained drop is an incident |
 | Realtime replay lag | `max(max_over_time(realtime_replay_durable_lag_events[7d]))` and `max(max_over_time(realtime_replay_queue_depth[7d]))` (ad hoc) | `max(realtime_replay_durable_lag_events)` | durable lag <= 1000 events |
-| Realtime resync | `sum by (reason) (increase(realtime_replay_resync_required_total[7d]))` (ad hoc) | `sum by (reason) (rate(realtime_replay_resync_required_total[5m]))` | no `resync_required` emissions; any emission is an incident |
+| Realtime resync | `((sum(increase(realtime_replay_resume_resync_required_total[7d])) or vector(0)) / sum(increase(realtime_replay_resume_attempts_total[7d]))) and sum(increase(realtime_replay_resume_attempts_total[7d])) > 0` (ad hoc; undefined when there were no replay-resume attempts) | `rustchat:realtime_replay_resume_resync_ratio:ratio10m` | replay-resume resync ratio <= 1% |
+| Replay flush latency | `histogram_quantile(0.99, sum by (le) (rate(realtime_replay_flush_duration_seconds_bucket[7d])))` (ad hoc) | `rustchat:realtime_replay_flush_duration_seconds:p99_10m` | p99 <= 1 second |
 
 **Retention requirement.** Every 30-day expression above (and the 7-day
 realtime expressions, which share the same store) needs Prometheus to retain at
@@ -100,7 +102,8 @@ in `backend/src/telemetry/metrics.rs` (or recording rules derived from them).
 | `RustchatDbPoolSaturationCritical` | Database pool | critical | 5m | Page on-call; expect connection timeouts; add capacity or stop non-critical work. |
 | `RustchatWebSocketDroppedMessages` | WebSocket delivery | warning | 5m | Inspect the `reason` label, backpressure and per-connection buffers. |
 | `RustchatRealtimeReplayLagHigh` | Realtime replay lag | warning | 5m | Inspect replay writer health, queue depth and database write latency. |
-| `RustchatRealtimeReplayResyncRequired` | Realtime resync | warning | 1m | Any emission is treated as an incident; inspect the `reason` label and replay retention. |
+| `RustchatRealtimeReplayResyncRequired` | Realtime resync | critical | 10m | Page on-call when more than 1% of authenticated, session-valid reconnects with a non-empty `connection_id` enqueue a pre-hello resync to the connection actor over the rolling 10-minute window. |
+| `RustchatRealtimeReplayFlushP99High` | Replay flush latency | warning | 10m | Inspect replay writer health and database write latency when p99 flush duration exceeds one second. |
 | `RustchatRealtimeReplayDroppedTail` | Realtime delivery | critical | 5m | Page on-call; unflushed replay events were lost; verify affected clients and session retention. |
 | `RustchatSloErrorBudget50Percent` | Availability (30-day error budget) | warning | 1h | Triage warnings as tickets and start the error-budget review; freeze risky schema, auth, realtime and deployment changes until the burn is understood. |
 | `RustchatSloErrorBudget75Percent` | Availability (30-day error budget) | warning | 1h | Restrict merges to security, rollback/forward-fix and reliability fixes; release candidates need an explicit error-budget review. |

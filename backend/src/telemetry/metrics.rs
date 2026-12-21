@@ -328,6 +328,25 @@ pub static REALTIME_REPLAY_RESYNC_REQUIRED: LazyLock<IntCounterVec> = LazyLock::
     .expect("metric can be created")
 });
 
+/// Reconnects that provide a connection ID and request replay resumption.
+pub static REALTIME_REPLAY_RESUME_ATTEMPTS: LazyLock<IntCounter> = LazyLock::new(|| {
+    register_int_counter!(
+        "realtime_replay_resume_attempts_total",
+        "WebSocket reconnects that requested replay resumption"
+    )
+    .expect("metric can be created")
+});
+
+/// Replay-resume attempts that require an explicit resync, by bounded reason.
+pub static REALTIME_REPLAY_RESUME_RESYNC_REQUIRED: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    register_int_counter_vec!(
+        "realtime_replay_resume_resync_required_total",
+        "Replay-resume attempts that required resync, by reason",
+        &["reason"]
+    )
+    .expect("metric can be created")
+});
+
 /// Assigned-but-not-yet-durable events after the last successful flush.
 pub static REALTIME_REPLAY_DURABLE_LAG: LazyLock<IntGauge> = LazyLock::new(|| {
     register_int_gauge!(
@@ -531,6 +550,18 @@ pub fn record_realtime_replay_dropped(count: u64) {
 /// Record a `resync_required` emission for a fixed reason vocabulary.
 pub fn record_realtime_replay_resync(reason: &str) {
     REALTIME_REPLAY_RESYNC_REQUIRED
+        .with_label_values(&[reason])
+        .inc();
+}
+
+/// Record a reconnect that requested replay resumption.
+pub fn record_realtime_replay_resume_attempt() {
+    REALTIME_REPLAY_RESUME_ATTEMPTS.inc();
+}
+
+/// Record a replay-resume attempt that required explicit resync.
+pub fn record_realtime_replay_resume_resync(reason: &str) {
+    REALTIME_REPLAY_RESUME_RESYNC_REQUIRED
         .with_label_values(&[reason])
         .inc();
 }
