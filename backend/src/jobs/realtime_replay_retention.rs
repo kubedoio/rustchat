@@ -140,7 +140,18 @@ pub async fn run_realtime_replay_retention(
         return Ok(ReplayRetentionPassOutcome::NotOwner);
     }
 
-    let outcome = run_owned_retention_pass(&mut connection, config, shutdown).await;
+    // Cancelling only between statements is insufficient: a retention query
+    // can block on a row lock while this session owns the advisory lock. Drop
+    // the in-flight query and its close-on-drop connection so PostgreSQL
+    // releases ownership immediately on shutdown.
+    let outcome = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {
+            drop(connection);
+            return Ok(ReplayRetentionPassOutcome::Cancelled);
+        }
+        outcome = run_owned_retention_pass(&mut connection, config, shutdown) => outcome,
+    };
     if outcome.is_ok() {
         let unlocked: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
             .bind(REALTIME_REPLAY_RETENTION_LOCK_KEY)

@@ -357,10 +357,10 @@ async fn cancellation_during_retention_query_releases_session_lock() {
     .expect("retention should hold ownership and wait on the expired row");
 
     shutdown.cancel();
-    blocker.commit().await.expect("release row lock");
     assert_eq!(
-        retention
+        timeout(Duration::from_secs(3), retention)
             .await
+            .expect("cancellation should interrupt the blocked retention query")
             .expect("retention task should finish")
             .expect("cancelled pass should not error"),
         ReplayRetentionPassOutcome::Cancelled
@@ -369,15 +369,26 @@ async fn cancellation_during_retention_query_releases_session_lock() {
     let mut probe = PgConnection::connect_with(&app.db_pool.connect_options())
         .await
         .expect("lock probe connection");
-    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(REALTIME_REPLAY_RETENTION_LOCK_KEY)
-        .fetch_one(&mut probe)
-        .await
-        .expect("probe retention lock after cancellation");
+    let acquired = timeout(Duration::from_secs(3), async {
+        loop {
+            let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+                .bind(REALTIME_REPLAY_RETENTION_LOCK_KEY)
+                .fetch_one(&mut probe)
+                .await
+                .expect("probe retention lock after cancellation");
+            if acquired {
+                break true;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("cancelled session should release its lock");
     assert!(acquired, "cancelled pass must release its session lock");
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(REALTIME_REPLAY_RETENTION_LOCK_KEY)
         .execute(&mut probe)
         .await
         .expect("release probe lock");
+    blocker.commit().await.expect("release row lock");
 }
