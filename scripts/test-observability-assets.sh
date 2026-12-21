@@ -154,17 +154,48 @@ expect_fail "rules: selector label absent from the metric family is rejected" "$
 
 fixture="$(new_fixture aggregation_label_missing)"
 replace_literal \
-  "${fixture}/deploy/observability/prometheus/alerts.yml" \
+  "${fixture}/deploy/observability/prometheus/rules.yml" \
   'sum by (reason) (rate(realtime_replay_resync_required_total[5m]))' \
   'sum by (tenant) (rate(realtime_replay_resync_required_total[5m]))'
-expect_fail "alerts: aggregation label absent from the metric family is rejected" "${fixture}"
+expect_fail "rules: aggregation label absent from the metric family is rejected" "${fixture}"
+
+fixture="$(new_fixture replay_ratio_threshold_downgraded)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/alerts.yml" \
+  'rustchat:realtime_replay_resume_resync_ratio:ratio10m > 0.01' \
+  'rustchat:realtime_replay_resume_resync_ratio:ratio10m > 0'
+expect_fail "alerts: replay resync threshold is enforced" "${fixture}"
+
+fixture="$(new_fixture replay_lag_threshold_downgraded)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/alerts.yml" \
+  'max(realtime_replay_durable_lag_events) > 1000' \
+  'max(realtime_replay_durable_lag_events) > 10000'
+expect_fail "alerts: replay lag threshold is enforced" "${fixture}"
+
+fixture="$(new_fixture replay_lag_duration_downgraded)"
+sed -i '/RustchatRealtimeReplayLagHigh/,/RustchatRealtimeReplayResyncRequired/ s/for: 5m/for: 4m/' \
+  "${fixture}/deploy/observability/prometheus/alerts.yml"
+expect_fail "alerts: replay lag duration is enforced" "${fixture}"
+
+fixture="$(new_fixture replay_lag_severity_downgraded)"
+sed -i '/RustchatRealtimeReplayLagHigh/,/RustchatRealtimeReplayResyncRequired/ s/severity: warning/severity: critical/' \
+  "${fixture}/deploy/observability/prometheus/alerts.yml"
+expect_fail "alerts: replay lag severity is enforced" "${fixture}"
+
+fixture="$(new_fixture replay_flush_quantile_window_downgraded)"
+replace_literal \
+  "${fixture}/deploy/observability/prometheus/rules.yml" \
+  'rate(realtime_replay_flush_duration_seconds_bucket[10m])' \
+  'rate(realtime_replay_flush_duration_seconds_bucket[5m])'
+expect_fail "rules: replay flush p99 keeps the 10-minute histogram window" "${fixture}"
 
 fixture="$(new_fixture annotation_instance_label)"
 # shellcheck disable=SC2016
 replace_literal \
   "${fixture}/deploy/observability/prometheus/alerts.yml" \
-  'exceeded 1 percent for 5 minutes."' \
-  'exceeded 1 percent for 5 minutes on {{ $labels.instance }}."'
+  'exceeded one second for 10 minutes."' \
+  'exceeded one second for 10 minutes on {{ $labels.instance }}."'
 expect_fail "alerts: annotation referencing a dropped instance label is rejected" "${fixture}"
 
 # ---------- syntax / structure ---------------------------------------------
@@ -265,6 +296,13 @@ replace_literal \
   'rustchat_http_request_duration_seconds_bucket[30d]' \
   'rustchat_http_request_duration_seconds_bucket[5m]'
 expect_fail "slo: 30d recording rule shortened to 5m is rejected" "${fixture}"
+
+fixture="$(new_fixture replay_slo_missing_zero_fallback)"
+replace_literal \
+  "${fixture}/docs/operations/slo.md" \
+  'or vector(0)' \
+  'or vector(1)'
+expect_fail "slo: replay resync ratio zero fallback is enforced" "${fixture}"
 
 # ---------- scrape/auth/docs contract --------------------------------------
 

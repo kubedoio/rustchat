@@ -39,7 +39,7 @@ no admin console, no offline write queue beyond optimistic send + retry, no i18n
 | T6 | Backend device registration and push dispatch exist; SPA has no device registration, notification click routing, post focus or deep-link route resolution; push-proxy lacks payload/deep-link assertions | Register/detach device from SPA, notification click deep links, cold-start route resolution, push-proxy payload tests, manual device checklist |
 | T7 | Call lifecycle/signaling backend exists; SPA exposes video/screen share on all viewports; call failures only toast; controls below 44px and weak dialog semantics | Mobile light-call gating, explicit failure reason/retry, dialog/aria/touch targets, two-client E2E coverage |
 | T8 | Responsive shell exists; no mobile Playwright assertions; no axe smoke; several primary touch targets <44px; overflow risks (offline banner is owned by T4a) | 390x844 viewport/overflow/primary-action assertions, >=44px targets, accessible labels, honest axe/accessibility smoke; offline banner excluded (T4a) |
-| P4 | P2 staging evidence (`AUTH_SESSION_ENFORCEMENT=on`) and P3 24h burn-in evidence remain external and unexecuted | Keep P4 unchecked and report the external gates explicitly |
+| P4 | P2 staging evidence is available; P3's user-approved 12h minimum soak passed, but alert-contract and worker-ownership qualifications remain open; real device checks are unavailable in this workspace | Keep P4 unchecked and report the remaining external gates explicitly |
 
 ## 3. Decisions
 
@@ -563,7 +563,9 @@ and fixes findings before merge. P4 remains unchecked until:
   evidence;
 - the automated J1–J10 suite and mobile E2E evidence are green in CI;
 - P2 staging evidence (`AUTH_SESSION_ENFORCEMENT=on`, HTTP <=1s / WS <=5s) and
-  P3 24h burn-in (`REALTIME_REPLAY_ENABLED=true`, metrics) are available;
+  P3's user-approved 12h minimum observation (`REALTIME_REPLAY_ENABLED=true`,
+  metrics) are available, with alert-contract and worker-ownership findings
+  resolved;
 - E4 real-stack harness evidence is green;
 - manual device push/VoIP checks are completed on real devices where required.
 

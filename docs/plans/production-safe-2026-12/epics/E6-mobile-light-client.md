@@ -8,12 +8,23 @@
 **Implementation plan:** [E6-implementation-plan](../plans/E6-implementation-plan.md).
 **Target:** 5 weeks after E2/E3 land.
 
-## Status (2026-12-18)
+## Status (2026-12-20)
 
 **Automated implementation complete — external gates pending; issue
 [#419](https://github.com/kubedoio/rustchat/issues/419) remains open.**
 
-E6 automated work is merged on `main` @ `2df65da9` (2026-12-18).
+E6 automated work is merged on `main` @ `ec37a481` (2026-12-18). On 2026-12-20,
+full nightly CI including live-stack E2E passed on that exact revision (run
+[50595474294](https://github.com/kubedoio/rustchat/actions/runs/50595474294));
+integration tests passed (run
+[50606030137](https://github.com/kubedoio/rustchat/actions/runs/50606030137)),
+and the amd64/arm64 moving-alias build, scan and manifest promotion passed for
+all three services (run
+[50608602203](https://github.com/kubedoio/rustchat/actions/runs/50608602203)).
+The same 13-spec live suite passed twice from the reviewed source on the QA
+host: 67/67 tests per run, zero skips, using the isolated E2E stack. That
+harness has session enforcement off and does not close P2/P3. CI and image
+results also do not close real-device validation or P4.
 Recently merged:
 
 - [#603](https://github.com/kubedoio/rustchat/pull/603) (`ed402d67`, 2026-12-17)
@@ -28,8 +39,8 @@ Recently merged:
   HIGH/CRITICAL Alpine busybox scan blocker (`CVE-2026-124747`). Post-merge
   `Docker Publish` succeeded on `2df65da9` (run
   [50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303);
-  amd64 build/scan/merge jobs passed); arm64/promotion scan confirmation is
-  still pending via `Promote Moving Aliases`.
+  amd64 build/scan/merge jobs passed). The later exact-revision promotion evidence
+  above confirms amd64/arm64 builds, scans and manifest merges.
 
 Automated coverage is complete: T1 (journeys J1–J10, 29
 `backend/tests/mobile/` contract tests present), T2, T3, T4a/T4b, T5, T7, T8,
@@ -41,18 +52,22 @@ Remaining external gates:
 - **T6 manual device checklist** — the real Android/iOS checklist
   ([E6-T1c manual device checklist](../plans/E6-T1c-manual-device-checklist.md))
   is open/external; integrated code does not replace device validation.
-- **P2 staging evidence** — E2 `AUTH_SESSION_ENFORCEMENT=on` enablement and
-  HTTP ≤1s / WS ≤5s evidence remain pending
-  ([#415](https://github.com/kubedoio/rustchat/issues/415)).
-- **P3 staging evidence** — E3 24-hour staging burn-in with
-  `REALTIME_REPLAY_ENABLED=true` remains pending
-  ([#416](https://github.com/kubedoio/rustchat/issues/416)).
-- **P4 exit evidence** — pending the external T6 manual and P2/P3 staging
-  evidence above. Post-#605 arm64/promotion scan confirmation is a separate
+- **P2 staging evidence** — verified twice against current source and three
+  times against the exact v0.6.1 QA backend image, including a production-mode
+  run. These checks used isolated two-node topologies with fresh data stores;
+  they did not exercise the deployed single-backend proxy path. Closeout is recorded
+  in the [continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md)
+  and remains to be attached/reconciled on [#415](https://github.com/kubedoio/rustchat/issues/415).
+- **P3 staging evidence** — The user-approved 12-hour minimum was met by a
+  12h59m isolated soak with all 390 cross-node smoke checks and 1,560 metric
+  scrapes passing. P3 final acceptance remains open for alert-contract and
+  worker-ownership qualifications ([#416](https://github.com/kubedoio/rustchat/issues/416)).
+- **P4 exit evidence** — pending the external T6 manual and P3 burn-in evidence
+  above. Post-#605 arm64/promotion scan confirmation is a separate
   release gate, and `v0.6.2` remains pending.
 
-E6 depends on E2 (staging enablement/P2) and E3 (24-hour staging burn-in/P3),
-both of which are still awaiting staging evidence.
+E6 depends on E2 (P2 verified; issue closeout pending) and E3 (P3 final
+acceptance remains open after the approved duration waiver).
 
 ## Tasks
 

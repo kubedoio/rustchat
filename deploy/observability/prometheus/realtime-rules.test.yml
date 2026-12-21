@@ -1,0 +1,159 @@
+rule_files:
+  - rules.yml
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: replay resync ratio is zero when no resync series exists
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_resume_attempts_total{instance="a"}'
+        values: '0+100x20'
+    promql_expr_test:
+      - expr: rustchat:realtime_replay_resume_resync_ratio:ratio10m
+        eval_time: 20m
+        exp_samples:
+          - labels: '{__name__="rustchat:realtime_replay_resume_resync_ratio:ratio10m"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts: []
+
+  - name: replay resync ratio pages only above one percent
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_resume_attempts_total{instance="a"}'
+        values: '0+100x20'
+      - series: 'realtime_replay_resume_attempts_total{instance="b"}'
+        values: '0+100x20'
+      - series: 'realtime_replay_resume_resync_required_total{instance="a",reason="durable_gap_truncated"}'
+        values: '0+2x20'
+      - series: 'realtime_replay_resume_resync_required_total{instance="b",reason="durable_gap_truncated"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts:
+          - exp_labels:
+              alertname: RustchatRealtimeReplayResyncRequired
+              severity: critical
+              service: rustchat
+            exp_annotations:
+              summary: "RustChat replay resync ratio is above 1 percent"
+              description: "More than 1 percent of replay-resume attempts required resync for 10 minutes; inspect replay retention and delivery gaps."
+              runbook_url: "https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping"
+
+  - name: replay resync alert clears after the ratio recovers
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_resume_attempts_total{instance="a"}'
+        values: '0 100 200 300 400 500 600 700 800 900 1000 1100 1200 1300 1400 1500 1600 1700 1800 1900 2000 2100 2200 2300 2400 2500 2600 2700 2800 2900 3000 3100'
+      - series: 'realtime_replay_resume_resync_required_total{instance="a",reason="durable_gap_truncated"}'
+        values: '0 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 40 40 40 40 40 40 40 40 40 40 40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts:
+          - exp_labels:
+              alertname: RustchatRealtimeReplayResyncRequired
+              severity: critical
+              service: rustchat
+            exp_annotations:
+              summary: "RustChat replay resync ratio is above 1 percent"
+              description: "More than 1 percent of replay-resume attempts required resync for 10 minutes; inspect replay retention and delivery gaps."
+              runbook_url: "https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping"
+      - eval_time: 31m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts: []
+
+  - name: replay resync ratio stays absent without resume attempts
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_resume_attempts_total{instance="a"}'
+        values: '0+0x20'
+      - series: 'realtime_replay_resume_resync_required_total{instance="a",reason="durable_gap_truncated"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts: []
+
+  - name: replay resync ratio does not page at exactly one percent
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_resume_attempts_total{instance="a"}'
+        values: '0+100x20'
+      - series: 'realtime_replay_resume_resync_required_total{instance="a",reason="durable_gap_truncated"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts: []
+
+  - name: replay resync ratio survives counter resets
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_resume_attempts_total{instance="a"}'
+        values: '0 100 200 300 400 500 600 700 800 900 1000 100 200 300 400 500 600 700 800 900 1000'
+      - series: 'realtime_replay_resume_resync_required_total{instance="a",reason="durable_gap_truncated"}'
+        values: '0 2 4 6 8 10 12 14 16 18 20 2 4 6 8 10 12 14 16 18 20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts:
+          - exp_labels:
+              alertname: RustchatRealtimeReplayResyncRequired
+              severity: critical
+              service: rustchat
+            exp_annotations:
+              summary: "RustChat replay resync ratio is above 1 percent"
+              description: "More than 1 percent of replay-resume attempts required resync for 10 minutes; inspect replay retention and delivery gaps."
+              runbook_url: "https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping"
+
+  - name: replay resync ratio survives sparse scrapes
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_resume_attempts_total{instance="a"}'
+        values: '0 _ 200 _ 400 _ 600 _ 800 _ 1000 _ 1200 _ 1400 _ 1600 _ 1800 _ 2000'
+      - series: 'realtime_replay_resume_resync_required_total{instance="a",reason="durable_gap_truncated"}'
+        values: '0 _ 4 _ 8 _ 12 _ 16 _ 20 _ 24 _ 28 _ 32 _ 36 _ 40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayResyncRequired
+        exp_alerts:
+          - exp_labels:
+              alertname: RustchatRealtimeReplayResyncRequired
+              severity: critical
+              service: rustchat
+            exp_annotations:
+              summary: "RustChat replay resync ratio is above 1 percent"
+              description: "More than 1 percent of replay-resume attempts required resync for 10 minutes; inspect replay retention and delivery gaps."
+              runbook_url: "https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping"
+
+  - name: replay flush p99 warns above one second
+    interval: 1m
+    input_series:
+      - series: 'realtime_replay_flush_duration_seconds_bucket{instance="a",le="0.5"}'
+        values: '0+50x20'
+      - series: 'realtime_replay_flush_duration_seconds_bucket{instance="a",le="1.0"}'
+        values: '0+98x20'
+      - series: 'realtime_replay_flush_duration_seconds_bucket{instance="a",le="2.5"}'
+        values: '0+100x20'
+      - series: 'realtime_replay_flush_duration_seconds_bucket{instance="a",le="5.0"}'
+        values: '0+100x20'
+      - series: 'realtime_replay_flush_duration_seconds_bucket{instance="a",le="+Inf"}'
+        values: '0+100x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustchatRealtimeReplayFlushP99High
+        exp_alerts:
+          - exp_labels:
+              alertname: RustchatRealtimeReplayFlushP99High
+              severity: warning
+              service: rustchat
+            exp_annotations:
+              summary: "RustChat realtime replay flush p99 is above one second"
+              description: "The 99th percentile replay flush duration has exceeded one second for 10 minutes."
+              runbook_url: "https://github.com/kubedoio/rustchat/blob/main/docs/operations/slo.md#3-alert-mapping"
