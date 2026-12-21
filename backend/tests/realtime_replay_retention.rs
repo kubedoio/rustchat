@@ -181,6 +181,7 @@ async fn refreshed_session_survives_expiry_delete_waiting_on_row_lock() {
             let waiting: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
                  WHERE wait_event_type = 'Lock' \
+                 AND datname = current_database() \
                  AND query ILIKE '%DELETE FROM realtime_connection_sessions%')",
             )
             .fetch_one(&app.db_pool)
@@ -340,6 +341,7 @@ async fn cancellation_during_retention_query_releases_session_lock() {
             let waiting: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
                  WHERE wait_event_type = 'Lock' \
+                 AND datname = current_database() \
                  AND query ILIKE '%DELETE FROM realtime_connection_sessions%')",
             )
             .fetch_one(&app.db_pool)
