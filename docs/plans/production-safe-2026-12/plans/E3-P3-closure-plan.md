@@ -34,6 +34,20 @@ autocommit operations, so replay writes use independent connections. Tests
 cover competing passes, writer progress, takeover after owner disconnect, and
 preserving a session refreshed while expiry cleanup waits on a row lock.
 
+Generic retention now acquires one session advisory lock before reading
+`server_config` and holds it through message/file cleanup and any due orphan
+scan. Owned DB reads and writes, including orphan-reference checks, run on the
+lock-owning session. Terminating that session cancels its in-flight SQL before
+a takeover can proceed; tests block a cleanup DELETE, terminate the owner, and
+verify the query stops before takeover. Lock ownership is also checked at S3
+operation boundaries, and a separate monitor interrupts the pass if the lock
+session disappears. An S3 delete already sent when ownership is lost may
+finish; retries treat missing objects as successful deletes. The orphan scan
+remains unqualified and should stay disabled until an upload reservation or
+proven upper bound closes the existing upload-before-row race. Ownership tests
+exercise file/object cleanup and blocked message cleanup with orphan scanning
+disabled.
+
 ## Exit conditions
 
 P3 can close only after all of the following are true:

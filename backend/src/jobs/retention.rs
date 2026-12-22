@@ -8,7 +8,7 @@ use std::time::Duration as StdDuration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use sqlx::PgPool;
+use sqlx::{pool::PoolConnection, Connection, PgConnection, PgPool, Postgres};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -26,6 +26,40 @@ const RETENTION_FILE_BATCH: u64 = 500;
 /// floor are clamped so that an in-flight upload cannot be deleted before its
 /// `files` row is committed.
 const ORPHAN_SCAN_MIN_AGE_FLOOR_SECONDS: u64 = 60;
+
+/// Session advisory lock reserved for the generic retention worker.
+pub const RETENTION_WORKER_LOCK_KEY: i64 = 0x5254_5250_4c59_3032;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RetentionPassOutcome {
+    NotOwner,
+    Completed {
+        orphan_scan_completed: bool,
+        cleanup_error: Option<String>,
+    },
+    Cancelled,
+}
+
+async fn ensure_retention_owner(
+    connection: &mut PoolConnection<Postgres>,
+) -> Result<(), sqlx::Error> {
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' \
+         AND pid = pg_backend_pid() AND granted \
+         AND classid = ((($1 >> 32) & 4294967295)::oid) \
+         AND objid = (($1 & 4294967295)::oid) AND objsubid = 1)",
+    )
+    .bind(RETENTION_WORKER_LOCK_KEY)
+    .fetch_one(&mut **connection)
+    .await?;
+    if held {
+        Ok(())
+    } else {
+        Err(sqlx::Error::Protocol(
+            "retention advisory lock ownership was lost".into(),
+        ))
+    }
+}
 
 /// Retention job configuration (days-based, from server_config).
 #[derive(Debug, Clone)]
@@ -65,17 +99,26 @@ pub struct OrphanScanStats {
 #[async_trait]
 pub trait RetentionStore: Send + Sync {
     /// Delete messages older than `cutoff`. Returns number of rows deleted.
-    async fn delete_old_messages(&self, cutoff: DateTime<Utc>) -> Result<u64, sqlx::Error>;
+    async fn delete_old_messages(
+        &self,
+        cutoff: DateTime<Utc>,
+        connection: Option<&mut PgConnection>,
+    ) -> Result<u64, sqlx::Error>;
 
     /// Fetch up to `limit` file rows older than `cutoff`, oldest first.
     async fn fetch_expired_file_records(
         &self,
         cutoff: DateTime<Utc>,
         limit: u64,
+        connection: Option<&mut PgConnection>,
     ) -> Result<Vec<ExpiredFileRecord>, sqlx::Error>;
 
     /// Delete file rows whose keys are in `keys`. Returns number of rows deleted.
-    async fn delete_files_by_keys(&self, keys: &[&str]) -> Result<u64, sqlx::Error>;
+    async fn delete_files_by_keys(
+        &self,
+        keys: &[&str],
+        connection: Option<&mut PgConnection>,
+    ) -> Result<u64, sqlx::Error>;
 }
 
 /// PostgreSQL implementation of [`RetentionStore`].
@@ -83,11 +126,17 @@ pub struct PgRetentionStore<'a>(pub &'a PgPool);
 
 #[async_trait]
 impl RetentionStore for PgRetentionStore<'_> {
-    async fn delete_old_messages(&self, cutoff: DateTime<Utc>) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query("DELETE FROM posts WHERE created_at < $1 AND NOT is_pinned")
-            .bind(cutoff)
-            .execute(self.0)
-            .await?;
+    async fn delete_old_messages(
+        &self,
+        cutoff: DateTime<Utc>,
+        connection: Option<&mut PgConnection>,
+    ) -> Result<u64, sqlx::Error> {
+        let query =
+            sqlx::query("DELETE FROM posts WHERE created_at < $1 AND NOT is_pinned").bind(cutoff);
+        let result = match connection {
+            Some(connection) => query.execute(connection).await?,
+            None => query.execute(self.0).await?,
+        };
 
         Ok(result.rows_affected())
     }
@@ -96,15 +145,18 @@ impl RetentionStore for PgRetentionStore<'_> {
         &self,
         cutoff: DateTime<Utc>,
         limit: u64,
+        connection: Option<&mut PgConnection>,
     ) -> Result<Vec<ExpiredFileRecord>, sqlx::Error> {
-        let records = sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>)>(
+        let query = sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>)>(
             "SELECT id, uploader_id, key, thumbnail_key FROM files \
              WHERE created_at < $1 ORDER BY created_at LIMIT $2",
         )
         .bind(cutoff)
-        .bind(limit as i64)
-        .fetch_all(self.0)
-        .await?;
+        .bind(limit as i64);
+        let records = match connection {
+            Some(connection) => query.fetch_all(connection).await?,
+            None => query.fetch_all(self.0).await?,
+        };
 
         Ok(records
             .into_iter()
@@ -117,11 +169,16 @@ impl RetentionStore for PgRetentionStore<'_> {
             .collect())
     }
 
-    async fn delete_files_by_keys(&self, keys: &[&str]) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query("DELETE FROM files WHERE key = ANY($1::text[])")
-            .bind(keys)
-            .execute(self.0)
-            .await?;
+    async fn delete_files_by_keys(
+        &self,
+        keys: &[&str],
+        connection: Option<&mut PgConnection>,
+    ) -> Result<u64, sqlx::Error> {
+        let query = sqlx::query("DELETE FROM files WHERE key = ANY($1::text[])").bind(keys);
+        let result = match connection {
+            Some(connection) => query.execute(connection).await?,
+            None => query.execute(self.0).await?,
+        };
 
         Ok(result.rows_affected())
     }
@@ -131,13 +188,18 @@ impl RetentionStore for PgRetentionStore<'_> {
 #[async_trait]
 pub trait OrphanStore: Send + Sync {
     /// Return the subset of `keys` that exist in the `files` table.
-    async fn filter_existing_keys(&self, keys: &[String]) -> Result<HashSet<String>, sqlx::Error>;
+    async fn filter_existing_keys(
+        &self,
+        keys: &[String],
+        connection: Option<&mut PgConnection>,
+    ) -> Result<HashSet<String>, sqlx::Error>;
 
     /// Return the subset of derivative object `keys` (under `thumbnails/` or
     /// `previews/`) that are still referenced by a row in the `files` table.
     async fn filter_existing_derivative_keys(
         &self,
         keys: &[String],
+        connection: Option<&mut PgConnection>,
     ) -> Result<HashSet<String>, sqlx::Error>;
 }
 
@@ -146,12 +208,16 @@ pub struct PgOrphanStore<'a>(pub &'a PgPool);
 
 #[async_trait]
 impl OrphanStore for PgOrphanStore<'_> {
-    async fn filter_existing_keys(&self, keys: &[String]) -> Result<HashSet<String>, sqlx::Error> {
-        let existing_keys: Vec<(String,)> =
-            sqlx::query_as("SELECT key FROM files WHERE key = ANY($1::text[])")
-                .bind(keys)
-                .fetch_all(self.0)
-                .await?;
+    async fn filter_existing_keys(
+        &self,
+        keys: &[String],
+        connection: Option<&mut PgConnection>,
+    ) -> Result<HashSet<String>, sqlx::Error> {
+        let query = sqlx::query_as("SELECT key FROM files WHERE key = ANY($1::text[])").bind(keys);
+        let existing_keys: Vec<(String,)> = match connection {
+            Some(connection) => query.fetch_all(connection).await?,
+            None => query.fetch_all(self.0).await?,
+        };
 
         Ok(existing_keys.into_iter().map(|r| r.0).collect())
     }
@@ -159,6 +225,7 @@ impl OrphanStore for PgOrphanStore<'_> {
     async fn filter_existing_derivative_keys(
         &self,
         keys: &[String],
+        connection: Option<&mut PgConnection>,
     ) -> Result<HashSet<String>, sqlx::Error> {
         let mut prefixes = Vec::with_capacity(keys.len());
         let mut index_prefixes = Vec::with_capacity(keys.len());
@@ -174,11 +241,12 @@ impl OrphanStore for PgOrphanStore<'_> {
             return Ok(HashSet::new());
         }
 
-        let existing_rows: Vec<(String,)> =
-            sqlx::query_as("SELECT key FROM files WHERE key LIKE ANY($1::text[])")
-                .bind(&prefixes)
-                .fetch_all(self.0)
-                .await?;
+        let query =
+            sqlx::query_as("SELECT key FROM files WHERE key LIKE ANY($1::text[])").bind(&prefixes);
+        let existing_rows: Vec<(String,)> = match connection {
+            Some(connection) => query.fetch_all(connection).await?,
+            None => query.fetch_all(self.0).await?,
+        };
         let existing_main_keys: Vec<String> = existing_rows.into_iter().map(|r| r.0).collect();
 
         let mut existing_derivatives = HashSet::new();
@@ -231,13 +299,24 @@ pub async fn run_retention_cleanup_with_store<S: ObjectStorage, R: RetentionStor
     storage: &S,
     config: RetentionConfig,
 ) -> Result<RetentionStats, sqlx::Error> {
+    run_retention_cleanup_inner(store, storage, config, None).await
+}
+
+async fn run_retention_cleanup_inner<S: ObjectStorage, R: RetentionStore>(
+    store: &R,
+    storage: &S,
+    config: RetentionConfig,
+    mut owner: Option<&mut PoolConnection<Postgres>>,
+) -> Result<RetentionStats, sqlx::Error> {
     let mut stats = RetentionStats::default();
 
     // Clean up old messages
     if config.message_retention_days > 0 {
         let cutoff = Utc::now() - Duration::days(config.message_retention_days);
 
-        stats.messages_deleted = store.delete_old_messages(cutoff).await?;
+        check_owner(&mut owner).await?;
+        let connection = owner.as_deref_mut().map(|connection| &mut **connection);
+        stats.messages_deleted = store.delete_old_messages(cutoff, connection).await?;
         info!(
             "Retention: Deleted {} messages older than {} days",
             stats.messages_deleted, config.message_retention_days
@@ -254,8 +333,10 @@ pub async fn run_retention_cleanup_with_store<S: ObjectStorage, R: RetentionStor
         // removed as they are processed, so re-fetching from the cutoff is a
         // stable keyset and never loads the whole backlog into memory.
         loop {
+            check_owner(&mut owner).await?;
+            let connection = owner.as_deref_mut().map(|connection| &mut **connection);
             let records = store
-                .fetch_expired_file_records(cutoff, RETENTION_FILE_BATCH)
+                .fetch_expired_file_records(cutoff, RETENTION_FILE_BATCH, connection)
                 .await?;
             if records.is_empty() {
                 break;
@@ -264,12 +345,14 @@ pub async fn run_retention_cleanup_with_store<S: ObjectStorage, R: RetentionStor
             let mut deleted_keys: Vec<&str> = Vec::with_capacity(records.len());
 
             for record in &records {
+                check_owner(&mut owner).await?;
                 let mut all_deleted = true;
 
                 // Delete derivative objects first. If the primary delete fails we
                 // keep the files row for retry; derivatives are best-effort and must
                 // not prevent removing a row whose primary object is already gone.
                 if let Some(thumbnail_key) = &record.thumbnail_key {
+                    check_owner(&mut owner).await?;
                     if let Err(e) = storage.delete_object(thumbnail_key).await {
                         stats.file_delete_errors += 1;
                         warn!(
@@ -281,6 +364,7 @@ pub async fn run_retention_cleanup_with_store<S: ObjectStorage, R: RetentionStor
                 }
 
                 let preview_key = format!("previews/{}/{}.jpg", record.uploader_id, record.id);
+                check_owner(&mut owner).await?;
                 if let Err(e) = storage.delete_object(&preview_key).await {
                     stats.file_delete_errors += 1;
                     warn!(
@@ -290,6 +374,7 @@ pub async fn run_retention_cleanup_with_store<S: ObjectStorage, R: RetentionStor
                     );
                 }
 
+                check_owner(&mut owner).await?;
                 if let Err(e) = storage.delete_object(&record.key).await {
                     all_deleted = false;
                     stats.file_delete_errors += 1;
@@ -307,7 +392,11 @@ pub async fn run_retention_cleanup_with_store<S: ObjectStorage, R: RetentionStor
             }
 
             if !deleted_keys.is_empty() {
-                total_deleted += store.delete_files_by_keys(&deleted_keys).await?;
+                check_owner(&mut owner).await?;
+                let connection = owner.as_deref_mut().map(|connection| &mut **connection);
+                total_deleted += store
+                    .delete_files_by_keys(&deleted_keys, connection)
+                    .await?;
             }
         }
 
@@ -320,6 +409,13 @@ pub async fn run_retention_cleanup_with_store<S: ObjectStorage, R: RetentionStor
     }
 
     Ok(stats)
+}
+
+async fn check_owner(owner: &mut Option<&mut PoolConnection<Postgres>>) -> Result<(), sqlx::Error> {
+    if let Some(connection) = owner.as_deref_mut() {
+        ensure_retention_owner(connection).await?;
+    }
+    Ok(())
 }
 
 /// Run an orphan S3 object scan.
@@ -341,6 +437,15 @@ pub async fn run_orphan_scan_with_store<S: ObjectStorage, O: OrphanStore>(
     store: &O,
     storage: &S,
     config: &RetentionJobConfig,
+) -> Result<OrphanScanStats, AppError> {
+    run_orphan_scan_inner(store, storage, config, None).await
+}
+
+async fn run_orphan_scan_inner<S: ObjectStorage, O: OrphanStore>(
+    store: &O,
+    storage: &S,
+    config: &RetentionJobConfig,
+    mut owner: Option<&mut PoolConnection<Postgres>>,
 ) -> Result<OrphanScanStats, AppError> {
     let mut stats = OrphanScanStats::default();
     let max_keys = config
@@ -365,11 +470,21 @@ pub async fn run_orphan_scan_with_store<S: ObjectStorage, O: OrphanStore>(
         let mut continuation_token: Option<String> = None;
 
         loop {
+            check_owner(&mut owner).await.map_err(AppError::from)?;
             let page = storage
                 .list_objects(Some(prefix), continuation_token.as_deref(), max_keys)
                 .await?;
 
-            process_orphan_page(store, storage, prefix, &page, min_age_cutoff, &mut stats).await?;
+            process_orphan_page(
+                store,
+                storage,
+                prefix,
+                &page,
+                min_age_cutoff,
+                &mut stats,
+                &mut owner,
+            )
+            .await?;
 
             continuation_token = page.next_continuation_token.clone();
             stats.pages_scanned += 1;
@@ -398,6 +513,7 @@ async fn process_orphan_page<S: ObjectStorage, O: OrphanStore>(
     page: &ListObjectsResult,
     min_age_cutoff: DateTime<Utc>,
     stats: &mut OrphanScanStats,
+    owner: &mut Option<&mut PoolConnection<Postgres>>,
 ) -> Result<(), sqlx::Error> {
     if page.keys.is_empty() {
         return Ok(());
@@ -422,11 +538,16 @@ async fn process_orphan_page<S: ObjectStorage, O: OrphanStore>(
         return Ok(());
     }
 
+    check_owner(owner).await?;
     let existing = if prefix == "files/" {
-        store.filter_existing_keys(&candidate_keys).await?
-    } else {
+        let connection = owner.as_deref_mut().map(|connection| &mut **connection);
         store
-            .filter_existing_derivative_keys(&candidate_keys)
+            .filter_existing_keys(&candidate_keys, connection)
+            .await?
+    } else {
+        let connection = owner.as_deref_mut().map(|connection| &mut **connection);
+        store
+            .filter_existing_derivative_keys(&candidate_keys, connection)
             .await?
     };
     let orphans: Vec<&String> = candidate_keys
@@ -441,6 +562,7 @@ async fn process_orphan_page<S: ObjectStorage, O: OrphanStore>(
     );
 
     for key in orphans {
+        check_owner(owner).await?;
         match storage.delete_object(key).await {
             Ok(()) => {
                 stats.orphans_deleted += 1;
@@ -514,6 +636,143 @@ pub fn spawn_retention_job(
     })
 }
 
+/// Run one generic retention pass under a single PostgreSQL session lock.
+/// The lock is held from the config read through optional orphan scanning.
+pub async fn run_retention_pass<S: ObjectStorage>(
+    db: &PgPool,
+    storage: &S,
+    job_config: &RetentionJobConfig,
+    run_orphan_scan: bool,
+    shutdown: &CancellationToken,
+) -> Result<RetentionPassOutcome, sqlx::Error> {
+    let mut connection = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return Ok(RetentionPassOutcome::Cancelled),
+        connection = db.acquire() => connection?,
+    };
+    connection.close_on_drop();
+    let backend_pid: i32 = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return Ok(RetentionPassOutcome::Cancelled),
+        result = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection) => result?,
+    };
+    let owns_pass: bool = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return Ok(RetentionPassOutcome::Cancelled),
+        result = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(RETENTION_WORKER_LOCK_KEY)
+            .fetch_one(&mut *connection) => result?,
+    };
+    if !owns_pass {
+        connection.close().await?;
+        return Ok(RetentionPassOutcome::NotOwner);
+    }
+
+    let pass = async {
+        ensure_retention_owner(&mut connection).await?;
+        let config_result: Result<Option<(i32, i32)>, sqlx::Error> = sqlx::query_as(
+            "SELECT (compliance->'message_retention_days')::int, \
+             (compliance->'file_retention_days')::int \
+             FROM server_config WHERE id = 'default'",
+        )
+        .fetch_optional(&mut *connection)
+        .await;
+        let mut cleanup_error = None;
+        let config = match config_result {
+            Ok(config) => config,
+            Err(error) => {
+                cleanup_error = Some(error.to_string());
+                None
+            }
+        };
+        if let Some((message_days, file_days)) = config {
+            if message_days > 0 || file_days > 0 {
+                if let Err(error) = run_retention_cleanup_inner(
+                    &PgRetentionStore(db),
+                    storage,
+                    RetentionConfig {
+                        message_retention_days: message_days as i64,
+                        file_retention_days: file_days as i64,
+                    },
+                    Some(&mut connection),
+                )
+                .await
+                {
+                    cleanup_error = Some(error.to_string());
+                }
+            }
+        }
+        let mut orphan_scan_completed = false;
+        if run_orphan_scan {
+            match run_orphan_scan_inner(
+                &PgOrphanStore(db),
+                storage,
+                job_config,
+                Some(&mut connection),
+            )
+            .await
+            {
+                Ok(_) => orphan_scan_completed = true,
+                Err(error) => {
+                    if cleanup_error.is_none() {
+                        cleanup_error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+        Ok::<_, sqlx::Error>((orphan_scan_completed, cleanup_error))
+    };
+
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {
+            let _ = connection.detach().close_hard().await;
+            Ok(RetentionPassOutcome::Cancelled)
+        }
+        _ = monitor_retention_lock(db, backend_pid) => {
+            let _ = connection.detach().close_hard().await;
+            Err(sqlx::Error::Protocol("retention advisory lock connection was lost".into()))
+        }
+        result = pass => {
+            let (orphan_scan_completed, cleanup_error) = result?;
+            ensure_retention_owner(&mut connection).await?;
+            let unlocked: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+                .bind(RETENTION_WORKER_LOCK_KEY)
+                .fetch_one(&mut *connection)
+                .await?;
+            if !unlocked {
+                return Err(sqlx::Error::Protocol("retention advisory lock was not held during release".into()));
+            }
+            connection.close().await?;
+            Ok(RetentionPassOutcome::Completed { orphan_scan_completed, cleanup_error })
+        }
+    }
+}
+
+async fn monitor_retention_lock(db: &PgPool, backend_pid: i32) {
+    let mut connection = match PgConnection::connect_with(&db.connect_options()).await {
+        Ok(connection) => connection,
+        Err(_) => return,
+    };
+    loop {
+        tokio::time::sleep(StdDuration::from_millis(100)).await;
+        let held: Result<bool, sqlx::Error> = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' \
+             AND pid = $1 AND granted \
+             AND classid = ((($2 >> 32) & 4294967295)::oid) \
+             AND objid = (($2 & 4294967295)::oid) AND objsubid = 1)",
+        )
+        .bind(backend_pid)
+        .bind(RETENTION_WORKER_LOCK_KEY)
+        .fetch_one(&mut connection)
+        .await;
+        if !matches!(held, Ok(true)) {
+            return;
+        }
+    }
+}
+
 async fn run_retention_loop(
     db: PgPool,
     storage: crate::storage::S3Client,
@@ -533,71 +792,27 @@ async fn run_retention_loop(
             _ = interval.tick() => {}
         }
 
-        // Fetch current retention config from DB
-        let config_result: Result<Option<(i32, i32)>, sqlx::Error> = sqlx::query_as(
-            "SELECT 
-                (compliance->'message_retention_days')::int,
-                (compliance->'file_retention_days')::int
-             FROM server_config WHERE id = 'default'",
-        )
-        .fetch_optional(&db)
-        .await;
-
-        match config_result {
-            Ok(Some((message_days, file_days))) => {
-                if message_days > 0 || file_days > 0 {
-                    let config = RetentionConfig {
-                        message_retention_days: message_days as i64,
-                        file_retention_days: file_days as i64,
-                    };
-
-                    match run_retention_cleanup(&db, &storage, config).await {
-                        Ok(stats) => {
-                            if stats.messages_deleted > 0
-                                || stats.files_deleted > 0
-                                || stats.file_delete_errors > 0
-                            {
-                                info!(
-                                    "Retention cleanup complete: {} messages, {} files deleted, {} S3 errors",
-                                    stats.messages_deleted, stats.files_deleted, stats.file_delete_errors
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            error!("Retention cleanup failed: {}", e);
-                        }
-                    }
-                }
-            }
-            Ok(None) => {
-                // No config found, skip
-            }
-            Err(e) => {
-                warn!("Failed to fetch retention config: {}", e);
-            }
-        }
-
-        if job_config.orphan_scan_enabled
+        let scan_orphans = job_config.orphan_scan_enabled
             && last_orphan_scan
                 .map(|last| last.elapsed() >= orphan_scan_interval)
-                .unwrap_or(true)
-        {
-            match run_orphan_scan(&db, &storage, &job_config).await {
-                Ok(stats) => {
-                    if stats.orphans_deleted > 0 || stats.orphan_delete_errors > 0 {
-                        info!(
-                            "Orphan scan complete: {} scanned, {} deleted, {} errors",
-                            stats.objects_scanned,
-                            stats.orphans_deleted,
-                            stats.orphan_delete_errors
-                        );
-                    }
+                .unwrap_or(true);
+        match run_retention_pass(&db, &storage, &job_config, scan_orphans, &shutdown).await {
+            Ok(RetentionPassOutcome::Completed {
+                orphan_scan_completed,
+                cleanup_error,
+            }) => {
+                if orphan_scan_completed {
                     last_orphan_scan = Some(tokio::time::Instant::now());
                 }
-                Err(e) => {
-                    error!("Orphan scan failed: {}", e);
+                if let Some(error) = cleanup_error {
+                    warn!(error, "retention pass cleanup or scan operation failed");
                 }
             }
+            Ok(RetentionPassOutcome::NotOwner) => {
+                tracing::debug!("generic retention pass is owned by another node");
+            }
+            Ok(RetentionPassOutcome::Cancelled) => break,
+            Err(error) => warn!(error = %error, "retention pass failed; will retry next tick"),
         }
     }
 }
@@ -618,7 +833,11 @@ mod tests {
 
     #[async_trait]
     impl RetentionStore for InMemoryRetentionStore {
-        async fn delete_old_messages(&self, _cutoff: DateTime<Utc>) -> Result<u64, sqlx::Error> {
+        async fn delete_old_messages(
+            &self,
+            _cutoff: DateTime<Utc>,
+            _connection: Option<&mut PgConnection>,
+        ) -> Result<u64, sqlx::Error> {
             Ok(0)
         }
 
@@ -626,6 +845,7 @@ mod tests {
             &self,
             _cutoff: DateTime<Utc>,
             limit: u64,
+            _connection: Option<&mut PgConnection>,
         ) -> Result<Vec<ExpiredFileRecord>, sqlx::Error> {
             // Mirror the DB: each call returns the next batch and removes the
             // rows, so the driver's pagination loop terminates after the
@@ -635,7 +855,11 @@ mod tests {
             Ok(records.drain(..take).collect())
         }
 
-        async fn delete_files_by_keys(&self, keys: &[&str]) -> Result<u64, sqlx::Error> {
+        async fn delete_files_by_keys(
+            &self,
+            keys: &[&str],
+            _connection: Option<&mut PgConnection>,
+        ) -> Result<u64, sqlx::Error> {
             let mut deleted = self.deleted_files.lock().await;
             deleted.extend(keys.iter().map(|&k| k.to_string()));
             Ok(keys.len() as u64)
@@ -660,6 +884,7 @@ mod tests {
         async fn filter_existing_keys(
             &self,
             keys: &[String],
+            _connection: Option<&mut PgConnection>,
         ) -> Result<HashSet<String>, sqlx::Error> {
             Ok(keys
                 .iter()
@@ -671,6 +896,7 @@ mod tests {
         async fn filter_existing_derivative_keys(
             &self,
             keys: &[String],
+            _connection: Option<&mut PgConnection>,
         ) -> Result<HashSet<String>, sqlx::Error> {
             Ok(keys
                 .iter()
