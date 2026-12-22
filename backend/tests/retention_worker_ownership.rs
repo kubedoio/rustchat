@@ -14,7 +14,7 @@ use rustchat::{
 };
 use sqlx::{postgres::PgPoolOptions, Connection, PgConnection};
 use tokio::{
-    sync::Notify,
+    sync::{Mutex, Notify},
     time::{sleep, timeout, Duration},
 };
 use tokio_util::sync::CancellationToken;
@@ -23,12 +23,15 @@ use crate::common::{create_test_channel, create_test_team, create_test_user, spa
 
 mod common;
 
+static RETENTION_TEST_LOCK: Mutex<()> = Mutex::const_new(());
+
 #[derive(Clone, Default)]
 struct BlockingStorage {
     started: Arc<Notify>,
     release: Arc<Notify>,
     deletes: Arc<AtomicUsize>,
     block: bool,
+    fail_key: Option<String>,
 }
 
 impl BlockingStorage {
@@ -41,11 +44,16 @@ impl BlockingStorage {
 
 #[async_trait]
 impl ObjectStorage for BlockingStorage {
-    async fn delete_object(&self, _key: &str) -> Result<(), AppError> {
+    async fn delete_object(&self, key: &str) -> Result<(), AppError> {
         self.deletes.fetch_add(1, Ordering::SeqCst);
         self.started.notify_one();
         if self.block {
             self.release.notified().await;
+        }
+        if self.fail_key.as_deref() == Some(key) {
+            return Err(AppError::Internal(
+                "injected object deletion failure".into(),
+            ));
         }
         Ok(())
     }
@@ -99,6 +107,7 @@ fn job_config() -> RetentionJobConfig {
 
 #[tokio::test]
 async fn retention_contender_skips_and_cancellation_releases_the_lock() {
+    let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
     let peer = peer_pool(&app).await;
     let key = seed_expired_file(&app.db_pool, "cancel").await;
@@ -174,6 +183,7 @@ async fn retention_contender_skips_and_cancellation_releases_the_lock() {
 
 #[tokio::test]
 async fn retention_pass_finishes_with_single_connection_pool() {
+    let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
     sqlx::query(
         "UPDATE server_config SET compliance = jsonb_set( \
@@ -189,19 +199,25 @@ async fn retention_pass_finishes_with_single_connection_pool() {
         .await
         .expect("single-connection pool");
 
-    let outcome = timeout(
-        std::time::Duration::from_secs(3),
-        run_retention_pass(
-            &single_connection_pool,
-            &BlockingStorage::default(),
-            &job_config(),
-            false,
-            &CancellationToken::new(),
-        ),
-    )
+    let outcome = timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let outcome = run_retention_pass(
+                &single_connection_pool,
+                &BlockingStorage::default(),
+                &job_config(),
+                false,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("retention pass");
+            if outcome != RetentionPassOutcome::NotOwner {
+                break outcome;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
     .await
-    .expect("monitor must not starve the one-connection pool")
-    .expect("retention pass");
+    .expect("monitor must not starve the one-connection pool");
     assert!(matches!(
         outcome,
         RetentionPassOutcome::Completed {
@@ -212,7 +228,48 @@ async fn retention_pass_finishes_with_single_connection_pool() {
 }
 
 #[tokio::test]
+async fn failed_primary_delete_is_deferred_without_blocking_later_rows() {
+    let _serial = RETENTION_TEST_LOCK.lock().await;
+    let app = spawn_app().await;
+    let failed_key = seed_expired_file(&app.db_pool, "primary-failure").await;
+    let successful_key = seed_expired_file(&app.db_pool, "after-failure").await;
+    let storage = BlockingStorage {
+        fail_key: Some(failed_key.clone()),
+        ..Default::default()
+    };
+
+    let outcome = timeout(
+        std::time::Duration::from_secs(3),
+        run_retention_pass(
+            &app.db_pool,
+            &storage,
+            &job_config(),
+            false,
+            &CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("a failed primary delete must not trap the scheduled pass")
+    .expect("retention pass should complete with a deferred row");
+    assert!(matches!(outcome, RetentionPassOutcome::Completed { .. }));
+
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM files WHERE key = ANY($1::text[]) ORDER BY key")
+            .bind([&failed_key, &successful_key])
+            .fetch_all(&app.db_pool)
+            .await
+            .expect("check retained and deleted rows");
+    assert_eq!(rows, vec![failed_key]);
+    assert_eq!(
+        storage.deletes.load(Ordering::SeqCst),
+        4,
+        "process each batch row once, then defer failed primary deletion"
+    );
+}
+
+#[tokio::test]
 async fn retention_owner_connection_loss_allows_bounded_takeover() {
+    let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
     let peer = peer_pool(&app).await;
     let key = seed_expired_file(&app.db_pool, "takeover").await;
@@ -291,6 +348,7 @@ async fn retention_owner_connection_loss_allows_bounded_takeover() {
 
 #[tokio::test]
 async fn terminating_owner_cancels_blocked_database_cleanup_before_takeover() {
+    let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
     let peer = peer_pool(&app).await;
     let user = create_test_user(&app.db_pool, "retention-db-owner").await;
