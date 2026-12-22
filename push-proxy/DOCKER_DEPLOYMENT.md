@@ -23,6 +23,7 @@ docker-compose up -d push-proxy
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
+| `PUSH_PROXY_AUTH_KEY` | Yes | - | Shared secret required to authenticate backend requests (service exits if unset) |
 | `FIREBASE_PROJECT_ID` | Yes* | - | Firebase project ID for Android pushes |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Yes* | - | Path to Firebase service account JSON |
 | `APNS_KEY_PATH` | Yes† | - | Path to APNS auth key (.p8 file) |
@@ -49,6 +50,9 @@ services:
     container_name: rustchat-push-proxy
     restart: unless-stopped
     environment:
+      # Authentication (required)
+      - PUSH_PROXY_AUTH_KEY=${PUSH_PROXY_AUTH_KEY:?PUSH_PROXY_AUTH_KEY must be set to a non-empty secret}
+
       # Firebase (Android)
       - FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}
       - GOOGLE_APPLICATION_CREDENTIALS=/secrets/firebase-key.json
@@ -164,6 +168,9 @@ services:
           cpus: '0.25'
           memory: 128M
     environment:
+      # Authentication (required)
+      - PUSH_PROXY_AUTH_KEY=${PUSH_PROXY_AUTH_KEY:?PUSH_PROXY_AUTH_KEY must be set to a non-empty secret}
+
       # Firebase (Android)
       - FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}
       - GOOGLE_APPLICATION_CREDENTIALS=/secrets/firebase-key.json
