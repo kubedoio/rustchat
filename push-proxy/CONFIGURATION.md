@@ -18,6 +18,7 @@ The service requires the following environment variables:
 
 | Variable | Description | Example |
 | :--- | :--- | :--- |
+| `PUSH_PROXY_AUTH_KEY` | Shared secret required to authenticate backend requests (service exits if unset) | `replace-me-with-a-random-secret` |
 | `FIREBASE_PROJECT_ID` | Your Firebase Project ID | `rustchat-prod-123` |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to the service account JSON file | `/etc/firebase/service-account.json` |
 | `RUST_LOG` | Logging level | `push_proxy=info,tower_http=info` |
@@ -31,6 +32,7 @@ services:
   push-proxy:
     image: rustchat/push-proxy:latest
     environment:
+      - PUSH_PROXY_AUTH_KEY=${PUSH_PROXY_AUTH_KEY:?PUSH_PROXY_AUTH_KEY must be set to a non-empty secret}
       - FIREBASE_PROJECT_ID=your-project-id
       - GOOGLE_APPLICATION_CREDENTIALS=/etc/firebase/service-account.json
     volumes:
