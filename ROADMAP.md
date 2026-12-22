@@ -49,8 +49,9 @@ Priorities:
 - [~] **E3 — Durable realtime delivery** (issue #416 open) — T1–T7 merged
       behind `REALTIME_REPLAY_ENABLED` (default `false`): replay schema,
       writer/resume, `resync_required`, compaction, fan-out scoping and
-      failure-injection suite. P3 remains open pending the 24-hour staging
-      burn-in with replay enabled.
+      failure-injection suite. The user-approved 12-hour minimum was met by a
+      12h59m v0.6.1 soak. P3 remains open for current-candidate worker
+      qualification, two-node evidence, alert delivery, and the agreed burn-in.
 - [~] **E6 — Mobile light client** (issue #419 open) — automated implementation
       complete on `main` @ `2df65da9`: T1–T5, T7–T9 merged, including #603
       (T1c J5–J8 contract journeys) and #604 (T9 live CI/quarantine wiring

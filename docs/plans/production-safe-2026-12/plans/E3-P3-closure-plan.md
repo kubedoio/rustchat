@@ -1,21 +1,23 @@
 # E3 / P3 Closure Plan
 
-**Status:** in progress; Slice A implementation is in the working tree, while
-staging alert delivery and Slice B worker ownership remain open.
-**Depends on:** E3-T1–T7 merged; two-node failure matrix and 12-hour waiver
-evidence recorded in the [continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md).
+**Status:** in progress; Slice A observability code and singleton ownership
+for upload cleanup, replay retention, and generic retention are merged.
+Staging alert delivery, qualification of remaining worker candidates, and
+current-candidate two-node evidence remain open.
+**Depends on:** E3-T1–T7 merged; the v0.6.1 two-node failure matrix and
+user-approved 12h59m soak are recorded in the
+[continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md).
 **Scope:** observability contract implementation, shared worker ownership, and
 operational evidence. Replay remains disabled by default until the exit
 conditions pass.
 
 ## Current progress
 
-Slice A now registers replay-resume counters, defines their semantics in the
+Slice A registers replay-resume counters, defines their semantics in the
 contract, adds the cross-instance ratio and flush p99 rules, and pins checker
-and `promtool` rule tests in CI. The repository checks and Prometheus rule tests
-pass on this working tree. P3 still needs isolated Prometheus/Alertmanager
-load-and-route evidence; these deploy-only assets have not been activated on
-QA or production.
+and `promtool` rule tests in CI. Repository and Prometheus rule checks passed
+in PR #619 CI. P3 still needs isolated Prometheus/Alertmanager load-and-route
+evidence; these deploy-only assets have not been activated on QA or production.
 
 The first Slice B implementation covers upload-session cleanup: each bounded
 pass holds a PostgreSQL transaction advisory lock in the same transaction as
