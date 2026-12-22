@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, QueryBuilder};
+use sqlx::{Connection, PgConnection, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 /// Sanity cap for configured retention: ten years. Prevents a pathological
@@ -33,6 +33,102 @@ pub struct RealtimeReplayStore {
 impl RealtimeReplayStore {
     pub fn new(pool: PgPool, retention: Duration) -> Self {
         Self { pool, retention }
+    }
+
+    /// Acquire a dedicated connection for a bounded retention pass. The pass
+    /// keeps its advisory lock on this connection while each query commits
+    /// independently, so replay writers continue using the pool normally.
+    pub async fn acquire_retention_connection(
+        &self,
+    ) -> sqlx::Result<sqlx::pool::PoolConnection<Postgres>> {
+        self.pool.acquire().await
+    }
+
+    /// Terminate a retention backend after its in-flight query is cancelled.
+    /// PostgreSQL may continue waiting on a row lock after the client future
+    /// is dropped, so closing the client socket alone is not always prompt.
+    pub async fn terminate_retention_backend(&self, backend_pid: i32) -> sqlx::Result<bool> {
+        let mut connection = PgConnection::connect_with(&self.pool.connect_options()).await?;
+        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(backend_pid)
+            .fetch_one(&mut connection)
+            .await?;
+        connection.close().await?;
+        Ok(terminated)
+    }
+
+    pub async fn delete_expired_sessions_on(
+        connection: &mut PgConnection,
+        limit: i64,
+    ) -> sqlx::Result<u64> {
+        let result = sqlx::query(
+            r#"
+            DELETE FROM realtime_connection_sessions
+            WHERE connection_id IN (
+                SELECT connection_id
+                FROM realtime_connection_sessions
+                WHERE expires_at < now()
+                ORDER BY expires_at ASC
+                LIMIT $1
+            )
+              AND expires_at < now()
+            "#,
+        )
+        .bind(limit.max(0))
+        .execute(&mut *connection)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    pub async fn over_cap_connections_on(
+        connection: &mut PgConnection,
+        max_events: i64,
+        limit: i64,
+    ) -> sqlx::Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            r#"
+            SELECT connection_id
+            FROM realtime_connection_events
+            GROUP BY connection_id
+            HAVING COUNT(*) > $1
+            ORDER BY connection_id ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(max_events.max(0))
+        .bind(limit.max(0))
+        .fetch_all(&mut *connection)
+        .await
+    }
+
+    pub async fn trim_connection_events_on(
+        connection: &mut PgConnection,
+        connection_id: Uuid,
+        max_events: i64,
+    ) -> sqlx::Result<u64> {
+        let result = sqlx::query(
+            r#"
+            WITH excess AS (
+                SELECT GREATEST(COUNT(*) - $2, 0) AS n
+                FROM realtime_connection_events
+                WHERE connection_id = $1
+            )
+            DELETE FROM realtime_connection_events
+            WHERE connection_id = $1
+              AND seq IN (
+                  SELECT seq
+                  FROM realtime_connection_events
+                  WHERE connection_id = $1
+                  ORDER BY seq ASC
+                  LIMIT (SELECT n FROM excess)
+              )
+            "#,
+        )
+        .bind(connection_id)
+        .bind(max_events.max(0))
+        .execute(&mut *connection)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     /// Create or refresh the durable session row for a connection.
@@ -340,6 +436,7 @@ impl RealtimeReplayStore {
                 ORDER BY expires_at ASC
                 LIMIT $1
             )
+              AND expires_at < now()
             "#,
         )
         .bind(limit.max(0))

@@ -148,13 +148,11 @@ pub fn create_token_with_policy(
         audience.map(|s| s.to_string()),
         expiry_hours,
     );
+    let key = EncodingKey::from_secret(secret.as_bytes())
+        .map_err(|e| AppError::Internal(format!("Failed to create token: {}", e)))?;
 
-    encode(
-        &Header::default(),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(|e| AppError::Internal(format!("Failed to create token: {}", e)))
+    encode(&Header::default(), &claims, &key)
+        .map_err(|e| AppError::Internal(format!("Failed to create token: {}", e)))
 }
 
 /// Create a JWT token that carries the full session identity claims.
@@ -189,12 +187,10 @@ pub fn create_session_token_with_policy(
         ver,
     );
 
-    let token = encode(
-        &Header::default(),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(|e| AppError::Internal(format!("Failed to create token: {}", e)))?;
+    let key = EncodingKey::from_secret(secret.as_bytes())
+        .map_err(|e| AppError::Internal(format!("Failed to create token: {}", e)))?;
+    let token = encode(&Header::default(), &claims, &key)
+        .map_err(|e| AppError::Internal(format!("Failed to create token: {}", e)))?;
 
     Ok((token, claims))
 }
@@ -211,10 +207,12 @@ pub fn validate_token_with_policy(
     issuer: Option<&str>,
     audience: Option<&str>,
 ) -> Result<TokenData<Claims>, AppError> {
-    let mut validation = Validation::default();
+    let mut validation = Validation {
+        leeway: 0,
+        ..Validation::default()
+    };
     // The contract requires `exp` to be strictly in the future; the default
     // 60s leeway would accept tokens up to a minute past expiry.
-    validation.leeway = 0;
     if let Some(aud) = audience {
         validation.set_audience(&[aud]);
     }
@@ -222,12 +220,10 @@ pub fn validate_token_with_policy(
         validation.set_issuer(&[iss]);
     }
 
-    decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|e| AppError::Unauthorized(format!("Invalid token: {}", e)))
+    let key = DecodingKey::from_secret(secret.as_bytes())
+        .map_err(|e| AppError::Unauthorized(format!("Invalid token: {}", e)))?;
+    decode::<Claims>(token, &key, &validation)
+        .map_err(|e| AppError::Unauthorized(format!("Invalid token: {}", e)))
 }
 
 #[cfg(test)]
@@ -304,7 +300,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap();
 
