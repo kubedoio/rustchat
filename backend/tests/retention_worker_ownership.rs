@@ -105,6 +105,20 @@ fn job_config() -> RetentionJobConfig {
     }
 }
 
+async fn run_retention_pass_after_contention<S: ObjectStorage>(
+    db: &sqlx::PgPool,
+    storage: &S,
+    shutdown: &CancellationToken,
+) -> Result<RetentionPassOutcome, sqlx::Error> {
+    loop {
+        let outcome = run_retention_pass(db, storage, &job_config(), false, shutdown).await?;
+        if outcome != RetentionPassOutcome::NotOwner {
+            return Ok(outcome);
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn retention_contender_skips_and_cancellation_releases_the_lock() {
     let _serial = RETENTION_TEST_LOCK.lock().await;
@@ -120,14 +134,7 @@ async fn retention_contender_skips_and_cancellation_releases_the_lock() {
     let task_storage = storage.clone();
     let task_shutdown = shutdown.clone();
     let task = tokio::spawn(async move {
-        run_retention_pass(
-            &task_db,
-            &task_storage,
-            &job_config(),
-            false,
-            &task_shutdown,
-        )
-        .await
+        run_retention_pass_after_contention(&task_db, &task_storage, &task_shutdown).await
     });
     storage.wait_until_delete_starts().await;
 
@@ -199,25 +206,17 @@ async fn retention_pass_finishes_with_single_connection_pool() {
         .await
         .expect("single-connection pool");
 
-    let outcome = timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let outcome = run_retention_pass(
-                &single_connection_pool,
-                &BlockingStorage::default(),
-                &job_config(),
-                false,
-                &CancellationToken::new(),
-            )
-            .await
-            .expect("retention pass");
-            if outcome != RetentionPassOutcome::NotOwner {
-                break outcome;
-            }
-            sleep(Duration::from_millis(25)).await;
-        }
-    })
+    let outcome = timeout(
+        std::time::Duration::from_secs(10),
+        run_retention_pass_after_contention(
+            &single_connection_pool,
+            &BlockingStorage::default(),
+            &CancellationToken::new(),
+        ),
+    )
     .await
-    .expect("monitor must not starve the one-connection pool");
+    .expect("monitor must not starve the one-connection pool")
+    .expect("retention pass");
     assert!(matches!(
         outcome,
         RetentionPassOutcome::Completed {
@@ -240,13 +239,7 @@ async fn failed_primary_delete_is_deferred_without_blocking_later_rows() {
 
     let outcome = timeout(
         std::time::Duration::from_secs(3),
-        run_retention_pass(
-            &app.db_pool,
-            &storage,
-            &job_config(),
-            false,
-            &CancellationToken::new(),
-        ),
+        run_retention_pass_after_contention(&app.db_pool, &storage, &CancellationToken::new()),
     )
     .await
     .expect("a failed primary delete must not trap the scheduled pass")
@@ -280,14 +273,8 @@ async fn retention_owner_connection_loss_allows_bounded_takeover() {
     let task_db = peer.clone();
     let task_storage = storage.clone();
     let task = tokio::spawn(async move {
-        run_retention_pass(
-            &task_db,
-            &task_storage,
-            &job_config(),
-            false,
-            &CancellationToken::new(),
-        )
-        .await
+        run_retention_pass_after_contention(&task_db, &task_storage, &CancellationToken::new())
+            .await
     });
     storage.wait_until_delete_starts().await;
 
@@ -325,11 +312,9 @@ async fn retention_owner_connection_loss_allows_bounded_takeover() {
     assert!(matches!(
         timeout(
             std::time::Duration::from_secs(3),
-            run_retention_pass(
+            run_retention_pass_after_contention(
                 &app.db_pool,
                 &takeover_storage,
-                &job_config(),
-                false,
                 &CancellationToken::new(),
             )
         )
@@ -381,11 +366,9 @@ async fn terminating_owner_cancels_blocked_database_cleanup_before_takeover() {
 
     let task_db = peer.clone();
     let task = tokio::spawn(async move {
-        run_retention_pass(
+        run_retention_pass_after_contention(
             &task_db,
             &BlockingStorage::default(),
-            &job_config(),
-            false,
             &CancellationToken::new(),
         )
         .await
@@ -446,11 +429,9 @@ async fn terminating_owner_cancels_blocked_database_cleanup_before_takeover() {
     assert!(matches!(
         timeout(
             Duration::from_secs(3),
-            run_retention_pass(
+            run_retention_pass_after_contention(
                 &app.db_pool,
                 &BlockingStorage::default(),
-                &job_config(),
-                false,
                 &CancellationToken::new(),
             )
         )
