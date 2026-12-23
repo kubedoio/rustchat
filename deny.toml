@@ -12,9 +12,12 @@ version = 2
 yanked = "deny"
 ignore = [
     # RUSTSEC-2023-0071: Marvin Attack in rsa crate (timing sidechannel).
-    # jsonwebtoken depends on rsa 0.9; no fixed upgrade is available upstream.
-    # Severity: medium (5.9). JWT verification with trusted OIDC keys is not
-    # exposed to network timing observation.
+    # rsa 0.9.10 is locked only through sqlx-mysql 0.8.6 (an optional
+    # dependency of sqlx behind its disabled mysql feature; sqlx uses
+    # postgres only) and is not in the resolved build graph (cargo tree finds
+    # no path). jsonwebtoken 12.0.0 uses aws-lc-rs; first patched rsa is
+    # 0.10.0 (no 0.9.x patch); severity medium (5.9). Not compiled into
+    # shipped binaries.
     "RUSTSEC-2023-0071",
     # RUSTSEC-2026-0192: ttf-parser is unmaintained.
     # Transitive dependency via pdf-extract -> lopdf; no fixed upgrade is
