@@ -312,11 +312,31 @@ async fn get_my_status(
 /// GET /api/v4/users/{user_id}/status
 async fn get_user_status(
     State(state): State<AppState>,
+    auth: MmAuthUser,
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<UserStatusResponse>> {
-    let user_uuid = parse_mm_or_uuid(&user_id)
-        .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?;
+    let user_uuid = resolve_status_target_user_id(&user_id, &auth)?;
+    ensure_status_visible(&state, &auth, user_uuid).await?;
     get_user_status_by_id(&state, user_uuid).await
+}
+
+/// Enforce status visibility without leaking whether an unauthorized target exists.
+async fn ensure_status_visible(
+    state: &AppState,
+    auth: &MmAuthUser,
+    target_user_id: Uuid,
+) -> ApiResult<()> {
+    let is_admin = auth.has_permission(&permissions::SYSTEM_MANAGE);
+    let visible = UserRepository::new(&state.db)
+        .can_view_user_status(auth.user_id, auth.org_id, target_user_id, is_admin)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    if !visible {
+        // Return the same error as a nonexistent user to avoid existence leaks.
+        return Err(AppError::UserNotFound);
+    }
+    Ok(())
 }
 
 /// Internal: Get user status by UUID
@@ -646,7 +666,7 @@ async fn delete_recent_custom_status(
 /// POST /api/v4/users/status/ids
 async fn get_statuses_by_ids(
     State(state): State<AppState>,
-    _auth: MmAuthUser,
+    auth: MmAuthUser,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<Vec<UserStatusResponse>>> {
@@ -665,8 +685,17 @@ async fn get_statuses_by_ids(
     }
 
     let repo = UserRepository::new(&state.db);
+    let visible_ids = repo
+        .filter_visible_status_user_ids(
+            auth.user_id,
+            auth.org_id,
+            &user_ids,
+            auth.has_permission(&permissions::SYSTEM_MANAGE),
+        )
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
     let statuses = repo
-        .get_statuses_by_ids(&user_ids)
+        .get_statuses_by_ids(&visible_ids)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
 

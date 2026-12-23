@@ -1,5 +1,6 @@
 use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
+use crate::jobs::session_lock::SessionLockOutcome;
 use deadpool_redis::redis::AsyncCommands;
 use regex::escape as escape_regex;
 use serde::Serialize;
@@ -715,7 +716,8 @@ async fn cache_channel_unread_best_effort(
     }
 }
 
-async fn sync_user_unread_cache(state: &AppState, user_id: Uuid) -> ApiResult<()> {
+#[doc(hidden)]
+pub async fn sync_user_unread_cache(state: &AppState, user_id: Uuid) -> ApiResult<()> {
     let username = fetch_username(state, user_id).await?;
     let channels = fetch_user_channels(state, user_id).await?;
     let mut teams: HashSet<Uuid> = HashSet::new();
@@ -749,58 +751,7 @@ async fn sync_user_unread_cache(state: &AppState, user_id: Uuid) -> ApiResult<()
             .map_err(|e| AppError::Internal(e.to_string()))?;
     }
 
-    let _: () = conn.del(v2_dirty_key(user_id)).await.unwrap_or(());
     Ok(())
-}
-
-pub async fn reconcile_dirty_users_once(state: &AppState) -> ApiResult<usize> {
-    let mut conn = state
-        .redis
-        .get()
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-
-    let mut cursor = 0u64;
-    let mut user_ids: HashSet<Uuid> = HashSet::new();
-
-    loop {
-        let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg("rc:unread:v2:dirty:*")
-            .arg("COUNT")
-            .arg(200)
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-
-        for key in keys {
-            if let Some(user_raw) = key.rsplit(':').next() {
-                if let Ok(user_id) = Uuid::parse_str(user_raw) {
-                    user_ids.insert(user_id);
-                }
-            }
-        }
-
-        if next == 0 {
-            break;
-        }
-        cursor = next;
-    }
-
-    drop(conn);
-
-    let mut reconciled = 0usize;
-    for user_id in user_ids {
-        match sync_user_unread_cache(state, user_id).await {
-            Ok(()) => reconciled += 1,
-            Err(err) => {
-                warn!(user_id = %user_id, error = %err, "Failed to reconcile unread cache for user")
-            }
-        }
-    }
-
-    Ok(reconciled)
 }
 
 pub async fn run_unread_v2_reconciler(state: AppState) {
@@ -815,11 +766,12 @@ pub async fn run_unread_v2_reconciler(state: AppState) {
             continue;
         }
 
-        match reconcile_dirty_users_once(&state).await {
-            Ok(count) if count > 0 => {
+        match super::unread_dirty_reconcile::run_unread_reconcile_locked_once(&state).await {
+            Ok(SessionLockOutcome::Completed(count)) if count > 0 => {
                 debug!(reconciled_users = count, "Unread v2 reconciler completed")
             }
-            Ok(_) => {}
+            Ok(SessionLockOutcome::Completed(_) | SessionLockOutcome::NotOwner) => {}
+            Ok(SessionLockOutcome::Cancelled) => break,
             Err(err) => warn!(error = %err, "Unread v2 reconciler failed"),
         }
     }

@@ -41,11 +41,11 @@ pub async fn reset_failed_attempts(
 
 /// GET /api/v4/users/{user_id}/oauth/apps/authorized
 pub async fn get_authorized_oauth_apps(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     auth: MmAuthUser,
     Path(user_id): Path<String>,
 ) -> ApiResult<Response> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let _ = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     Ok(unsupported("oauth_apps"))
 }
 

@@ -79,9 +79,44 @@ fn custom_status_props(user: &User) -> serde_json::Value {
     json!({ "customStatus": status.to_string() })
 }
 
-impl From<User> for mm::User {
-    fn from(user: User) -> Self {
+/// Viewer context used when serializing a user into the Mattermost shape.
+///
+/// Mattermost clients require the full `mm::User` object shape, so private
+/// fields are normalized rather than omitted: email is blanked, account
+/// verification/MFA state is neutralized, and global role assignments are
+/// reduced to `system_user` for callers other than the user themselves or a
+/// global administrator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MmUserViewer {
+    pub viewer_id: Uuid,
+    pub is_global_admin: bool,
+}
+
+impl MmUserViewer {
+    pub const fn new(viewer_id: Uuid, is_global_admin: bool) -> Self {
+        Self {
+            viewer_id,
+            is_global_admin,
+        }
+    }
+
+    /// Viewer with no access to private fields (for contexts where the
+    /// requesting identity is not available, e.g. thread participants which
+    /// are always redacted).
+    pub const fn redacted() -> Self {
+        Self {
+            viewer_id: Uuid::nil(),
+            is_global_admin: false,
+        }
+    }
+
+    pub fn can_see_private_fields(&self, user: &User) -> bool {
+        self.is_global_admin || self.viewer_id == user.id
+    }
+
+    pub fn map_user(&self, user: User) -> mm::User {
         let is_deleted = user.deleted_at.is_some();
+        let can_see_private = self.can_see_private_fields(&user);
         let props = custom_status_props(&user);
         let tz = user
             .timezone
@@ -114,14 +149,20 @@ impl From<User> for mm::User {
             } else {
                 user.nickname.or(user.display_name).unwrap_or_default()
             },
-            email: if is_deleted {
+            email: if !can_see_private {
+                String::new()
+            } else if is_deleted {
                 "deleted-user@local".to_string()
             } else {
                 user.email
             },
-            email_verified: true,
+            email_verified: can_see_private,
             auth_service: "".to_string(),
-            roles: map_system_role(&user.role),
+            roles: if can_see_private {
+                map_system_role(&user.role)
+            } else {
+                "system_user".to_string()
+            },
             locale: "en".to_string(),
             notify_props: user.notify_props.clone(),
             props,
@@ -456,11 +497,69 @@ mod tests {
             rate_limit_tier: None,
         };
 
-        let mm_u: mm::User = u.into();
+        let viewer = MmUserViewer::new(user_id, false);
+        let mm_u = viewer.map_user(u);
         assert_eq!(mm_u.id, encode_mm_id(user_id));
         assert_eq!(mm_u.username, "testuser");
         assert_eq!(mm_u.email, "test@example.com");
         assert_eq!(mm_u.roles, "system_user");
+    }
+
+    #[test]
+    fn test_user_mapping_redacts_private_fields_from_other_viewers() {
+        let user_id = Uuid::new_v4();
+        let now = Utc::now();
+        let make_user = || User {
+            id: user_id,
+            org_id: None,
+            username: "adminuser".to_string(),
+            email: "admin@example.com".to_string(),
+            password_hash: Some("hash".to_string()),
+            display_name: Some("Admin User".to_string()),
+            avatar_url: None,
+            first_name: Some("Admin".to_string()),
+            last_name: Some("User".to_string()),
+            nickname: None,
+            position: None,
+            is_bot: false,
+            is_active: true,
+            role: "system_admin".to_string(),
+            presence: "offline".to_string(),
+            status_text: None,
+            status_emoji: None,
+            status_expires_at: None,
+            custom_status: None,
+            notify_props: serde_json::json!({}),
+            timezone: Some("UTC".to_string()),
+            last_login_at: None,
+            email_verified: true,
+            email_verified_at: Some(now),
+            deleted_at: None,
+            deleted_by: None,
+            delete_reason: None,
+            created_at: now,
+            updated_at: now,
+            entity_type: crate::models::entity::EntityType::Human,
+            api_key_hash: None,
+            entity_metadata: serde_json::json!({}),
+            rate_limit_tier: None,
+        };
+
+        let other_view = MmUserViewer::new(Uuid::new_v4(), false).map_user(make_user());
+        assert_eq!(other_view.email, "");
+        assert!(!other_view.email_verified);
+        assert_eq!(other_view.roles, "system_user");
+        assert_eq!(other_view.failed_attempts, 0);
+        assert!(!other_view.mfa_active);
+
+        let self_view = MmUserViewer::new(user_id, false).map_user(make_user());
+        assert_eq!(self_view.email, "admin@example.com");
+        assert!(self_view.email_verified);
+        assert_eq!(self_view.roles, "system_admin system_user");
+
+        let admin_view = MmUserViewer::new(Uuid::new_v4(), true).map_user(make_user());
+        assert_eq!(admin_view.email, "admin@example.com");
+        assert_eq!(admin_view.roles, "system_admin system_user");
     }
 
     #[test]

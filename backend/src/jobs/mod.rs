@@ -1,5 +1,6 @@
 //! Background jobs module
 
+pub mod buzz_outbox_lock;
 pub mod email_worker;
 pub mod realtime_replay_retention;
 pub mod retention;

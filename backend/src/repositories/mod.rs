@@ -25,6 +25,7 @@ pub mod team_repository;
 pub mod terms_repository;
 pub mod token_repository;
 pub mod upload_repository;
+pub mod user_bot_ops;
 pub mod user_repository;
 
 pub use admin_repository::AdminRepository;

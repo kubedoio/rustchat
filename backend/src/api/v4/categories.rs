@@ -48,7 +48,7 @@ async fn get_categories(
     auth: MmAuthUser,
     Path(params): Path<CategoriesPath>,
 ) -> ApiResult<Json<mm::SidebarCategories>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &params.team_id).await?;
     get_categories_internal(state, user_id, team_id).await
 }
@@ -59,7 +59,7 @@ async fn create_category(
     Path(params): Path<CategoriesPath>,
     Json(input): Json<CreateCategoryRequest>,
 ) -> ApiResult<Json<mm::SidebarCategory>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &params.team_id).await?;
     create_category_internal(state, user_id, team_id, input).await
 }
@@ -70,7 +70,7 @@ async fn update_categories(
     Path(params): Path<CategoriesPath>,
     Json(input): Json<UpdateCategoriesPayload>,
 ) -> ApiResult<Json<Vec<mm::SidebarCategory>>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &params.team_id).await?;
     update_categories_internal(state, user_id, team_id, input.into_request()).await
 }
@@ -80,7 +80,7 @@ async fn get_category_order(
     auth: MmAuthUser,
     Path(params): Path<CategoriesPath>,
 ) -> ApiResult<Json<Vec<String>>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &params.team_id).await?;
     get_category_order_internal(state, user_id, team_id).await
 }
@@ -91,7 +91,7 @@ async fn update_category_order(
     Path(params): Path<CategoriesPath>,
     Json(order): Json<Vec<String>>,
 ) -> ApiResult<Json<Vec<String>>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &params.team_id).await?;
     update_category_order_internal(state, user_id, team_id, order).await
 }
@@ -124,7 +124,7 @@ async fn get_category(
     auth: MmAuthUser,
     Path(params): Path<SingleCategoryPath>,
 ) -> ApiResult<Json<mm::SidebarCategory>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &params.team_id).await?;
     let category_id = parse_mm_or_uuid(&params.category_id).unwrap_or_else(|| {
         uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, params.category_id.as_bytes())
@@ -187,7 +187,7 @@ async fn update_category(
     Path(params): Path<SingleCategoryPath>,
     Json(input): Json<UpdateCategoryRequest>,
 ) -> ApiResult<Json<mm::SidebarCategory>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &params.team_id).await?;
     let category_id = parse_mm_or_uuid(&params.category_id).unwrap_or_else(|| {
         uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, params.category_id.as_bytes())
@@ -260,7 +260,7 @@ async fn delete_category(
     auth: MmAuthUser,
     Path(params): Path<SingleCategoryPath>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &params.team_id).await?;
     let category_id = parse_mm_or_uuid(&params.category_id).unwrap_or_else(|| {
         uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, params.category_id.as_bytes())

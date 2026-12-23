@@ -196,6 +196,25 @@ pub static AUTH_ATTEMPTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     .expect("metric can be created")
 });
 
+/// Requests accepted with a legacy JWT (no sid/jti/ver) while enforcement is
+/// off. Should trend to zero before `AUTH_SESSION_ENFORCEMENT` is enabled.
+pub static LEGACY_JWT_ACCEPTED_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    register_int_counter!(
+        "rustchat_auth_legacy_jwt_accepted_total",
+        "Legacy JWTs without session claims accepted while session enforcement is off"
+    )
+    .expect("metric can be created")
+});
+
+/// Privileged authorization checks denied because they used a legacy JWT.
+pub static LEGACY_JWT_PRIVILEGED_DENIED_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    register_int_counter!(
+        "rustchat_auth_legacy_jwt_privileged_denied_total",
+        "Privileged operations denied for legacy JWTs without session claims"
+    )
+    .expect("metric can be created")
+});
+
 /// Rate limit hits
 pub static RATE_LIMIT_HITS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     register_int_counter_vec!(

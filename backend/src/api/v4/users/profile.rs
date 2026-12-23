@@ -4,12 +4,12 @@ use serde::Deserialize;
 use super::parse_body;
 use super::status;
 use super::user_sidebar_categories::resolve_user_id;
-use super::utils::parse_timezone_for_update;
+use super::utils::{can_view_profile, parse_timezone_for_update, viewer_for};
 use super::MmAuthUser;
 use crate::api::AppState;
 use crate::auth::extractors::PolymorphicAuth;
 use crate::error::{ApiResult, AppError};
-use crate::mattermost_compat::{id::parse_mm_or_uuid, models as mm};
+use crate::mattermost_compat::{id::parse_mm_or_uuid, mappers::MmUserViewer, models as mm};
 use crate::models::User;
 use crate::repositories::UserRepository;
 
@@ -27,13 +27,13 @@ pub async fn me(State(state): State<AppState>, auth: PolymorphicAuth) -> ApiResu
     let _ = status::clear_expired_custom_status_if_needed(&state, auth.user_id).await?;
     user.clear_custom_status_if_expired();
 
-    Ok(Json(user.into()))
+    Ok(Json(MmUserViewer::new(auth.user_id, false).map_user(user)))
 }
 
 /// GET /users/{user_id} - Get user by ID
 pub async fn get_user_by_id(
     State(state): State<AppState>,
-    _auth: MmAuthUser,
+    auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
 ) -> ApiResult<Json<mm::User>> {
     // Handle "me" as a special case
@@ -43,29 +43,58 @@ pub async fn get_user_by_id(
         parse_mm_or_uuid(&user_id).ok_or_else(|| AppError::InvalidUserId)?
     };
 
+    let viewer = viewer_for(&auth);
+    if user_uuid != auth.user_id && !viewer.is_global_admin && auth.org_id.is_none() {
+        // Deny callers with no organization scope uniformly for existing and
+        // nonexistent IDs so lookup cannot be used to probe for accounts.
+        return Err(AppError::Forbidden("No organization access".to_string()));
+    }
+
     let mut user: User = UserRepository::new(&state.db)
         .get_by_id_unchecked(user_uuid)
         .await?
         .ok_or_else(|| AppError::UserNotFound)?;
 
+    if !can_view_profile(&auth, &user) {
+        // Do not confirm cross-organization user existence.
+        return Err(AppError::UserNotFound);
+    }
+
     let _ = status::clear_expired_custom_status_if_needed(&state, user_uuid).await?;
     user.clear_custom_status_if_expired();
 
-    Ok(Json(user.into()))
+    Ok(Json(viewer.map_user(user)))
 }
 
 /// GET /users/username/{username} - Get user by username
 pub async fn get_user_by_username(
     State(state): State<AppState>,
-    _auth: MmAuthUser,
+    auth: MmAuthUser,
     axum::extract::Path(username): axum::extract::Path<String>,
 ) -> ApiResult<Json<mm::User>> {
-    let user: User = UserRepository::new(&state.db)
+    let viewer = viewer_for(&auth);
+    let user = UserRepository::new(&state.db)
         .get_by_username(&username)
-        .await?
-        .ok_or_else(|| AppError::UserNotFound)?;
+        .await?;
 
-    Ok(Json(user.into()))
+    if auth.org_id.is_none() && !viewer.is_global_admin {
+        // Self lookup remains available; every other name (existing or not)
+        // receives the same denial so usernames cannot be enumerated.
+        match user {
+            Some(user) if user.id == auth.user_id => {
+                return Ok(Json(viewer.map_user(user)));
+            }
+            _ => return Err(AppError::Forbidden("No organization access".to_string())),
+        }
+    }
+
+    let user = user.ok_or(AppError::UserNotFound)?;
+    if !can_view_profile(&auth, &user) {
+        // Do not confirm cross-organization user existence.
+        return Err(AppError::UserNotFound);
+    }
+
+    Ok(Json(viewer.map_user(user)))
 }
 
 #[derive(Deserialize)]
@@ -119,7 +148,7 @@ pub async fn patch_me(
         .await?
         .ok_or_else(|| AppError::UserNotFound)?;
 
-    Ok(Json(user.into()))
+    Ok(Json(MmUserViewer::new(auth.user_id, false).map_user(user)))
 }
 
 pub async fn patch_user(
@@ -130,7 +159,7 @@ pub async fn patch_user(
     body: Bytes,
 ) -> ApiResult<Json<mm::User>> {
     let input: PatchMeRequest = parse_body(&headers, &body, "Invalid patch body")?;
-    let user_id = resolve_user_id(&user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &user_id, &auth).await?;
     let timezone = parse_timezone_for_update(input.timezone.as_ref());
 
     // Update user profile fields
@@ -159,5 +188,5 @@ pub async fn patch_user(
         .get_by_id_unchecked(user_id)
         .await?
         .ok_or_else(|| AppError::UserNotFound)?;
-    Ok(Json(user.into()))
+    Ok(Json(viewer_for(&auth).map_user(user)))
 }

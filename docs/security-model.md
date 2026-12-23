@@ -32,9 +32,48 @@ Role-based access control (RBAC) is implemented:
 
 Permissions are checked at the API handler layer before reaching services.
 
+### Delegated Administration Boundaries
+
+- Only global administrators (`SYSTEM_MANAGE`/`ADMIN_FULL`) may modify a user
+  holding `system_admin`, assign `system_admin`, or manage another user's
+  sessions. `TEAM_MANAGE` does not grant cross-user session access.
+- Delegated `org_admin`/`team_admin` operations on another user require both
+  callers and target to have the same non-null `org_id`; unset organizations
+  are denied unless the caller is a global administrator. Self accesses and
+  existing self-service shortcuts remain allowed.
+- Role and bot mutations (v4 roles/demote/promote/convert-to-bot, v1 admin
+  updates, and OIDC role sync) share one policy and transactional change path.
+  The last active `system_admin` cannot be demoted, deactivated, or deleted;
+  the check runs under the same advisory lock as admin deactivation/soft-delete
+  so concurrent requests cannot remove the final administrator.
+- Bot conversion is presentation-only (`is_bot`): it is audited, follows the
+  same hierarchy/organization checks, and intentionally leaves sessions intact
+  because it does not change authorization claims or credentials.
+- Custom profile attribute reads and writes follow the org-aware user target
+  policy: self, global administrators, or same-organization admins with
+  `USER_MANAGE`. Unrelated and cross-organization callers receive 403 without
+  learning whether the target exists. The same-organization visibility rule is
+  the default because fields have no per-field privacy metadata.
+- `received_group` WebSocket events are targeted to current group members,
+  system administrators, and linked team/channel administrators (including
+  `channel_admin`), with deleted-group events falling back to administrators
+  rather than former group members. Bookmark file references must exist, belong
+  to the target channel, and be accessible to the caller.
+
+### Legacy JWT Privileged-Route Mitigation
+
+While `AUTH_SESSION_ENFORCEMENT` is off, sid-less legacy JWTs are still
+accepted on non-privileged routes but are denied for privileged/admin
+authorization checks, v1 admin routes, role and bot mutations, and cross-user
+session management. Acceptance and privileged denials are counted by
+`rustchat_auth_legacy_jwt_accepted_total` and
+`rustchat_auth_legacy_jwt_privileged_denied_total`; startup logs report the
+current mode and the 2027-03-31 removal target. The default remains off until
+the #415 staging evidence and an approved rollout gate are available.
+
 ### Session and Role Revocation
 
-System role changes (`PUT /api/v4/users/{id}/roles`, `POST /api/v4/users/{id}/demote`, `POST /api/v4/users/{id}/promote`) commit the new role, a `users.token_version` bump, and the revocation of all of that user's session rows in a single transaction. The handler then publishes the `auth:revoke` fence on Redis so other nodes' warm session and version cache entries fail validation immediately (they are invalidated, not physically removed), because v4 authorization reads the role claim from the signed token and the old tokens would otherwise keep their previous privileges until expiry. A request that does not change the stored role is a no-op: it writes nothing and revokes nothing, so idempotent client retries do not log the user out. OIDC role sync in the login callback uses the same role, `token_version` bump, and session-revocation transaction and `auth:revoke` fence when the synced role changes; an unchanged synced role is a no-op, and the new login's token is minted afterwards at the new version. Team and channel roles are resolved from the database on each request rather than from token claims, so changing them does not revoke sessions.
+System role changes (`PUT /api/v4/users/{id}/roles`, `POST /api/v4/users/{id}/demote`, `POST /api/v4/users/{id}/promote`, and `PATCH /api/v1/admin/users/{id}`) commit the new role, a `users.token_version` bump, and the revocation of all of that user's session rows in a single transaction. The handler then publishes the `auth:revoke` fence on Redis so other nodes' warm session and version cache entries fail validation immediately (they are invalidated, not physically removed), because v4 authorization reads the role claim from the signed token and the old tokens would otherwise keep their previous privileges until expiry. A request that does not change the stored role is a no-op: it writes nothing and revokes nothing, so idempotent client retries do not log the user out. OIDC role sync in the login callback uses the same role, `token_version` bump, and session-revocation transaction and `auth:revoke` fence when the synced role changes; an unchanged synced role is a no-op, and the new login's token is minted afterwards at the new version. Team and channel roles are resolved from the database on each request rather than from token claims, so changing them does not revoke sessions.
 
 ## Dependency Security Process
 

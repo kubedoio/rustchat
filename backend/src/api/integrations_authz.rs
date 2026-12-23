@@ -122,7 +122,7 @@ async fn ensure_team_manager(
     // scope. `has_org_admin_role` splits the claim the way `PolicyEngine` does
     // (whitespace and commas), because SSO role mappings copy their configured
     // string into `users.role` without validating it.
-    if has_org_admin_role(&auth.role) && auth.org_id == Some(team.org_id) {
+    if !auth.legacy_jwt && has_org_admin_role(&auth.role) && auth.org_id == Some(team.org_id) {
         return Ok(());
     }
 

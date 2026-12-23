@@ -5,9 +5,10 @@ covers every task tracked by [spawn_application_workers](workers.rs).
 Each eligible process starts its own task. The supervisor tracks shutdown
 within one process. Cross-process exclusion must come from the work itself.
 
-Reconciled 2026-12-23 against `main` at `f512944c` (after #613, #615, #617 and
-#619, including #614 upload disconnect takeover tests). The table below states
-merged behavior at that commit and current ownership status; remaining gaps
+Reconciled 2026-12-23 after #613, #615, #617, #619, and #622, including the
+consolidated session locks for Keycloak sync, unread-v2 reconciliation, and Buzz
+dispatch, and email outcome fencing. The table below states behavior with those
+changes applied and current ownership status; remaining gaps
 are measured against exit condition 3 of the
 [E3 P3 closure plan](../../../docs/plans/production-safe-2026-12/plans/E3-P3-closure-plan.md):
 each shared scheduled job must be proven safe for multiple workers via
@@ -31,38 +32,36 @@ Keep local writers and hub subscribers independent of retention ownership.
 
 | Supervisor name | Current merged behavior | Ownership status today |
 |---|---|---|
-| `periodic-reconciliation` | With a sender on each node, [the timer](../services/membership_reconciliation.rs) sends `FullReconciliation` to its local channel every 3600s (`MissedTickBehavior::Skip`, immediate first tick); the local `ReconciliationWorker::run` consumes it. | Runs on every node via local channels. No cross-node exclusion or proof of concurrent sweep safety. |
-| `keycloak-sync` | When enabled, [sync](../services/keycloak_sync.rs) runs `run_full_sync` on every enabled node (`interval_seconds`, min 30s, `Skip`, immediate first tick), changing memberships and broadcasting events. No advisory lock on `main`. | Unguarded scheduled pass on all enabled nodes. Not qualified under exit condition 3. |
-| `unread-v2-reconciler` | Only spawned when `unread_v2_enabled` (`RUSTCHAT_UNREAD_V2_ENABLED`, default `false`). [The reconciler](../services/unreads.rs) scans `rc:unread:v2:dirty:*` every 30s, rebuilds caches from DB, then deletes the dirty key. | All-node sweep when flag is on. Redis SCAN grants no claim and newer dirty markers can be lost. Keep flag off. |
-| `custom-status-expiry` | Always scheduled. [Conditional UPDATE RETURNING](../repositories/user_repository.rs) atomically clears expired rows and returns changed IDs; [broadcast](../jobs/status_expiry.rs) follows after commit. | Atomic per-row clear in DB (single clearer per row, no advisory lock), but post-commit broadcast can be lost. |
+| `periodic-reconciliation` | With a sender on each node, [the timer](../services/membership_reconciliation.rs) sends `FullReconciliation` to its local channel every 3600s (`MissedTickBehavior::Skip`, immediate first tick). Both the timer consumer arm and `FullReconciliation` channel messages call the locked full-sweep helper (`run_session_locked` with `MEMBERSHIP_FULL_RECONCILIATION_LOCK_KEY` on the per-pass work pool). | Cross-node full sweeps serialized by session lock (#622); local per-node channel consumers (`ApplyPolicy`, `ResyncUser`, `ResyncTeam`) intentionally run on every node. Residual: overlap window on abrupt lock-session death and possible extra membership audit rows on overlap; DB membership writes are idempotent (`ON CONFLICT DO NOTHING`). |
+| `keycloak-sync` | When enabled, [the scheduled loop](../services/keycloak_sync.rs) (`interval_seconds`, min 30s, `Skip`, immediate first tick) and public `run_full_sync` (manual admin route) both run `run_full_sync_inner` under `KEYCLOAK_SYNC_LOCK_KEY` via `run_session_locked` on the work pool. Manual contention returns `AppError::Conflict` (HTTP 409) and shutdown returns `AppError::ServiceUnavailable` (HTTP 503); scheduled `NotOwner` skips at debug level. | One cross-node sync pass at a time; manual 409 policy in place. Residual: abrupt lock-death overlap window, unfenced already-sent HTTP/WS effects, and possible loss of post-commit websocket notifications if aborted after commit (re-converges on DB on next pass). |
+| `unread-v2-reconciler` | Only spawned when `unread_v2_enabled` (`RUSTCHAT_UNREAD_V2_ENABLED`, default `false`). Every 30s [the locked pass](../services/unread_dirty_reconcile.rs) (`UNREAD_RECONCILER_LOCK_KEY` via `run_session_locked`) first merges leftover `rc:unread:v2:dirty-claim:*` keys back, then claims each dirty SET with Lua `EXISTS`+`RENAME` into `dirty-claim:<uid>`, rebuilds hashes, and deletes only the claim key on success or `SUNIONSTORE`s it back into `dirty:<uid>` on failure. | Dirty markers added during rebuild survive (atomic claim, not blind `DEL`) and passes are serialized across nodes under session lock. Flag default stays `false` because `api/v4` DB-only read-position writers still do not mark unread-v2 dirty. |
+| `custom-status-expiry` | Always scheduled. [Pass](../jobs/status_expiry.rs) wraps [conditional UPDATE RETURNING](../repositories/user_repository.rs) in `run_session_locked` (`STATUS_EXPIRY_LOCK_KEY`) on the per-pass work pool (#622); broadcast follows after commit. | One cross-node pass per session lock; conditional UPDATE serializes conflicting rows. Residuals: post-commit broadcast can be lost on abort/crash, and abrupt lock-session death leaves a bounded overlap window before work-pool backends are terminated. |
 | `retention` | Hourly loop; [run_retention_pass](../jobs/retention.rs) takes session advisory lock `RETENTION_WORKER_LOCK_KEY` before reading config. Owned SQL runs on the lock-owning session; contenders return `NotOwner`. | One owner per pass on `main` (with orphan scan disabled). Pass-level lock/cancellation/takeover tested (#619); orphan scan unqualified. |
 | `realtime-replay-retention` | [The task](../jobs/realtime_replay_retention.rs) exits when durable replay is disabled. Enabled nodes run every 10 min (first tick consumed) under session lock `REALTIME_REPLAY_RETENTION_LOCK_KEY`; SQL runs on the lock session; shutdown terminates the backend and closes the socket. | One owner per enabled pass on `main` (#617). Two-pool exclusion, writer progress, owner-loss takeover and query-cancel release tested. |
 | `upload-session-cleanup` | Always scheduled hourly. [Cleanup](../jobs/upload_cleanup.rs) holds transaction lock `UPLOAD_CLEANUP_LOCK_KEY` across up to 20 batches of 500 deletes in one transaction; contenders roll back and skip. | One concurrent owner per pass. Skip, rollback takeover and abrupt disconnect takeover tested (#613/#614). |
 
 ### Remaining P3 qualification notes
 
-- `periodic-reconciliation`: tokio `interval` fires its first tick immediately,
-  so every node enqueues a full sweep at startup and hourly onto its own local
-  `async_channel`. Gating only the producer strands or misplaces work; either
-  prove concurrent local full sweeps safe/idempotent or redesign as a directly
-  executed or DB-backed shared pass with singleton ownership (E3 P3 plan).
-- `keycloak-sync`: scheduled `run_full_sync` has no lock, so enabled nodes run
-  overlapping syncs. The manual admin route (`src/api/v4/admin.rs`) also calls
-  `run_full_sync`; it is operator-triggered but can overlap any scheduled pass.
-  Needs singleton ownership or proven concurrent idempotency plus a manual-run
-  policy.
-- `unread-v2-reconciler`: `sync_user_unread_cache` (`unreads.rs:718-754`)
-  recomputes from DB and then unconditionally runs `DEL v2_dirty_key(user_id)`
-  (`unreads.rs:752`). A dirty marker written during recompute is deleted without
-  being reflected, and concurrent reconcilers can overwrite newer cache values.
-  Keep `RUSTCHAT_UNREAD_V2_ENABLED=false` until fixed (e.g. atomic claim or
-  compare-and-delete) and proven.
-- `custom-status-expiry`: one conditional `UPDATE users ... WHERE
-  status_expires_at <= NOW() RETURNING id` commits before `broadcast_status_change`
-  runs per returned ID (`status_expiry.rs`). A crash after commit or a failed
-  broadcast (warn-logged only, no retry) loses the realtime notification; API
-  search/read paths also clear expired status subsets. Needs concurrent two-node
-  verification and a lost-notification disposition before relying on it.
+- `periodic-reconciliation` and `custom-status-expiry` (#622): session locks
+  serialize passes across nodes and route body SQL through the per-pass work
+  pool (`s.db = db`) so `cancel_work` terminates pass SQL on lock loss/shutdown.
+  Exit condition 4 still needs human disposition of the abrupt lock-session
+  death window: PostgreSQL releases the advisory lock on lock-backend exit before
+  the local ~150ms monitor detects loss and terminates work-pool sessions, so an
+  already-sent statement can overlap briefly. Status-expiry's `UPDATE` is
+  conditional/idempotent but a cancel between commit and broadcast can miss a
+  `status_change` notification; membership `ON CONFLICT DO NOTHING` writes are
+  idempotent but overlapping passes can append extra audit rows.
+- `keycloak-sync`: manual and scheduled passes now share `KEYCLOAK_SYNC_LOCK_KEY`;
+  manual overlap returns HTTP 409 instead of running a second pass. Residuals are
+  the shared abrupt lock-death overlap window plus unfenced external HTTP/WS side
+  effects and post-commit broadcast loss on abort (DB state re-converges via
+  idempotent upserts/deletes on a subsequent pass).
+- `unread-v2-reconciler`: the dirty-marker loss race is closed by RENAME-claim +
+  merge-back + orphan recovery under the session lock (no public unlocked pass
+  entry point). Keep `RUSTCHAT_UNREAD_V2_ENABLED=false` until DB-only read
+  writers under `api/v4` (channel read, view, post ack paths) are also routed to
+  mark dirty or otherwise proven compatible with cache rebuilds.
 - `retention`: `ensure_retention_owner` checks lock ownership around SQL/S3
   steps and `monitor_retention_lock` (separate dedicated connection) hard-closes
   the owner session if the lock disappears. An already-issued S3 delete may
@@ -95,19 +94,28 @@ Keep local writers and hub subscribers independent of retention ownership.
   [email_outbox_claim.rs](../../tests/email_outbox_claim.rs)
   (`only_one_worker_can_claim_a_due_email`) proves two concurrent pools yield
   exactly one winner and respect retry/sent guards. Each batch reclaims stale
-  `sending` rows older than the 600s lease back to `queued` first. Residual:
-  a crash after SMTP/provider acceptance before `mark_sent` (or lease expiry
-  during a slow send) can still duplicate external delivery. Disposition is
+  `sending` rows older than the 600s lease back to `queued` first. Outcome
+  updates (`mark_sent`, `schedule_retry`, `mark_failed`) are fenced on
+  `status = 'sending' AND updated_at = <claim timestamp>`: a stale owner cannot
+  overwrite a newer claim or a requeued row and inserts no event rows on a
+  missed fence. Residual: a crash after SMTP/provider acceptance before
+  `mark_sent` commits can still duplicate external delivery. Disposition is
   at-least-once external delivery with documented retry/idempotency expectations,
   not exactly-once.
-- `buzz-outbox-dispatcher` requires both Buzz and its dispatcher enabled.
-  Retain the designated drainer override (`RUSTCHAT_INTEGRATIONS_BUZZ_RUN_DISPATCHER=false`
-  on other nodes). [The dispatcher](../integrations/buzz/dispatcher.rs) claims due
-  `pending` rows in one `FOR UPDATE SKIP LOCKED` update to `in_flight`, reclaims
-  stale in-flight work with a positive lease (default 300s), and retries or
-  dead-letters failures. Unique enqueue keys prevent duplicate inserts.
-  Verify remote deduplication and late completion after lease expiry before
-  enabling concurrent drainers.
+- `buzz-outbox-dispatcher` requires Buzz and `run_dispatcher` enabled.
+  [jobs/buzz_outbox_lock.rs](../jobs/buzz_outbox_lock.rs) runs each
+  [dispatch_cycle](../integrations/buzz/dispatcher.rs) (stale reclaim + claim +
+  delivery) inside `run_session_locked` (`BUZZ_OUTBOX_DISPATCH_LOCK_KEY`) on the
+  work pool, so `RUSTCHAT_INTEGRATIONS_BUZZ_RUN_DISPATCHER=true` on multiple
+  nodes is serialized across nodes with standby takeover (`run_dispatcher=false`
+  remains an explicit per-node opt-out). Unique enqueue keys and deterministic
+  Nostr `event_id` (`created_at` from `record.created_at`) dedupe enqueue/relay
+  retries. Caveats: keep `in_flight_lease_secs > 0` (default 300s; `0` disables
+  reclaim so cancelled/crashed `in_flight` rows are never reclaimed); graceful
+  shutdown cancels an active cycle leaving claimed rows until lease expiry; on
+  abrupt lock-session death already-sent HTTP POSTs are unfenced (bounded by
+  relay event-ID dedupe and `status = 'in_flight'` outcome guards outside lease
+  re-claim).
 
 For each coordination change, exercise two independent pools, contention,
 shutdown and owner connection loss. Check the resulting database and external

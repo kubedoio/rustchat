@@ -16,7 +16,7 @@ All configuration is done via environment variables with the `RUSTCHAT_` prefix.
 | `RUSTCHAT_JWT_ISSUER` | Yes | - | JWT issuer claim |
 | `RUSTCHAT_JWT_AUDIENCE` | Yes | - | JWT audience claim |
 | `RUSTCHAT_JWT_EXPIRY_HOURS` | No | `24` | Access-token lifetime in hours |
-| `AUTH_SESSION_ENFORCEMENT` | No | `false` | Reject legacy JWTs without `sid`/`jti`/`ver`. Temporary migration window; remove before GA |
+| `AUTH_SESSION_ENFORCEMENT` | No | `false` | Reject legacy JWTs without `sid`/`jti`/`ver`. Privileged/admin routes already reject legacy JWTs while this is off. Temporary migration window; remove before GA (target 2027-03-31) |
 | `RUSTCHAT_ENCRYPTION_KEY` | Yes | - | 32-byte key for sensitive data encryption |
 
 ### Database
@@ -89,6 +89,32 @@ out of `.env` and lets an operator change the provider without a restart.
 | `RUSTCHAT_SECURITY_RATE_LIMIT_WS_PER_MINUTE` | No | `30` | WebSocket rate limit |
 | `RUSTCHAT_SECURITY_TRUSTED_PROXIES` | No | - | Comma-separated proxy addresses/CIDRs whose `X-Forwarded-For`/`X-Real-IP` headers are trusted for per-IP rate limiting. Empty ignores forwarding headers. |
 | `RUSTCHAT_METRICS_TOKEN` | No | - | Static bearer token for `/metrics` and `/stats`; unset or empty keeps both routes at `404`. |
+
+### Legacy JWT migration window
+
+`AUTH_SESSION_ENFORCEMENT` remains `false` by default while the E2 program
+(#415) completes its staging enforcement evidence. Do not flip the default
+without that evidence and maintainer approval.
+
+Even with the flag off, legacy JWTs without a `sid` are rejected for
+privileged/admin operations: `SYSTEM_MANAGE`/`ADMIN_FULL` permission checks,
+v1 admin routes, legacy-aware role checks, role/bot/session administration, and
+cross-user session management. Non-privileged routes (for example `GET
+/api/v4/users/me`) continue to accept legacy tokens during the migration
+window.
+
+Legacy acceptance and privileged denials are observable:
+
+- startup logs in `backend/src/main.rs` state the current enforcement mode and
+  the 2027-03-31 target date;
+- `rustchat_auth_legacy_jwt_accepted_total` counts accepted legacy JWTs;
+- `rustchat_auth_legacy_jwt_privileged_denied_total` counts privileged
+  authorization checks denied for legacy JWTs;
+- acceptance also emits a rate-limited warning log.
+
+Operators should watch the acceptance counter trend to zero before enabling
+strict enforcement. Staging enablement and P2 evidence are tracked in #415 and
+are still pending; this document does not claim they passed.
 
 ### Database pool
 

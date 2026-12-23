@@ -123,6 +123,8 @@ async fn run_retention_pass_after_contention<S: ObjectStorage>(
 async fn retention_contender_skips_and_cancellation_releases_the_lock() {
     let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
+    app.state.shutdown.cancel();
+    sleep(Duration::from_millis(200)).await;
     let peer = peer_pool(&app).await;
     let key = seed_expired_file(&app.db_pool, "cancel").await;
     let storage = BlockingStorage {
@@ -192,6 +194,8 @@ async fn retention_contender_skips_and_cancellation_releases_the_lock() {
 async fn retention_pass_finishes_with_single_connection_pool() {
     let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
+    app.state.shutdown.cancel();
+    sleep(Duration::from_millis(200)).await;
     sqlx::query(
         "UPDATE server_config SET compliance = jsonb_set( \
          jsonb_set(compliance, '{message_retention_days}', '0'::jsonb), \
@@ -230,6 +234,8 @@ async fn retention_pass_finishes_with_single_connection_pool() {
 async fn failed_primary_delete_is_deferred_without_blocking_later_rows() {
     let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
+    app.state.shutdown.cancel();
+    sleep(Duration::from_millis(200)).await;
     let failed_key = seed_expired_file(&app.db_pool, "primary-failure").await;
     let successful_key = seed_expired_file(&app.db_pool, "after-failure").await;
     let storage = BlockingStorage {
@@ -264,6 +270,8 @@ async fn failed_primary_delete_is_deferred_without_blocking_later_rows() {
 async fn retention_owner_connection_loss_allows_bounded_takeover() {
     let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
+    app.state.shutdown.cancel();
+    sleep(Duration::from_millis(200)).await;
     let peer = peer_pool(&app).await;
     let key = seed_expired_file(&app.db_pool, "takeover").await;
     let storage = BlockingStorage {
@@ -335,6 +343,8 @@ async fn retention_owner_connection_loss_allows_bounded_takeover() {
 async fn terminating_owner_cancels_blocked_database_cleanup_before_takeover() {
     let _serial = RETENTION_TEST_LOCK.lock().await;
     let app = spawn_app().await;
+    app.state.shutdown.cancel();
+    sleep(Duration::from_millis(200)).await;
     let peer = peer_pool(&app).await;
     let user = create_test_user(&app.db_pool, "retention-db-owner").await;
     let team = create_test_team(&app.db_pool, &user, "retention-db-team").await;

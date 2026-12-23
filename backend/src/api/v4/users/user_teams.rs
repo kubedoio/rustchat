@@ -26,7 +26,7 @@ pub async fn get_teams_for_user(
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
 ) -> ApiResult<Json<Vec<mm::Team>>> {
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let teams = fetch_user_teams(&state, user_id).await?;
 
     if teams.is_empty() {

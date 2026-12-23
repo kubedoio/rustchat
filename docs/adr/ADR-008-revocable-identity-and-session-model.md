@@ -125,10 +125,40 @@ only for an orderly migration window and must be removed before GA.
 
 1. Expand-only migration (tables and column, no destructive change).
 2. Ship validation behind `AUTH_SESSION_ENFORCEMENT` (default `off`, audit-only
-   logging).
+   logging). Privileged/admin routes reject sid-less legacy JWTs even while the
+   flag is off.
 3. Turn on in staging; verify revoke-this-device, revoke-all, deactivation,
-   WS force-close and cache invalidation.
-4. Turn on in production; remove the legacy-token escape hatch before GA.
+   WS force-close and cache invalidation. This staging evidence is tracked under
+   #415 and remains pending as of 2026-12-23.
+4. Turn on in production once staging evidence and maintainer approval are
+   recorded; remove the legacy-token escape hatch before GA, with 2027-03-31 as
+   the documented target.
+
+### E8 authorization and migration hardening (2026-12-23)
+
+The December 2026 security review added the following normative clarifications
+to this decision:
+
+- **Delegated-admin boundaries:** organization-scoped delegated administration
+  requires matching non-null `org_id` values; global administration remains
+  required to modify a `system_admin`, assign `system_admin`, or manage another
+  user's sessions. Bot conversion is presentation-only, audited, and keeps
+  sessions because it does not change authorization claims.
+- **Serialized role changes:** every role writer (v4 roles/demote/promote, v1
+  admin user update, and OIDC role sync) uses the transactional role-change
+  path that bumps `token_version`, revokes sessions, and publishes `auth:revoke`.
+  It shares the admin advisory lock and refuses to remove the last active
+  `system_admin`.
+- **Legacy JWT migration:** while `AUTH_SESSION_ENFORCEMENT` is `false`,
+  sid-less legacy JWTs are denied on privileged/admin routes (permission checks
+  for `SYSTEM_MANAGE`/`ADMIN_FULL`, v1 admin routes, role/bot changes, and
+  cross-user session management) and remain accepted only on non-privileged
+  routes during the migration window. Acceptance and privileged denial are
+  observable through startup logs and the
+  `rustchat_auth_legacy_jwt_accepted_total` and
+  `rustchat_auth_legacy_jwt_privileged_denied_total` metrics. The escape hatch
+  remains targeted for removal by 2027-03-31; flipping the default is gated on
+  #415 staging evidence and maintainer approval, which are not claimed here.
 
 ## Consequences
 

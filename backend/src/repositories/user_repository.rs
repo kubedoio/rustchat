@@ -5,7 +5,9 @@ use uuid::Uuid;
 
 use crate::models::User;
 
-fn escape_like_pattern(term: &str) -> String {
+mod visibility_queries;
+
+pub(super) fn escape_like_pattern(term: &str) -> String {
     term.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
@@ -181,72 +183,6 @@ impl<'a> UserRepository<'a> {
                 .await
             }
         }
-    }
-
-    /// Search active users by username or email (ILIKE match).
-    pub async fn search_active(&self, query: &str, limit: i64) -> Result<Vec<User>, sqlx::Error> {
-        let like = format!("%{}%", escape_like_pattern(query));
-        sqlx::query_as::<_, User>(
-            "SELECT * FROM users WHERE (username ILIKE $1 OR email ILIKE $1) AND is_active = true ORDER BY username ASC LIMIT $2"
-        )
-        .bind(like)
-        .bind(limit)
-        .fetch_all(self.pool)
-        .await
-    }
-
-    /// Search active team members by username or email (ILIKE match).
-    pub async fn search_team_members(
-        &self,
-        team_id: Uuid,
-        query: &str,
-        limit: i64,
-    ) -> Result<Vec<User>, sqlx::Error> {
-        let like = format!("%{}%", escape_like_pattern(query));
-        sqlx::query_as::<_, User>(
-            r#"
-            SELECT u.*
-            FROM users u
-            JOIN team_members tm ON u.id = tm.user_id
-            WHERE tm.team_id = $1
-              AND (u.username ILIKE $2 OR u.email ILIKE $2)
-              AND u.is_active = true
-            ORDER BY u.username ASC
-            LIMIT $3
-            "#,
-        )
-        .bind(team_id)
-        .bind(like)
-        .bind(limit)
-        .fetch_all(self.pool)
-        .await
-    }
-
-    /// Search active channel members by username or email (ILIKE match).
-    pub async fn search_channel_members(
-        &self,
-        channel_id: Uuid,
-        query: &str,
-        limit: i64,
-    ) -> Result<Vec<User>, sqlx::Error> {
-        let like = format!("%{}%", escape_like_pattern(query));
-        sqlx::query_as::<_, User>(
-            r#"
-            SELECT u.*
-            FROM users u
-            JOIN channel_members cm ON u.id = cm.user_id
-            WHERE cm.channel_id = $1
-              AND (u.username ILIKE $2 OR u.email ILIKE $2)
-              AND u.is_active = true
-            ORDER BY u.username ASC
-            LIMIT $3
-            "#,
-        )
-        .bind(channel_id)
-        .bind(like)
-        .bind(limit)
-        .fetch_all(self.pool)
-        .await
     }
 
     /// Update a user's username.
@@ -940,22 +876,45 @@ impl<'a> UserRepository<'a> {
         Ok(())
     }
 
-    /// Get active users by IDs.
-    pub async fn get_active_by_ids(&self, ids: &[Uuid]) -> Result<Vec<User>, sqlx::Error> {
+    /// Get active users by IDs, optionally scoped to one organization.
+    pub async fn get_active_by_ids(
+        &self,
+        ids: &[Uuid],
+        org_id: Option<Uuid>,
+    ) -> Result<Vec<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
-            "SELECT * FROM users WHERE id = ANY($1) AND is_active = true AND deleted_at IS NULL",
+            r#"
+            SELECT * FROM users
+            WHERE id = ANY($1)
+              AND is_active = true
+              AND deleted_at IS NULL
+              AND ($2::uuid IS NULL OR org_id = $2)
+            "#,
         )
         .bind(ids)
+        .bind(org_id)
         .fetch_all(self.pool)
         .await
     }
 
-    /// Get users by usernames.
-    pub async fn get_by_usernames(&self, usernames: &[String]) -> Result<Vec<User>, sqlx::Error> {
-        sqlx::query_as::<_, User>("SELECT * FROM users WHERE username = ANY($1)")
-            .bind(usernames)
-            .fetch_all(self.pool)
-            .await
+    /// Get users by usernames, optionally scoped to one organization.
+    pub async fn get_by_usernames(
+        &self,
+        usernames: &[String],
+        org_id: Option<Uuid>,
+    ) -> Result<Vec<User>, sqlx::Error> {
+        sqlx::query_as::<_, User>(
+            r#"
+            SELECT * FROM users
+            WHERE username = ANY($1)
+              AND deleted_at IS NULL
+              AND ($2::uuid IS NULL OR org_id = $2)
+            "#,
+        )
+        .bind(usernames)
+        .bind(org_id)
+        .fetch_all(self.pool)
+        .await
     }
 
     /// Check if a user exists.

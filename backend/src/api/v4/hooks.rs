@@ -135,7 +135,7 @@ async fn ensure_team_integration_manager(
         return Ok(());
     }
 
-    if has_org_admin_role(&auth.role) && auth.org_id == Some(team.org_id) {
+    if !auth.legacy_jwt && has_org_admin_role(&auth.role) && auth.org_id == Some(team.org_id) {
         return Ok(());
     }
 

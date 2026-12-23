@@ -15,7 +15,9 @@ use crate::models::{
     CreateSsoConfig, SsoConfig, SsoConfigResponse, SsoProviderType, SsoTestResult, UpdateSsoConfig,
 };
 use crate::repositories::AdminRepository;
-use crate::services::oidc_discovery::OidcDiscoveryService;
+use crate::services::oidc_discovery::{
+    validate_oidc_issuer_url_syntax, OidcDiscoveryService, OidcEndpointPolicy,
+};
 use std::time::Duration;
 
 pub fn router() -> Router<AppState> {
@@ -156,6 +158,16 @@ pub async fn create_sso_config(
 
     // Validate input
     let provider_type = validate_sso_config(&input, false)?;
+    if matches!(
+        provider_type,
+        SsoProviderType::Google | SsoProviderType::Oidc
+    ) {
+        if let Some(issuer) = input.issuer_url.as_deref() {
+            let policy = OidcEndpointPolicy::for_config(&state.config);
+            validate_oidc_issuer_url_syntax(issuer, &policy)
+                .map_err(|e| AppError::Validation(format!("Invalid issuer_url: {}", e)))?;
+        }
+    }
 
     // Check for duplicate provider_key
     let existing = AdminRepository::new(&state.db)
@@ -218,6 +230,17 @@ pub async fn update_sso_config(
         .get_sso_config_by_id(id)
         .await?
         .ok_or_else(|| AppError::NotFound("SSO configuration not found".to_string()))?;
+
+    if let Some(issuer) = input.issuer_url.as_deref() {
+        if matches!(
+            SsoProviderType::from_str(&existing.provider_type),
+            Some(SsoProviderType::Google | SsoProviderType::Oidc)
+        ) {
+            let policy = OidcEndpointPolicy::for_config(&state.config);
+            validate_oidc_issuer_url_syntax(issuer, &policy)
+                .map_err(|e| AppError::Validation(format!("Invalid issuer_url: {}", e)))?;
+        }
+    }
 
     // Validate new provider_key if changing
     if let Some(ref new_key) = input.provider_key {
@@ -328,7 +351,10 @@ pub async fn test_sso_config(
     // Test based on provider type
     match provider_type {
         SsoProviderType::GitHub => test_github_config(&config).await,
-        SsoProviderType::Google | SsoProviderType::Oidc => test_oidc_config(&config).await,
+        SsoProviderType::Google | SsoProviderType::Oidc => {
+            let policy = OidcEndpointPolicy::for_config(&state.config);
+            test_oidc_config(&config, policy).await
+        }
         SsoProviderType::Saml => Ok(Json(SsoTestResult {
             success: false,
             message: "SAML testing is not supported".to_string(),
@@ -393,7 +419,10 @@ async fn test_github_config(config: &SsoConfig) -> ApiResult<Json<SsoTestResult>
 }
 
 /// Test OIDC configuration via discovery
-async fn test_oidc_config(config: &SsoConfig) -> ApiResult<Json<SsoTestResult>> {
+async fn test_oidc_config(
+    config: &SsoConfig,
+    policy: OidcEndpointPolicy,
+) -> ApiResult<Json<SsoTestResult>> {
     let issuer = match &config.issuer_url {
         Some(url) => url,
         None => {
@@ -405,7 +434,7 @@ async fn test_oidc_config(config: &SsoConfig) -> ApiResult<Json<SsoTestResult>> 
         }
     };
 
-    let discovery = OidcDiscoveryService::new();
+    let discovery = OidcDiscoveryService::with_policy(policy);
 
     // Attempt OIDC discovery
     match discovery.discover(issuer).await {

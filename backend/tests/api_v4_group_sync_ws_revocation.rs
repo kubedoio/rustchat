@@ -4,7 +4,7 @@
 
 use futures_util::StreamExt;
 use reqwest::StatusCode;
-use rustchat::mattermost_compat::id::encode_mm_id;
+use rustchat::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 use rustchat::realtime::{WsBroadcast, WsEnvelope};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -488,4 +488,111 @@ async fn hard_delete_channel_revokes_live_ws_scopes_but_keeps_dm() {
     assert_post_received(&f, &mut ws, dm_channel, "after-purge-dm").await;
 
     let _ = ws.close(None).await;
+}
+
+async fn connect_ws_as(app: &TestApp, access: &str) -> WsStream {
+    let mut ws = app.connect_ws_v4(access).await;
+    app.wait_for_event(&mut ws, "hello", EVENT_TIMEOUT_MS).await;
+    ws
+}
+
+fn decoded_received_group(data: &Value) -> Value {
+    let raw = data["group"]
+        .as_str()
+        .expect("received_group data.group must be encoded JSON text");
+    serde_json::from_str(raw).expect("received_group group payload must be valid JSON")
+}
+
+#[tokio::test]
+async fn received_group_is_scoped_to_members_and_admins_and_deleted_groups_skip_members() {
+    let f = spawn_fixture().await;
+    let outsider = register_user(&f.app, f.org_id, "wsgsoutsider", "member").await;
+
+    let mut member_ws = connect_member_ws(&f).await;
+    let mut admin_ws = connect_ws_as(&f.app, &f.admin.access).await;
+    let mut outsider_ws = connect_ws_as(&f.app, &outsider.access).await;
+
+    let create = f
+        .app
+        .api_client
+        .post(format!("{}/api/v4/groups", f.app.address))
+        .header("Authorization", bearer(&f.admin))
+        .json(&json!({
+            "name": format!("e8-group-{}", Uuid::new_v4().simple()),
+            "display_name": "E8 Scoped Group",
+            "source": "custom",
+            "allow_reference": true,
+            "user_ids": [encode_mm_id(f.member.id)],
+        }))
+        .send()
+        .await
+        .expect("group create request should complete");
+    assert_eq!(StatusCode::CREATED, create.status());
+    let created: Value = create.json().await.expect("created group JSON");
+    let group_id = parse_mm_or_uuid(created["id"].as_str().expect("encoded group id"))
+        .expect("group id should decode");
+
+    let member_data = f
+        .app
+        .wait_for_event(&mut member_ws, "received_group", EVENT_TIMEOUT_MS)
+        .await;
+    assert_eq!(
+        encode_mm_id(group_id),
+        decoded_received_group(&member_data)["id"]
+    );
+    let admin_data = f
+        .app
+        .wait_for_event(&mut admin_ws, "received_group", EVENT_TIMEOUT_MS)
+        .await;
+    assert_eq!(
+        encode_mm_id(group_id),
+        decoded_received_group(&admin_data)["id"]
+    );
+    assert!(
+        wait_for_possible_event(&mut outsider_ws, "received_group", ABSENCE_TIMEOUT_MS)
+            .await
+            .is_none(),
+        "connected non-member must not receive received_group"
+    );
+
+    let delete = f
+        .app
+        .api_client
+        .delete(format!(
+            "{}/api/v4/groups/{}",
+            f.app.address,
+            encode_mm_id(group_id)
+        ))
+        .header("Authorization", bearer(&f.admin))
+        .send()
+        .await
+        .expect("group delete request should complete");
+    assert_eq!(StatusCode::OK, delete.status());
+
+    let deleted_data = f
+        .app
+        .wait_for_event(&mut admin_ws, "received_group", EVENT_TIMEOUT_MS)
+        .await;
+    let deleted_group = decoded_received_group(&deleted_data);
+    assert_eq!(encode_mm_id(group_id), deleted_group["id"]);
+    assert!(
+        deleted_group["delete_at"].as_i64().unwrap_or(0) > 0,
+        "deleted group event carries a non-zero delete_at"
+    );
+    assert!(
+        wait_for_possible_event(&mut member_ws, "received_group", ABSENCE_TIMEOUT_MS)
+            .await
+            .is_none(),
+        "deleted group fallback excludes former group members"
+    );
+    assert!(
+        wait_for_possible_event(&mut outsider_ws, "received_group", ABSENCE_TIMEOUT_MS)
+            .await
+            .is_none(),
+        "deleted group event must not leak to non-members"
+    );
+
+    let _ = member_ws.close(None).await;
+    let _ = admin_ws.close(None).await;
+    let _ = outsider_ws.close(None).await;
 }

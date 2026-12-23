@@ -211,6 +211,7 @@ pub async fn spawn_app_with_config(mut config: Config) -> TestApp {
 pub fn test_config() -> Config {
     Config {
         environment: "test".to_string(),
+        oidc_allow_private_endpoints: true,
         server_host: "127.0.0.1".to_string(),
         server_port: 0,
         database_url: "postgres://rustchat:rustchat@localhost:5432/rustchat".to_string(),

@@ -30,6 +30,9 @@ pub struct AuthUser {
     /// Session id from the signed token. `None` for a legacy token minted
     /// before sessions existed.
     pub sid: Option<Uuid>,
+    /// True only for a sid-less JWT accepted during the migration window.
+    /// Personal access tokens also have `sid: None` but are not legacy JWTs.
+    pub legacy_jwt: bool,
 }
 
 impl From<Claims> for AuthUser {
@@ -39,6 +42,7 @@ impl From<Claims> for AuthUser {
             email: claims.email,
             role: claims.role,
             org_id: claims.org_id,
+            legacy_jwt: claims.sid.is_none(),
             sid: claims.sid,
         }
     }
@@ -46,21 +50,30 @@ impl From<Claims> for AuthUser {
 
 impl AuthUser {
     pub fn has_role(&self, role: &str) -> bool {
+        if self.legacy_jwt && PolicyEngine::is_privileged_role(role) {
+            crate::telemetry::metrics::LEGACY_JWT_PRIVILEGED_DENIED_TOTAL.inc();
+            return false;
+        }
         self.role.split_whitespace().any(|r| r == role)
     }
 
     pub fn has_permission(&self, permission: &Permission) -> bool {
+        if self.legacy_jwt && PolicyEngine::requires_session_bound(permission) {
+            crate::telemetry::metrics::LEGACY_JWT_PRIVILEGED_DENIED_TOTAL.inc();
+            return false;
+        }
         matches!(
             PolicyEngine::check_permission(&self.role, permission),
             AuthzResult::Allow
         )
     }
 
+    pub fn is_global_admin(&self) -> bool {
+        !self.legacy_jwt && PolicyEngine::is_global_admin(&self.role)
+    }
+
     pub fn can_access_owned(&self, owner_id: Uuid, permission: &Permission) -> bool {
-        matches!(
-            PolicyEngine::check_ownership(&self.role, permission, self.user_id, owner_id),
-            AuthzResult::Allow
-        )
+        self.user_id == owner_id || self.has_permission(permission)
     }
 }
 
@@ -149,7 +162,9 @@ pub async fn authenticate_claims(state: &AppState, claims: &Claims) -> Result<()
         }
 
         warn_legacy_session_claims_once();
-        return ensure_user_access_active(state, claims.sub).await;
+        ensure_user_access_active(state, claims.sub).await?;
+        crate::telemetry::metrics::LEGACY_JWT_ACCEPTED_TOTAL.inc();
+        return Ok(());
     };
 
     if claims.jti.is_none() {
@@ -355,6 +370,7 @@ pub async fn authenticate_pat(
         role,
         org_id,
         sid: None,
+        legacy_jwt: false,
     }))
 }
 
@@ -382,6 +398,7 @@ mod tests {
             role: "system_admin team_admin".to_string(),
             org_id: None,
             sid: None,
+            legacy_jwt: false,
         };
 
         assert!(user.has_role("system_admin"));
@@ -399,6 +416,7 @@ mod tests {
             role: "member org_admin".to_string(),
             org_id: None,
             sid: None,
+            legacy_jwt: false,
         };
 
         // org_admin does NOT grant SYSTEM_MANAGE (removed to prevent privilege escalation)

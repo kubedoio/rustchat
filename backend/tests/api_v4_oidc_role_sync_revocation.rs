@@ -286,6 +286,13 @@ async fn oidc_login_exchange_code(app: &TestApp, provider_key: &str) -> String {
         .expect("login response has a Location header")
         .to_string();
     let state = query_param(&location, "state").expect("login redirect includes state");
+    let login_cookie = login
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .expect("login sets the browser binding cookie");
+    let binding_value = cookie_value(login_cookie, "RCOAUTHSTATE")
+        .expect("login response carries the OAuth binding cookie");
 
     let callback = app
         .api_client
@@ -295,6 +302,7 @@ async fn oidc_login_exchange_code(app: &TestApp, provider_key: &str) -> String {
             provider_key,
             urlencoding::encode(&state)
         ))
+        .header("cookie", format!("RCOAUTHSTATE={binding_value}"))
         .send()
         .await
         .expect("OIDC callback request");

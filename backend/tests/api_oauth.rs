@@ -345,6 +345,131 @@ async fn test_oidc_login_redirects_to_provider() {
 }
 
 #[tokio::test]
+async fn test_web_oauth_login_sets_binding_cookie_and_callback_requires_it() {
+    let app = spawn_app().await;
+    let (token, _org_id) = create_test_admin(&app).await;
+    let (issuer, _mock) = spawn_mock_oidc_provider().await;
+
+    let _config_id =
+        create_test_sso_config(&app, &token, "oidc", "binding-oidc", Some(&issuer)).await;
+
+    let login = app
+        .api_client
+        .get(&format!(
+            "{}/api/v1/oauth2/binding-oidc/login?redirect_uri=/dashboard",
+            app.address
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert!(login.status().is_redirection());
+    let login_location = login
+        .headers()
+        .get("location")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let state = login_location
+        .split_once('?')
+        .and_then(|(_, query)| {
+            query.split('&').find_map(|pair| {
+                pair.strip_prefix("state=")
+                    .map(|value| urlencoding::decode(value).unwrap().into_owned())
+            })
+        })
+        .expect("login redirect includes state");
+    let set_cookie = login
+        .headers()
+        .get("set-cookie")
+        .and_then(|h| h.to_str().ok())
+        .expect("web login sets the OAuth binding cookie")
+        .to_string();
+    assert!(set_cookie.contains("RCOAUTHSTATE="));
+    assert!(set_cookie.contains("Path=/api/v1/oauth2"));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Lax"));
+    let binding = set_cookie
+        .split(';')
+        .next()
+        .and_then(|pair| pair.strip_prefix("RCOAUTHSTATE="))
+        .expect("binding cookie value")
+        .to_string();
+
+    // A callback that does not present the initiating browser's cookie is
+    // rejected and clears the cookie; the state was still consumed.
+    let cookie_less_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let missing_cookie = cookie_less_client
+        .get(&format!(
+            "{}/api/v1/oauth2/binding-oidc/callback?code=abc&state={}",
+            app.address,
+            urlencoding::encode(&state)
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_cookie.status(), StatusCode::BAD_REQUEST);
+    let cleared = missing_cookie
+        .headers()
+        .get("set-cookie")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    assert!(cleared.contains("RCOAUTHSTATE=;"));
+    assert!(cleared.contains("Max-Age=0"));
+
+    // Replaying the same state even with the correct cookie fails because the
+    // binding failure already consumed the one-time state.
+    let replay = cookie_less_client
+        .get(&format!(
+            "{}/api/v1/oauth2/binding-oidc/callback?code=abc&state={}",
+            app.address,
+            urlencoding::encode(&state)
+        ))
+        .header("cookie", format!("RCOAUTHSTATE={binding}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_mobile_oauth_login_requires_state_and_pkce_binding() {
+    let app = spawn_app().await;
+    let (token, _org_id) = create_test_admin(&app).await;
+    let _config_id = create_test_sso_config(&app, &token, "github", "mobile-binding", None).await;
+
+    let without_binding = app
+        .api_client
+        .get(&format!(
+            "{}/api/v1/oauth2/mobile-binding/login?mobile=true&redirect_to={}",
+            app.address,
+            urlencoding::encode("mmauth://callback")
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(without_binding.status(), StatusCode::BAD_REQUEST);
+
+    let with_binding = app
+        .api_client
+        .get(&format!(
+            "{}/api/v1/oauth2/mobile-binding/login?mobile=true&redirect_to={}&state=mobile-state&code_challenge=challenge&code_challenge_method=S256",
+            app.address,
+            urlencoding::encode("mmauth://callback")
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert!(with_binding.status().is_redirection());
+    assert!(
+        with_binding.headers().get("set-cookie").is_none(),
+        "mobile login must rely on state/PKCE binding, not browser cookies"
+    );
+}
+
+#[tokio::test]
 async fn test_legacy_mobile_login_route_redirects_to_oauth2_login() {
     let app = spawn_app().await;
     let (token, _org_id) = create_test_admin(&app).await;
