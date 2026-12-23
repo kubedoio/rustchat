@@ -2,8 +2,12 @@
 
 **Status:** in progress; Slice A observability code and singleton ownership
 for upload cleanup, replay retention, and generic retention are merged.
-Staging alert delivery, qualification of remaining worker candidates, and
-current-candidate two-node evidence remain open.
+Post-#650 (`1a68fcd8`) isolated staging evidence now covers natural `for:` alert
+firing/routing, 6/6 replay matrix, P2 revocation, worker lock contention/takeover,
+and outage recovery ([evidence](../releases/v0.6.2-post-650-staging-evidence.md)),
+while human P3 dispositions, operator Alertmanager route match confirmation,
+fresh-install admin SSO setup finding disposition, and final burn-in/release
+acceptance remain open.
 **Depends on:** E3-T1–T7 merged; the v0.6.1 two-node failure matrix and
 user-approved 12h59m soak are recorded in the
 [continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md).
@@ -16,8 +20,12 @@ conditions pass.
 Slice A registers replay-resume counters, defines their semantics in the
 contract, adds the cross-instance ratio and flush p99 rules, and pins checker
 and `promtool` rule tests in CI. Repository and Prometheus rule checks passed
-in PR #619 CI. P3 still needs isolated Prometheus/Alertmanager load-and-route
-evidence; these deploy-only assets have not been activated on QA or production.
+in PR #619 CI. Isolated staging Prometheus/Alertmanager load-and-route evidence
+(including natural `for:` firing and `firing`/`resolved` webhook delivery) is now
+recorded on `1a68fcd8` ([evidence](../releases/v0.6.2-post-650-staging-evidence.md));
+these deploy-only assets are still not activated on the deployed QA or production
+stacks, and maintainer confirmation of production Alertmanager routes plus human
+exit-condition acceptance remain open.
 
 The first Slice B implementation covers upload-session cleanup: each bounded
 pass holds a PostgreSQL transaction advisory lock in the same transaction as
@@ -70,6 +78,18 @@ P3 can close only after all of the following are true:
    deployed Prometheus rule bundle and Alertmanager configuration digests.
 6. Human review accepts the backend worker changes and confirms the staging
    evidence represents the intended deployment.
+
+2026-12-23 UTC staging note: on isolated `1a68fcd8` staging images, condition 2's
+Alertmanager route delivery was exercised by natural Prometheus rule evaluation
+through `for:` windows (page 600.000s, warning 300.000s from `activeAt`), with
+`firing` and `resolved` webhooks delivered to both `/page` and `/warning` routes
+(see [post-#650 staging evidence](../releases/v0.6.2-post-650-staging-evidence.md)).
+Method boundaries: synthetic counter/gauge series from a metric stub on isolated
+Prometheus (not user traffic) and a test `alertmanager.yml` (`group_wait: 5s`,
+separate warning sink) differing from the documented example in
+`deploy/observability/README.md` (`group_wait: 30s`, warnings to default receiver;
+the repo ships no canonical production `alertmanager.yml` in `deploy/`). Operator
+route-config matching and human exit-condition acceptance therefore stay open.
 
 ## Slice A — make §6 alert semantics measurable
 
