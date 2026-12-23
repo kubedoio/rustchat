@@ -91,10 +91,12 @@ pub(crate) fn content_disposition_filename(filename: &str) -> String {
 /// served as attachments so browsers download rather than execute/render them
 /// in the application origin.
 pub(crate) fn content_disposition_value(file: &FileInfo) -> String {
-    let disposition = if file.mime_type.starts_with("image/") {
-        "inline"
-    } else {
-        "attachment"
+    // Only raster image formats accepted by upload validation may render
+    // inline. SVG and any other active/unknown document type must download as
+    // an attachment so it cannot execute in the application origin.
+    let disposition = match file.mime_type.as_str() {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => "inline",
+        _ => "attachment",
     };
     format!(
         "{}; filename=\"{}\"",
@@ -144,10 +146,32 @@ mod tests {
 
     #[test]
     fn images_are_served_inline() {
-        let file = sample_file("image/png", "photo.png");
+        for (mime, name) in [
+            ("image/png", "photo.png"),
+            ("image/jpeg", "photo.jpg"),
+            ("image/gif", "photo.gif"),
+            ("image/webp", "photo.webp"),
+        ] {
+            let file = sample_file(mime, name);
+            assert_eq!(
+                content_disposition_value(&file),
+                format!("inline; filename=\"{name}\"")
+            );
+        }
+    }
+
+    #[test]
+    fn active_or_unknown_image_types_are_served_as_attachments() {
+        let svg = sample_file("image/svg+xml", "vector.svg");
         assert_eq!(
-            content_disposition_value(&file),
-            "inline; filename=\"photo.png\""
+            content_disposition_value(&svg),
+            "attachment; filename=\"vector.svg\""
+        );
+
+        let unknown = sample_file("image/x-unknown", "blob.bin");
+        assert_eq!(
+            content_disposition_value(&unknown),
+            "attachment; filename=\"blob.bin\""
         );
     }
 

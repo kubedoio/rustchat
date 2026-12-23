@@ -373,6 +373,108 @@ async fn cross_org_user_lookups_are_scoped_out_and_indistinguishable_from_missin
 }
 
 #[tokio::test]
+async fn team_and_channel_member_search_only_matches_email_for_admins() {
+    let app = spawn_app().await;
+    let org = insert_org(&app, "Privacy Member Search Org").await;
+    let viewer = register_and_login(&app, org, "privacy_search_viewer", "member").await;
+    let target = register_and_login(&app, org, "privacy_search_target", "member").await;
+    let admin = register_and_login(&app, org, "privacy_search_admin", "system_admin").await;
+
+    let team_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO teams (id, org_id, name, display_name) VALUES ($1, $2, $3, $4)")
+        .bind(team_id)
+        .bind(org)
+        .bind("privacy-search-team")
+        .bind("Privacy Search Team")
+        .execute(&app.db_pool)
+        .await
+        .expect("create team");
+
+    let channel_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO channels (id, team_id, type, name, display_name) VALUES ($1, $2, 'public', $3, $4)",
+    )
+    .bind(channel_id)
+    .bind(team_id)
+    .bind("privacy-search-channel")
+    .bind("Privacy Search Channel")
+    .execute(&app.db_pool)
+    .await
+    .expect("create channel");
+
+    for account in [&viewer, &target, &admin] {
+        sqlx::query("INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)")
+            .bind(team_id)
+            .bind(account.id)
+            .execute(&app.db_pool)
+            .await
+            .expect("add team member");
+        sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
+            .bind(channel_id)
+            .bind(account.id)
+            .execute(&app.db_pool)
+            .await
+            .expect("add channel member");
+    }
+
+    async fn search(app: &common::TestApp, token: &str, body: Value) -> Vec<Value> {
+        let res = app
+            .api_client
+            .post(format!("{}/api/v4/users/search", app.address))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&body)
+            .send()
+            .await
+            .expect("search request");
+        assert_eq!(res.status(), StatusCode::OK);
+        res.json::<Value>()
+            .await
+            .expect("search json")
+            .as_array()
+            .expect("search array")
+            .clone()
+    }
+
+    for scope in [
+        json!({"term": target.email, "team_id": team_id}),
+        json!({"term": target.email, "in_channel_id": channel_id}),
+    ] {
+        let member_results = search(&app, &viewer.token, scope.clone()).await;
+        assert!(
+            !member_results
+                .iter()
+                .any(|u| u["id"] == encode_mm_id(target.id)),
+            "non-admin member search must not match hidden email: {member_results:?}"
+        );
+
+        let admin_results = search(&app, &admin.token, scope).await;
+        assert!(
+            admin_results
+                .iter()
+                .any(|u| { u["id"] == encode_mm_id(target.id) && u["email"] == target.email }),
+            "admin member search should match email: {admin_results:?}"
+        );
+    }
+
+    // Display name matching remains available to ordinary members.
+    sqlx::query("UPDATE users SET display_name = $1 WHERE id = $2")
+        .bind("Searchable Display Name")
+        .bind(target.id)
+        .execute(&app.db_pool)
+        .await
+        .expect("set display name");
+    let display_results = search(
+        &app,
+        &viewer.token,
+        json!({"term": "Searchable Display", "team_id": team_id}),
+    )
+    .await;
+    assert!(display_results
+        .iter()
+        .any(|u| u["id"] == encode_mm_id(target.id) && u["email"] == ""));
+}
+
+#[tokio::test]
 async fn guest_users_are_scoped_and_redacted() {
     let app = spawn_app().await;
     let org = insert_org(&app, "Privacy Guest Org").await;

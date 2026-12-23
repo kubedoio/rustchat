@@ -54,7 +54,7 @@ pub async fn autocomplete_users(
         }
 
         UserRepository::new(&state.db)
-            .search_channel_members(channel_id, &name, limit)
+            .search_channel_members(channel_id, &name, viewer.is_global_admin, limit)
             .await?
     } else if let Some(team_id) = query.in_team {
         let team_id = resolve_team_id(&state, &team_id).await?;
@@ -68,7 +68,7 @@ pub async fn autocomplete_users(
         }
 
         UserRepository::new(&state.db)
-            .search_team_members(team_id, &name, limit)
+            .search_team_members(team_id, &name, viewer.is_global_admin, limit)
             .await?
     } else {
         UserRepository::new(&state.db)
@@ -121,7 +121,7 @@ pub async fn search_users(
         }
 
         UserRepository::new(&state.db)
-            .search_channel_members(channel_id, &term, limit)
+            .search_channel_members(channel_id, &term, viewer.is_global_admin, limit)
             .await?
     } else if let Some(team_id) = input.team_id {
         let team_id = resolve_team_id(&state, &team_id).await?;
@@ -135,7 +135,7 @@ pub async fn search_users(
         }
 
         UserRepository::new(&state.db)
-            .search_team_members(team_id, &term, limit)
+            .search_team_members(team_id, &term, viewer.is_global_admin, limit)
             .await?
     } else {
         UserRepository::new(&state.db)

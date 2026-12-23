@@ -319,7 +319,7 @@ async fn get_user_status(
             auth.user_id,
             auth.org_id,
             id,
-            auth.has_permission(&permissions::ADMIN_FULL),
+            auth.has_permission(&permissions::SYSTEM_MANAGE),
         )
         .await?;
     if !visible {
@@ -486,7 +486,7 @@ async fn get_statuses_by_ids(
             auth.user_id,
             auth.org_id,
             &user_ids,
-            auth.has_permission(&permissions::ADMIN_FULL),
+            auth.has_permission(&permissions::SYSTEM_MANAGE),
         )
         .await?;
     let statuses = repo.get_presences_by_ids(&visible_ids).await?;

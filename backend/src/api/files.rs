@@ -293,7 +293,7 @@ async fn get_file(
         &state,
         &file,
         auth.user_id,
-        auth.has_permission(&permissions::ADMIN_FULL),
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
     )
     .await?;
 
@@ -316,7 +316,7 @@ async fn download_file(
         &state,
         &file,
         auth.user_id,
-        auth.has_permission(&permissions::ADMIN_FULL),
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
     )
     .await?;
 
@@ -405,7 +405,7 @@ async fn delete_file(
         .ok_or_else(|| AppError::FileNotFound)?;
 
     // Only uploader or admin can delete
-    if !auth.can_access_owned(file.uploader_id, &permissions::ADMIN_FULL) {
+    if !auth.can_access_owned(file.uploader_id, &permissions::SYSTEM_MANAGE) {
         return Err(AppError::Forbidden("Cannot delete this file".to_string()));
     }
 

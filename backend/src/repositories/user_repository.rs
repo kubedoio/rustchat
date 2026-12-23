@@ -220,10 +220,14 @@ impl<'a> UserRepository<'a> {
     }
 
     /// Search active team members by username/display name (ILIKE match).
+    ///
+    /// Email matching is only enabled for global administrators to avoid
+    /// exposing hidden email addresses to ordinary members.
     pub async fn search_team_members(
         &self,
         team_id: Uuid,
         query: &str,
+        include_email: bool,
         limit: i64,
     ) -> Result<Vec<User>, sqlx::Error> {
         let like = format!("%{}%", escape_like_pattern(query));
@@ -233,7 +237,11 @@ impl<'a> UserRepository<'a> {
             FROM users u
             JOIN team_members tm ON u.id = tm.user_id
             WHERE tm.team_id = $1
-              AND (u.username ILIKE $2 OR u.display_name ILIKE $2)
+              AND (
+                    u.username ILIKE $2
+                 OR u.display_name ILIKE $2
+                 OR ($4::bool AND u.email ILIKE $2)
+              )
               AND u.is_active = true
               AND u.deleted_at IS NULL
             ORDER BY u.username ASC
@@ -243,15 +251,20 @@ impl<'a> UserRepository<'a> {
         .bind(team_id)
         .bind(like)
         .bind(limit)
+        .bind(include_email)
         .fetch_all(self.pool)
         .await
     }
 
     /// Search active channel members by username/display name (ILIKE match).
+    ///
+    /// Email matching is only enabled for global administrators to avoid
+    /// exposing hidden email addresses to ordinary members.
     pub async fn search_channel_members(
         &self,
         channel_id: Uuid,
         query: &str,
+        include_email: bool,
         limit: i64,
     ) -> Result<Vec<User>, sqlx::Error> {
         let like = format!("%{}%", escape_like_pattern(query));
@@ -261,7 +274,11 @@ impl<'a> UserRepository<'a> {
             FROM users u
             JOIN channel_members cm ON u.id = cm.user_id
             WHERE cm.channel_id = $1
-              AND (u.username ILIKE $2 OR u.display_name ILIKE $2)
+              AND (
+                    u.username ILIKE $2
+                 OR u.display_name ILIKE $2
+                 OR ($4::bool AND u.email ILIKE $2)
+              )
               AND u.is_active = true
               AND u.deleted_at IS NULL
             ORDER BY u.username ASC
@@ -271,6 +288,7 @@ impl<'a> UserRepository<'a> {
         .bind(channel_id)
         .bind(like)
         .bind(limit)
+        .bind(include_email)
         .fetch_all(self.pool)
         .await
     }
