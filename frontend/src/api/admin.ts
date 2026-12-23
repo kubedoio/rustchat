@@ -223,7 +223,7 @@ export interface Permission {
 // SSO Configuration
 export interface SsoConfig {
   id: string
-  org_id: string
+  org_id: string | null
   provider_key: string
   provider_type: 'github' | 'google' | 'oidc' | 'saml'
   display_name: string | null

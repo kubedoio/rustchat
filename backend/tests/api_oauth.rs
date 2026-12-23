@@ -684,7 +684,7 @@ async fn test_oauth_callback_invalid_state_returns_error() {
 #[tokio::test]
 async fn test_admin_sso_crud_operations() {
     let app = spawn_app().await;
-    let (token, _org_id) = create_test_admin(&app).await;
+    let (token, org_id) = create_test_admin(&app).await;
 
     // Create
     let create_response = app
@@ -714,6 +714,7 @@ async fn test_admin_sso_crud_operations() {
     let config_id = created["id"].as_str().unwrap();
     assert_eq!(created["provider_key"], "my-oidc");
     assert_eq!(created["provider_type"], "oidc");
+    assert_eq!(created["org_id"], org_id.to_string());
     assert_eq!(created["issuer_url"], "https://auth.example.com");
     // Secret should NOT be returned
     assert!(!created.as_object().unwrap().contains_key("client_secret"));
@@ -1048,4 +1049,177 @@ async fn test_sso_list_includes_login_url() {
         .as_str()
         .unwrap()
         .contains("/oauth2/my-github/login"));
+}
+
+#[tokio::test]
+async fn test_sso_config_null_org_id_roundtrip_and_public_oauth() {
+    let app = spawn_app().await;
+
+    // Register a user without org_id, promote to system_admin with NULL org_id
+    let username = format!("nullorg_{}", &Uuid::new_v4().to_string()[..8]);
+    let email = format!("{}@test.com", username);
+    let password = "AdminPass123!";
+
+    let register_response = app
+        .api_client
+        .post(format!("{}/api/v1/auth/register", app.address))
+        .json(&json!({
+            "username": username,
+            "email": email,
+            "password": password,
+            "display_name": "Null Org Admin",
+            "org_id": null,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(register_response.status(), StatusCode::OK);
+
+    sqlx::query("UPDATE users SET role = 'system_admin', org_id = NULL WHERE email = $1")
+        .bind(&email)
+        .execute(&app.db_pool)
+        .await
+        .unwrap();
+
+    let login_response = app
+        .api_client
+        .post(format!("{}/api/v1/auth/login", app.address))
+        .json(&json!({"email": email, "password": password}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_response.status(), StatusCode::OK);
+    let login_body: serde_json::Value = login_response.json().await.unwrap();
+    assert!(login_body["user"]["org_id"].is_null());
+    let token = login_body["token"].as_str().unwrap();
+
+    let provider_key = format!("null-org-github-{}", &Uuid::new_v4().to_string()[..8]);
+    let create_payload = json!({
+        "provider_key": provider_key,
+        "provider_type": "github",
+        "display_name": "Null Org GitHub",
+        "client_id": "test-client-id",
+        "client_secret": "test-client-secret",
+        "is_active": true,
+        "auto_provision": true,
+    });
+
+    let create_response = app
+        .api_client
+        .post(format!("{}/api/v1/admin/sso", app.address))
+        .bearer_auth(token)
+        .json(&create_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_response.status(), StatusCode::OK);
+    let created: serde_json::Value = create_response.json().await.unwrap();
+    assert!(created["org_id"].is_null());
+    let config_id = created["id"].as_str().unwrap().to_string();
+
+    let list_response = app
+        .api_client
+        .get(format!("{}/api/v1/admin/sso", app.address))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_response.status(), StatusCode::OK);
+    let configs: Vec<serde_json::Value> = list_response.json().await.unwrap();
+    let listed = configs
+        .iter()
+        .find(|c| c["id"] == config_id)
+        .expect("created config should appear in list");
+    assert!(listed["org_id"].is_null());
+
+    let get_response = app
+        .api_client
+        .get(format!("{}/api/v1/admin/sso/{}", app.address, config_id))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_response.status(), StatusCode::OK);
+    let fetched: serde_json::Value = get_response.json().await.unwrap();
+    assert!(fetched["org_id"].is_null());
+
+    let update_response = app
+        .api_client
+        .put(format!("{}/api/v1/admin/sso/{}", app.address, config_id))
+        .bearer_auth(token)
+        .json(&json!({"display_name": "Updated Null Org GitHub"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update_response.status(), StatusCode::OK);
+    let updated: serde_json::Value = update_response.json().await.unwrap();
+    assert_eq!(updated["display_name"], "Updated Null Org GitHub");
+    assert!(updated["org_id"].is_null());
+
+    // Enable SSO globally so public providers endpoint queries active configs
+    let config_patch = app
+        .api_client
+        .patch(format!(
+            "{}/api/v1/admin/config/authentication",
+            app.address
+        ))
+        .bearer_auth(token)
+        .json(&json!({
+            "enable_email_password": true,
+            "enable_sso": true,
+            "require_sso": false,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(config_patch.status(), StatusCode::OK);
+
+    let providers_response = app
+        .api_client
+        .get(format!("{}/api/v1/oauth2/providers", app.address))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(providers_response.status(), StatusCode::OK);
+    let providers: Vec<serde_json::Value> = providers_response.json().await.unwrap();
+    assert!(providers.iter().any(|p| p["provider_key"] == provider_key));
+
+    let login_start = app
+        .api_client
+        .get(format!(
+            "{}/api/v1/oauth2/{}/login",
+            app.address, provider_key
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert!(login_start.status().is_redirection());
+    let location = login_start
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(location.starts_with("https://github.com/login/oauth/authorize"));
+    assert!(location.contains("client_id=test-client-id"));
+
+    // Duplicate provider_key must return 4xx validation, not 500 decode failure
+    let dup_response = app
+        .api_client
+        .post(format!("{}/api/v1/admin/sso", app.address))
+        .bearer_auth(token)
+        .json(&create_payload)
+        .send()
+        .await
+        .unwrap();
+    assert!(dup_response.status().is_client_error());
+
+    let delete_response = app
+        .api_client
+        .delete(format!("{}/api/v1/admin/sso/{}", app.address, config_id))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_response.status(), StatusCode::OK);
 }
