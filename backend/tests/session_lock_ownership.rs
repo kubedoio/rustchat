@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod common;
+
 use rustchat::jobs::realtime_replay_retention::REALTIME_REPLAY_RETENTION_LOCK_KEY;
 use rustchat::jobs::retention::RETENTION_WORKER_LOCK_KEY;
 use rustchat::jobs::session_lock::{
@@ -490,4 +492,33 @@ async fn dropping_outer_future_detaches_inner_task_holding_lock() {
     .expect("detached inner task unlocks after body completes within 3s");
     p1.close().await;
     p2.close().await;
+}
+
+#[tokio::test]
+async fn manual_keycloak_sync_conflicts_while_singleton_lock_held() {
+    let app = common::spawn_app().await;
+    let mut lock_conn = PgConnection::connect_with(&app.db_pool.connect_options())
+        .await
+        .unwrap();
+    let owns: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        .bind(KEYCLOAK_SYNC_LOCK_KEY)
+        .fetch_one(&mut lock_conn)
+        .await
+        .unwrap();
+    assert!(owns);
+
+    let err = timeout(
+        Duration::from_secs(3),
+        rustchat::services::keycloak_sync::run_full_sync(&app.state),
+    )
+    .await
+    .expect("run_full_sync must not block on held lock")
+    .expect_err("expected Conflict while lock held");
+    assert!(
+        matches!(err, rustchat::error::AppError::Conflict(_)),
+        "expected Conflict, got {err:?}"
+    );
+    lock_conn.close().await.unwrap();
+    app.state.shutdown.cancel();
+    app.db_pool.close().await;
 }
