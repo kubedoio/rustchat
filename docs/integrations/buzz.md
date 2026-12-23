@@ -133,11 +133,17 @@ RUSTCHAT_INTEGRATIONS_BUZZ_IN_FLIGHT_LEASE_SECS=300
 RUSTCHAT_INTEGRATIONS_BUZZ_BATCH_SIZE=20
 
 # Run the outbox dispatcher worker in this process (default: true).
-# Multi-instance deployments set this to false on every process except one
-# designated drainer — claims are FOR UPDATE SKIP LOCKED, so delivery is safe
-# with a single active drainer.
+# Without session-lock dispatcher coordination (#646): set false on every
+# node except one designated drainer. With #646 deployed: true is safe on
+# all nodes because each dispatch cycle takes one session lock.
 RUSTCHAT_INTEGRATIONS_BUZZ_RUN_DISPATCHER=true
 ```
+
+### Multi-node drainer ownership and leases
+
+`FOR UPDATE SKIP LOCKED` protects only the claim statement itself. Outcome updates (`delivered`, retry, dead-letter) are fenced on `status = 'in_flight'`, and lease timestamps are stamped for the whole claimed batch up front. On a build without PR #646, keep `RUSTCHAT_INTEGRATIONS_BUZZ_RUN_DISPATCHER=false` on every node except one designated drainer when Buzz is enabled on multiple nodes — concurrent drainers can reclaim and re-claim a slow batch row and have late outcomes overwrite the newer claim's state.
+
+With PR #646 deployed, each dispatch cycle (stale reclaim + claim + delivery) runs under one PostgreSQL session lock, so leaving `run_dispatcher=true` on all enabled nodes is mutually excluded with standby takeover on shutdown or lock loss. Keep `RUSTCHAT_INTEGRATIONS_BUZZ_IN_FLIGHT_LEASE_SECS` greater than `0` (default `300`): setting it to `0` disables stale reclaim, so rows left `in_flight` by a crash or cancelled shutdown cycle are never recovered automatically. Duplicate external submissions across an abrupt lock-session loss are bounded by Nostr relays deduplicating on the deterministic event ID (`created_at` comes from the outbox row).
 
 ## Admin API
 
