@@ -135,7 +135,13 @@ fn parse_trusted_host(entry: &str) -> Result<TrustedHost, String> {
 fn is_always_blocked(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()
+            v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                // Oracle Cloud and Alibaba Cloud metadata endpoints.
+                || v4 == std::net::Ipv4Addr::new(192, 0, 0, 192)
+                || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200)
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = embedded_ipv4(v6) {
@@ -146,6 +152,9 @@ fn is_always_blocked(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || s[0] & 0xffc0 == 0xfe80
                 || s == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+                // Local-use NAT64 and Teredo hide the IPv4 address they reach.
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001)
+                || (s[0] == 0x2001 && s[1] == 0)
         }
     }
 }
@@ -331,12 +340,20 @@ mod tests {
             "169.254.169.254",
             "[fd00:ec2::254]",
             "[64:ff9b::a9fe:a9fe]",
+            "[64:ff9b:1::a9fe:a9fe]",
+            "[2001:0:4136:e378::1]",
+            "192.0.0.192",
+            "100.100.100.200",
         ])
         .unwrap();
         for url in [
             "http://169.254.169.254/",
             "http://[fd00:ec2::254]/",
             "http://[64:ff9b::a9fe:a9fe]/",
+            "http://[64:ff9b:1::a9fe:a9fe]/",
+            "http://[2001:0:4136:e378::1]/",
+            "http://192.0.0.192/",
+            "http://100.100.100.200/",
         ] {
             assert_eq!(
                 guarded_client(url, &policy, T).await.err(),
@@ -363,21 +380,35 @@ mod tests {
     }
 
     /// Complements the clippy `disallowed-methods` guardrail, which cannot
-    /// match `Default` trait impls.
+    /// match `Default` trait impls. Best effort: it catches
+    /// `Client::default()`, `ClientBuilder::default()` and
+    /// `let x: reqwest::Client = Default::default()` on one line (ignoring
+    /// whitespace and `//` comments), not renamed imports or multi-line forms.
     #[test]
     fn no_default_constructed_reqwest_clients() {
-        fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
+        const PATTERNS: [&str; 4] = [
+            "Client::default(",
+            "ClientBuilder::default(",
+            ":reqwest::Client=Default::default(",
+            ":reqwest::ClientBuilder=Default::default(",
+        ];
+        let this_file = std::path::Path::new(file!())
+            .file_name()
+            .unwrap()
+            .to_owned();
+        fn walk(dir: &std::path::Path, this_file: &std::ffi::OsStr, hits: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    walk(&path, hits);
-                } else if path.extension().is_some_and(|e| e == "rs") {
+                    walk(&path, this_file, hits);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && path.file_name() != Some(this_file)
+                {
                     let src = std::fs::read_to_string(&path).unwrap();
                     for (i, line) in src.lines().enumerate() {
-                        if ["Client::default()", "ClientBuilder::default()"]
-                            .iter()
-                            .any(|p| line.contains(p) && !line.contains("\"Client"))
-                        {
+                        let code = line.split("//").next().unwrap_or("");
+                        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+                        if PATTERNS.iter().any(|p| code.contains(p)) {
                             hits.push(format!("{}:{}", path.display(), i + 1));
                         }
                     }
@@ -387,6 +418,7 @@ mod tests {
         let mut hits = Vec::new();
         walk(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &this_file,
             &mut hits,
         );
         assert!(
