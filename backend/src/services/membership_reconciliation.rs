@@ -6,13 +6,16 @@
 //! - Processing audit trail and cleanup
 
 use crate::api::AppState;
-use crate::error::ApiResult;
+use crate::error::{ApiResult, AppError};
+use crate::jobs::session_lock::{
+    run_session_locked, SessionLockOutcome, MEMBERSHIP_FULL_RECONCILIATION_LOCK_KEY,
+};
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{interval, MissedTickBehavior};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use super::membership_policies::{
@@ -98,7 +101,9 @@ impl ReconciliationWorker {
                 self.resync_team(team_id).await?;
             }
             ReconciliationTask::FullReconciliation => {
-                self.full_reconciliation().await?;
+                if let Err(e) = run_singleton_full_reconciliation(&self.state).await {
+                    warn!("Full reconciliation via queue failed: {}", e);
+                }
             }
         }
         Ok(())
@@ -445,11 +450,38 @@ pub fn spawn_reconciliation_worker_with_receiver(
     tokio::spawn(worker.run())
 }
 
-/// Spawn periodic reconciliation tasks
-pub fn spawn_periodic_reconciliation(
-    state: Arc<AppState>,
-    tx: async_channel::Sender<ReconciliationTask>,
-) -> tokio::task::JoinHandle<()> {
+/// Run a full reconciliation pass serialized by the cross-node advisory lock.
+///
+/// Membership rows go through idempotent `ON CONFLICT DO NOTHING` upserts and
+/// `apply_auto_membership_for_team_join`, but `auto_membership_policy_audit` rows
+/// are append-only per application attempt, and WebSocket broadcasts already in
+/// flight after lock loss are not fenced. Work-pool SQL sessions are terminated
+/// before local lock release on shutdown and monitor-detected loss; abrupt
+/// lock-session death releases the PG lock on session exit before detection
+/// (bounded overlap window).
+async fn run_singleton_full_reconciliation(
+    state: &AppState,
+) -> Result<SessionLockOutcome<()>, AppError> {
+    let base_state = state.clone();
+    run_session_locked(
+        &state.db,
+        MEMBERSHIP_FULL_RECONCILIATION_LOCK_KEY,
+        &state.shutdown,
+        move |db| {
+            let mut s = base_state;
+            s.db = db;
+            async move {
+                let (worker, _tx) = ReconciliationWorker::new(Arc::new(s));
+                worker.full_reconciliation().await
+            }
+        },
+    )
+    .await
+}
+
+/// Spawn periodic full reconciliation directly under the cluster-wide session
+/// lock (never enqueuing onto a node-local channel).
+pub fn spawn_periodic_reconciliation(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = interval(Duration::from_secs(3600)); // Hourly
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -460,8 +492,14 @@ pub fn spawn_periodic_reconciliation(
                 _ = state.shutdown.cancelled() => break,
                 _ = interval.tick() => {
                     debug!("Triggering periodic full reconciliation");
-                    if let Err(e) = tx.send(ReconciliationTask::FullReconciliation).await {
-                        error!("Failed to queue periodic reconciliation: {}", e);
+                    match run_singleton_full_reconciliation(&state).await
+                    {
+                        Ok(SessionLockOutcome::Completed(())) => {}
+                        Ok(SessionLockOutcome::NotOwner) => {
+                            debug!("Another node holds the full reconciliation lock");
+                        }
+                        Ok(SessionLockOutcome::Cancelled) => break,
+                        Err(e) => error!("Periodic full reconciliation failed: {}", e),
                     }
                 }
             }

@@ -120,12 +120,11 @@ pub fn spawn_application_workers(
         );
     supervisor.track("membership-reconciliation", reconciliation_handle);
 
-    // Periodic (hourly) full reconciliation.
-    if let Some(tx) = state.reconciliation_tx.clone() {
+    // Periodic (hourly) full reconciliation (runs directly under a cluster-wide session lock).
+    if state.reconciliation_tx.is_some() {
         let periodic_handle =
             crate::services::membership_reconciliation::spawn_periodic_reconciliation(
                 state.clone(),
-                tx,
             );
         supervisor.track("periodic-reconciliation", periodic_handle);
     }
