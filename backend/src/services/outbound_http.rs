@@ -383,7 +383,8 @@ mod tests {
     /// match `Default` trait impls. Best effort: it catches
     /// `Client::default()`, `ClientBuilder::default()` and
     /// `let x: reqwest::Client = Default::default()` on one line (ignoring
-    /// whitespace and `//` comments), not renamed imports or multi-line forms.
+    /// whitespace and comment-only lines), not renamed imports or multi-line
+    /// forms. This file is scanned up to its test module.
     #[test]
     fn no_default_constructed_reqwest_clients() {
         const PATTERNS: [&str; 4] = [
@@ -401,13 +402,18 @@ mod tests {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     walk(&path, this_file, hits);
-                } else if path.extension().is_some_and(|e| e == "rs")
-                    && path.file_name() != Some(this_file)
-                {
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let is_this_file = path.file_name() == Some(this_file);
                     let src = std::fs::read_to_string(&path).unwrap();
                     for (i, line) in src.lines().enumerate() {
-                        let code = line.split("//").next().unwrap_or("");
-                        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+                        let trimmed = line.trim_start();
+                        if is_this_file && trimmed.starts_with("#[cfg(test)]") {
+                            break;
+                        }
+                        if trimmed.starts_with("//") || trimmed.starts_with("/*") {
+                            continue;
+                        }
+                        let code: String = line.chars().filter(|c| !c.is_whitespace()).collect();
                         if PATTERNS.iter().any(|p| code.contains(p)) {
                             hits.push(format!("{}:{}", path.display(), i + 1));
                         }
