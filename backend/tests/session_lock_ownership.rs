@@ -109,6 +109,7 @@ fn lock_keys_are_distinct() {
         REALTIME_REPLAY_RETENTION_LOCK_KEY,
         RETENTION_WORKER_LOCK_KEY,
         UPLOAD_CLEANUP_LOCK_KEY,
+        rustchat::services::unread_dirty_reconcile::UNREAD_RECONCILER_LOCK_KEY,
     ];
     for (i, a) in keys.iter().enumerate() {
         assert!(!keys[i + 1..].contains(a), "duplicate lock key {a:#x}");
