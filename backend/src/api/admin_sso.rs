@@ -365,6 +365,10 @@ pub async fn test_sso_config(
 
 /// Test GitHub OAuth configuration
 async fn test_github_config(config: &SsoConfig) -> ApiResult<Json<SsoTestResult>> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "fixed GitHub API URL; SSO testing is system-admin only"
+    )]
     let client = reqwest::Client::new();
     let retry_config = RetryConfig {
         max_attempts: 3,

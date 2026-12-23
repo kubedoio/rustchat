@@ -1,0 +1,16 @@
+# Outbound HTTP guardrail (SSRF).
+#
+# Building a reqwest client directly gives you redirects, system proxies and
+# no address checks. For any URL a user, tenant admin or remote server can
+# influence, use `crate::services::outbound_http::guarded_client` instead.
+#
+# Where the destination is genuinely fixed or operator-configured (vendor API
+# constants, env/config-file URLs, system-admin-only settings), annotate the
+# call with `#[allow(clippy::disallowed_methods, reason = "...")]` stating why
+# the URL is trusted. Reviewers should challenge every new `allow`.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "use services::outbound_http::guarded_client for user-influenced URLs, or #[allow] with a reason (see clippy.toml)" },
+    { path = "reqwest::Client::builder", reason = "use services::outbound_http::guarded_client for user-influenced URLs, or #[allow] with a reason (see clippy.toml)" },
+    { path = "reqwest::ClientBuilder::new", reason = "use services::outbound_http::guarded_client for user-influenced URLs, or #[allow] with a reason (see clippy.toml)" },
+    { path = "reqwest::get", reason = "use services::outbound_http::guarded_client for user-influenced URLs, or #[allow] with a reason (see clippy.toml)" },
+]

@@ -12,6 +12,18 @@ Coding conventions for RustChat.
 - All code must pass: `cargo clippy --all-targets --all-features -- -D warnings`
 - Fix all warnings before PR
 
+### Outbound HTTP
+
+- Do not construct `reqwest::Client` directly in `backend/src`; clippy denies it
+  (`backend/clippy.toml`).
+- If the URL can be influenced by a user, tenant admin or remote server, use
+  `services::outbound_http::guarded_client`, which blocks internal addresses,
+  pins DNS and does not follow redirects.
+- If the URL is a fixed vendor endpoint or comes from operator configuration,
+  add `#[allow(clippy::disallowed_methods, reason = "...")]` that says why.
+- Do not put upstream response bodies or `e.to_string()` from outbound calls in
+  API error responses; log them instead.
+
 ### Naming Conventions
 
 | Item | Convention | Example |

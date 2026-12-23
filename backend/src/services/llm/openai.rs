@@ -33,6 +33,10 @@ impl OpenAiProvider {
     }
 
     /// Create a provider with a custom base URL (for Azure, proxies, etc.).
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "base URL must be operator-configured; never pass tenant input here"
+    )]
     pub fn with_base_url(
         api_key: impl Into<String>,
         base_url: impl Into<String>,

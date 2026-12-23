@@ -14,6 +14,7 @@ pub struct WebSearchTool {
 }
 
 impl WebSearchTool {
+    #[allow(clippy::disallowed_methods, reason = "fixed Tavily API URL")]
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
             client: reqwest::Client::new(),

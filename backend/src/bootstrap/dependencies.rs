@@ -52,6 +52,10 @@ impl AppDependencies {
     /// Database, Redis, S3, and the WebSocket hub are supplied by the caller
     /// (they are owned by [`BootstrapInputs`]); this function constructs the
     /// remaining shared state exactly once.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "shared client for operator-configured endpoints (e.g. Keycloak admin URL from env); never use it for user-supplied URLs"
+    )]
     pub fn build(inputs: &BootstrapInputs) -> Self {
         let calls = build_calls_runtime(&inputs.config, inputs.redis.clone());
 
