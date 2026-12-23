@@ -10,11 +10,12 @@ use chrono::Utc;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use tokio::time::{interval, MissedTickBehavior};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
+use crate::jobs::session_lock::{run_session_locked, SessionLockOutcome, KEYCLOAK_SYNC_LOCK_KEY};
 use crate::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 
 const GROUP_SOURCE_KEYCLOAK: &str = "plugin_keycloak";
@@ -81,8 +82,23 @@ pub fn spawn_periodic_keycloak_sync(state: Arc<AppState>) -> tokio::task::JoinHa
                         continue;
                     }
 
-                    if let Err(err) = run_full_sync(&state).await {
-                        warn!(error = %err, "Periodic Keycloak sync failed");
+                    let base_state = (*state).clone();
+                    let run = move |db| {
+                        let mut s = base_state;
+                        s.db = db;
+                        async move { run_full_sync_inner(&s).await }
+                    };
+                    match run_session_locked(&state.db, KEYCLOAK_SYNC_LOCK_KEY, &state.shutdown, run)
+                        .await
+                    {
+                        Ok(SessionLockOutcome::Completed(_)) => {}
+                        Ok(SessionLockOutcome::NotOwner) => {
+                            debug!("Another node holds the Keycloak sync lock");
+                        }
+                        Ok(SessionLockOutcome::Cancelled) => break,
+                        Err(err) => {
+                            warn!(error = %err, "Periodic Keycloak sync failed");
+                        }
                     }
                 }
             }
@@ -90,7 +106,36 @@ pub fn spawn_periodic_keycloak_sync(state: Arc<AppState>) -> tokio::task::JoinHa
     })
 }
 
+/// Run a full sync under the cross-node `KEYCLOAK_SYNC_LOCK_KEY` session lock
+/// (used by manual admin callers; checked before any Keycloak API call).
+///
+/// Retry semantics after interruption: group upserts and `sync_group_members`
+/// use `ON CONFLICT DO NOTHING` / `DO UPDATE` and `DELETE ... RETURNING`, so
+/// per-group membership DB changes converge on retry; group deactivation is
+/// soft-delete-last so an interrupted deactivation re-runs next cycle. However,
+/// an abort after a DB commit before/during WS broadcasts can lose member or
+/// syncable WS change events until clients resync/refetch, and external HTTP
+/// calls or WS events already sent are not fenced by the advisory lock.
 pub async fn run_full_sync(state: &AppState) -> ApiResult<KeycloakSyncReport> {
+    let base_state = (*state).clone();
+    let run = move |db| {
+        let mut s = base_state;
+        s.db = db;
+        async move { run_full_sync_inner(&s).await }
+    };
+    match run_session_locked(&state.db, KEYCLOAK_SYNC_LOCK_KEY, &state.shutdown, run).await {
+        Ok(SessionLockOutcome::Completed(report)) => Ok(report),
+        Ok(SessionLockOutcome::NotOwner) => Err(AppError::Conflict(
+            "Keycloak sync is already running".into(),
+        )),
+        Ok(SessionLockOutcome::Cancelled) => Err(AppError::ServiceUnavailable(
+            "Keycloak sync cancelled by shutdown".into(),
+        )),
+        Err(err) => Err(err),
+    }
+}
+
+async fn run_full_sync_inner(state: &AppState) -> ApiResult<KeycloakSyncReport> {
     validate_sync_config(state)?;
 
     let token = fetch_admin_token(state).await?;
