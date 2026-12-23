@@ -130,18 +130,24 @@ pub async fn get_profiles_in_group_channels(
     .fetch_all(&state.db)
     .await?;
 
+    let viewer = super::utils::viewer_for(&auth);
     // Group by channel_id
     let mut result: std::collections::HashMap<String, Vec<mm::User>> =
         std::collections::HashMap::new();
     for (channel_id, user_id, username, email, display_name, _avatar_url, _is_active) in rows {
+        let can_see_private = viewer.is_global_admin || viewer.viewer_id == user_id;
         let mm_user = mm::User {
             id: encode_mm_id(user_id),
             username,
-            email,
+            email: if can_see_private {
+                email
+            } else {
+                String::new()
+            },
             nickname: display_name.clone().unwrap_or_default(),
             first_name: display_name.unwrap_or_default(),
             last_name: "".to_string(),
-            email_verified: true,
+            email_verified: can_see_private,
             auth_service: "".to_string(),
             roles: "system_user".to_string(),
             locale: "en".to_string(),
@@ -233,7 +239,7 @@ pub async fn get_user_channel_members(
         }
     }
 
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let rows: Vec<UserChannelMemberCompatRow> = sqlx::query_as(
         r#"
         SELECT

@@ -588,6 +588,65 @@ impl<'a> GroupRepository<'a> {
         .await
     }
 
+    /// Resolve the user IDs authorized to receive `received_group` events:
+    /// group members (when the group is live), global system administrators,
+    /// and admins/owners of teams linked to the group or to its linked
+    /// channels. Deleted groups fall back to administrators only.
+    pub async fn list_group_event_recipient_ids(
+        &self,
+        group_id: Uuid,
+        include_members: bool,
+    ) -> Result<Vec<Uuid>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"
+            SELECT DISTINCT user_id
+            FROM (
+                SELECT gm.user_id
+                FROM group_members gm
+                WHERE $2
+                  AND gm.group_id = $1
+                UNION
+                SELECT u.id
+                FROM users u
+                WHERE u.is_active = true
+                  AND u.deleted_at IS NULL
+                  AND u.role ~ '(^|[[:space:],])system_admin([[:space:],]|$)'
+                UNION
+                SELECT tm.user_id
+                FROM group_syncables gs
+                JOIN team_members tm
+                  ON gs.syncable_type = 'team'
+                 AND tm.team_id = gs.syncable_id
+                WHERE gs.group_id = $1
+                  AND gs.delete_at IS NULL
+                  AND tm.role IN ('admin', 'owner', 'team_admin')
+                UNION
+                SELECT tm.user_id
+                FROM group_syncables gs
+                JOIN channels c ON c.id = gs.syncable_id
+                JOIN team_members tm ON tm.team_id = c.team_id
+                WHERE gs.group_id = $1
+                  AND gs.syncable_type = 'channel'
+                  AND gs.delete_at IS NULL
+                  AND tm.role IN ('admin', 'owner', 'team_admin')
+                UNION
+                SELECT cm.user_id
+                FROM group_syncables gs
+                JOIN channel_members cm
+                  ON gs.syncable_type = 'channel'
+                 AND cm.channel_id = gs.syncable_id
+                WHERE gs.group_id = $1
+                  AND gs.delete_at IS NULL
+                  AND cm.role IN ('admin', 'channel_admin')
+            ) recipients
+            "#,
+        )
+        .bind(group_id)
+        .bind(include_members)
+        .fetch_all(self.pool)
+        .await
+    }
+
     pub async fn count_group_members(&self, group_id: Uuid) -> Result<i64, sqlx::Error> {
         sqlx::query_scalar("SELECT COUNT(*) FROM group_members WHERE group_id = $1")
             .bind(group_id)

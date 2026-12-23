@@ -764,18 +764,20 @@ docker compose -f docker-compose.prod.yml exec -T redis \
 
 Retention cleanup removes expired posts and file records from the database and now also deletes the corresponding objects from S3-compatible storage.
 
-An optional orphan scanner can periodically scan S3 for objects that have no matching row in the `files` table and delete them. Enable it when you want S3 storage to remain consistent with the database.
+An optional orphan scanner can periodically scan S3 for objects that have no matching row in the `files` table and delete them.
+
+**Keep the orphan scanner disabled (`RUSTCHAT_RETENTION_ORPHAN_SCAN_ENABLED=false`, the default) until upload reservation exists.** Upload paths write the S3 object before committing the `files` row (and, in the v4 upload paths, image variants before that insert; in v1, thumbnails upload asynchronously after the row insert). The scanner takes a session advisory lock for single-pass ownership and checks `last_modified` against `RUSTCHAT_RETENTION_ORPHAN_SCAN_MIN_AGE_SECONDS` (default 300s), but that age filter is a grace heuristic, not a proven upper bound on upload-to-commit latency: a stalled upload older than the cutoff can have its object deleted before its `files` row commits.
 
 Configuration variables (set in `.env`):
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `RUSTCHAT_RETENTION_ORPHAN_SCAN_ENABLED` | `false` | Enable the orphan scanner |
+| `RUSTCHAT_RETENTION_ORPHAN_SCAN_ENABLED` | `false` | Enable the orphan scanner (unqualified — keep `false` until upload reservation exists) |
 | `RUSTCHAT_RETENTION_ORPHAN_SCAN_INTERVAL_HOURS` | `24` | Hours between scans |
 | `RUSTCHAT_RETENTION_ORPHAN_SCAN_PAGE_SIZE` | `1000` | S3 keys listed per page |
 | `RUSTCHAT_RETENTION_ORPHAN_SCAN_PAGE_DELAY_MS` | `100` | Delay between pages (milliseconds) |
 
-Enable the scanner:
+If you deliberately accept that residual on a test/non-critical deployment, enable it only after reviewing the risk above:
 
 ```bash
 RUSTCHAT_RETENTION_ORPHAN_SCAN_ENABLED=true

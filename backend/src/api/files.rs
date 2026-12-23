@@ -15,6 +15,9 @@ use std::io::Cursor;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
+use super::file_access::{
+    check_file_access, check_file_download_access, content_disposition_value,
+};
 use super::AppState;
 use crate::auth::policy::permissions;
 use crate::auth::AuthUser;
@@ -23,32 +26,12 @@ use crate::middleware::rate_limit::upload_ip_rate_limit;
 use crate::models::{FileInfo, FileUploadResponse};
 use crate::repositories::{ChannelRepository, FileRepository};
 
-/// Verify the requesting user can access a file (must be member of the file's channel).
-/// Files without a channel_id (e.g. profile photos) are accessible to any authenticated user.
-async fn check_file_access(state: &AppState, file: &FileInfo, user_id: Uuid) -> ApiResult<()> {
-    let Some(channel_id) = file.channel_id else {
-        return Ok(());
-    };
-    let repo = ChannelRepository::new(&state.db);
-    let is_member = repo.is_channel_member(channel_id, user_id).await?;
-    if !is_member {
-        return Err(AppError::Forbidden(
-            "You do not have access to this file".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 /// Verify the requesting user can associate an upload with the target channel.
 async fn check_upload_channel_access(
     state: &AppState,
-    channel_id: Option<Uuid>,
+    channel_id: Uuid,
     user_id: Uuid,
 ) -> ApiResult<()> {
-    let Some(channel_id) = channel_id else {
-        return Ok(());
-    };
-
     let repo = ChannelRepository::new(&state.db);
     let is_member = repo.is_channel_member(channel_id, user_id).await?;
     if !is_member {
@@ -62,17 +45,6 @@ async fn check_upload_channel_access(
 
 fn native_file_content_url(file_id: Uuid) -> String {
     format!("/api/v1/files/{file_id}/content")
-}
-
-fn content_disposition_filename(filename: &str) -> String {
-    filename
-        .chars()
-        .map(|ch| match ch {
-            '"' | '\\' | ';' => '_',
-            ch if ch.is_control() => '_',
-            ch => ch,
-        })
-        .collect()
 }
 
 /// Build files routes
@@ -101,7 +73,10 @@ async fn upload_file(
     Query(query): Query<UploadQuery>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<FileUploadResponse>> {
-    check_upload_channel_access(&state, query.channel_id, auth.user_id).await?;
+    let channel_id = query
+        .channel_id
+        .ok_or_else(|| AppError::BadRequest("channel_id is required".to_string()))?;
+    check_upload_channel_access(&state, channel_id, auth.user_id).await?;
 
     struct TempFile(std::path::PathBuf);
     impl Drop for TempFile {
@@ -199,7 +174,7 @@ async fn upload_file(
         .create_simple(
             file_id,
             auth.user_id,
-            query.channel_id,
+            Some(channel_id),
             &filename,
             &key,
             &content_type,
@@ -314,7 +289,13 @@ async fn get_file(
         .await?
         .ok_or_else(|| AppError::FileNotFound)?;
 
-    check_file_access(&state, &file, auth.user_id).await?;
+    check_file_access(
+        &state,
+        &file,
+        auth.user_id,
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
+    )
+    .await?;
 
     Ok(Json(file))
 }
@@ -331,7 +312,13 @@ async fn download_file(
         .await?
         .ok_or_else(|| AppError::FileNotFound)?;
 
-    check_file_access(&state, &file, auth.user_id).await?;
+    check_file_access(
+        &state,
+        &file,
+        auth.user_id,
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
+    )
+    .await?;
 
     Ok(Json(serde_json::json!({
         "url": native_file_content_url(file.id),
@@ -352,20 +339,13 @@ async fn download_file_content(
         .await?
         .ok_or_else(|| AppError::FileNotFound)?;
 
-    if let Err(e) = check_file_access(&state, &file, auth.user_id).await {
-        if matches!(e, AppError::Forbidden(_)) {
-            let _ = crate::services::audit::audit(
-                &state.db,
-                Some(auth.user_id),
-                crate::services::audit::AuditAction::FileDownloadDenied,
-                "file",
-                Some(id),
-                serde_json::json!({ "file_name": file.name }),
-            )
-            .await;
-        }
-        return Err(e);
-    }
+    check_file_download_access(
+        &state,
+        &file,
+        auth.user_id,
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
+    )
+    .await?;
 
     let stream = state.s3_client.download_stream(&file.key).await?;
 
@@ -389,10 +369,7 @@ async fn download_file_content(
             (header::CONTENT_TYPE, file.mime_type.to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!(
-                    "inline; filename=\"{}\"",
-                    content_disposition_filename(&file.name)
-                ),
+                content_disposition_value(&file),
             ),
             (
                 header::CACHE_CONTROL,
@@ -428,7 +405,7 @@ async fn delete_file(
         .ok_or_else(|| AppError::FileNotFound)?;
 
     // Only uploader or admin can delete
-    if !auth.can_access_owned(file.uploader_id, &permissions::ADMIN_FULL) {
+    if !auth.can_access_owned(file.uploader_id, &permissions::SYSTEM_MANAGE) {
         return Err(AppError::Forbidden("Cannot delete this file".to_string()));
     }
 

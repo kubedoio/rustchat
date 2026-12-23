@@ -39,6 +39,8 @@ pub(crate) const OAUTH_STATE_PREFIX: &str = "rustchat:oauth:state:";
 pub(crate) const OAUTH_STATE_TTL_SECONDS: u64 = 300; // 5 minutes
 pub(crate) const OAUTH_EXCHANGE_COOKIE: &str = "RCOAUTHCODE";
 pub(crate) const OAUTH_EXCHANGE_COOKIE_MAX_AGE_SECONDS: u64 = 120;
+pub(crate) const OAUTH_BINDING_COOKIE: &str = "RCOAUTHSTATE";
+pub(crate) const OAUTH_BINDING_COOKIE_PATH: &str = "/api/v1/oauth2";
 pub(crate) const DEFAULT_OAUTH_REDIRECT_PATH: &str = "/";
 pub(crate) const DEFAULT_APP_CUSTOM_URL_SCHEMES: [&str; 2] = ["mmauth://", "mmauthbeta://"];
 
@@ -53,6 +55,11 @@ pub(crate) struct OAuthStatePayload {
     pub(crate) provider_key: String,
     pub(crate) redirect_after: String,
     pub(crate) created_at: i64,
+    /// SHA-256 hash of the high-entropy secret stored in the initiating
+    /// browser's HttpOnly binding cookie. Web flows require a matching cookie;
+    /// mobile flows instead require the mobile SSO state/PKCE challenge.
+    #[serde(default)]
+    pub(crate) browser_binding_hash: Option<String>,
     // OIDC-specific fields
     pub(crate) nonce: Option<String>,
     // PKCE

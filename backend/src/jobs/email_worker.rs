@@ -179,6 +179,7 @@ impl EmailWorker {
                 Err(WorkerError::QuietHours) => {
                     stats.quiet_hours_delayed += 1;
                 }
+                Err(WorkerError::StaleOutcome) => {}
                 Err(e) => {
                     error!("Failed to process email: {}", e);
                     stats.failed += 1;
@@ -271,7 +272,9 @@ impl EmailWorker {
         {
             Ok(provider_and_settings) => provider_and_settings,
             Err(e) => {
-                self.handle_delivery_error(&email, &e.to_string()).await?;
+                if !self.handle_delivery_error(&email, &e.to_string()).await? {
+                    return Err(WorkerError::StaleOutcome);
+                }
                 return Err(e);
             }
         };
@@ -296,12 +299,16 @@ impl EmailWorker {
             Ok(result) => {
                 // Success. Deliberately do not log the recipient or payload:
                 // outbox payloads may contain message content and links.
-                self.mark_sent(email.id, &result.server_response).await?;
+                if !self.mark_sent(&email, &result.server_response).await? {
+                    return Err(WorkerError::StaleOutcome);
+                }
                 info!("Email sent: id={}", email.id);
                 Ok(())
             }
             Err(e) => {
-                self.handle_delivery_error(&email, &e.to_string()).await?;
+                if !self.handle_delivery_error(&email, &e.to_string()).await? {
+                    return Err(WorkerError::StaleOutcome);
+                }
                 Err(WorkerError::Provider(e.to_string()))
             }
         }
@@ -311,37 +318,48 @@ impl EmailWorker {
         &self,
         email: &EmailOutbox,
         error_msg: &str,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<bool, sqlx::Error> {
         let error_category = classify_error(error_msg);
 
         // Check if we should retry
-        if email.attempt_count < email.max_attempts.min(self.config.max_retries) {
+        let applied = if email.attempt_count < email.max_attempts.min(self.config.max_retries) {
             let next_attempt = calculate_backoff(
                 email.attempt_count,
                 self.config.retry_base_delay_secs,
                 self.config.retry_max_delay_secs,
             );
 
-            self.schedule_retry(email.id, &error_category, error_msg, next_attempt)
-                .await?;
-            warn!(
-                "Email failed, scheduled retry: id={}, attempt={}/{}, next_attempt={}",
-                email.id,
-                email.attempt_count + 1,
-                email.max_attempts,
-                next_attempt
-            );
+            if self
+                .schedule_retry(email, &error_category, error_msg, next_attempt)
+                .await?
+            {
+                warn!(
+                    "Email failed, scheduled retry: id={}, attempt={}/{}, next_attempt={}",
+                    email.id,
+                    email.attempt_count + 1,
+                    email.max_attempts,
+                    next_attempt
+                );
+                true
+            } else {
+                debug!("Ignoring stale email retry outcome: id={}", email.id);
+                false
+            }
         } else {
             // Max retries exceeded
-            self.mark_failed(email.id, &error_category, error_msg)
-                .await?;
-            error!(
-                "Email failed permanently: id={}, attempts={}, error={}",
-                email.id, email.attempt_count, error_msg
-            );
-        }
+            if self.mark_failed(email, &error_category, error_msg).await? {
+                error!(
+                    "Email failed permanently: id={}, attempts={}, error={}",
+                    email.id, email.attempt_count, error_msg
+                );
+                true
+            } else {
+                debug!("Ignoring stale email failed outcome: id={}", email.id);
+                false
+            }
+        };
 
-        Ok(())
+        Ok(applied)
     }
 
     /// Get or create a mail provider
@@ -469,40 +487,47 @@ impl EmailWorker {
         Ok(None)
     }
 
-    /// Mark email as sent
-    async fn mark_sent(&self, id: Uuid, _server_response: &str) -> Result<(), sqlx::Error> {
+    /// Mark email as sent, only if this worker still holds the claim lease.
+    pub async fn mark_sent(
+        &self,
+        email: &EmailOutbox,
+        _server_response: &str,
+    ) -> Result<bool, sqlx::Error> {
         let now = Utc::now();
 
-        sqlx::query(
+        let result = sqlx::query(
             r#"
             UPDATE email_outbox SET
                 status = 'sent',
                 sent_at = $2,
                 updated_at = NOW()
-            WHERE id = $1
+            WHERE id = $1 AND status = 'sending' AND updated_at = $3
             "#,
         )
-        .bind(id)
+        .bind(email.id)
         .bind(now)
+        .bind(email.updated_at)
         .execute(&self.db)
         .await?;
 
-        // Record event
-        self.record_event(id, EmailEventType::Sent, None, None)
-            .await?;
-
-        Ok(())
+        if result.rows_affected() == 1 {
+            self.record_event(email.id, EmailEventType::Sent, None, None)
+                .await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
-    /// Schedule a retry
-    async fn schedule_retry(
+    /// Schedule a retry, only if this worker still holds the claim lease.
+    pub async fn schedule_retry(
         &self,
-        id: Uuid,
+        email: &EmailOutbox,
         error_category: &str,
         error_message: &str,
         next_attempt: chrono::DateTime<Utc>,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
             r#"
             UPDATE email_outbox SET
                 status = 'queued',
@@ -511,61 +536,67 @@ impl EmailWorker {
                 last_error_category = $3,
                 last_error_message = $4,
                 updated_at = NOW()
-            WHERE id = $1
+            WHERE id = $1 AND status = 'sending' AND updated_at = $5
             "#,
         )
-        .bind(id)
+        .bind(email.id)
         .bind(next_attempt)
         .bind(error_category)
         .bind(error_message)
+        .bind(email.updated_at)
         .execute(&self.db)
         .await?;
 
-        // Record failure event
-        self.record_event(
-            id,
-            EmailEventType::Failed,
-            Some(error_category),
-            Some(error_message),
-        )
-        .await?;
-
-        Ok(())
+        if result.rows_affected() == 1 {
+            self.record_event(
+                email.id,
+                EmailEventType::Failed,
+                Some(error_category),
+                Some(error_message),
+            )
+            .await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
-    /// Mark email as permanently failed
-    async fn mark_failed(
+    /// Mark email as permanently failed, only if this worker still holds the claim lease.
+    pub async fn mark_failed(
         &self,
-        id: Uuid,
+        email: &EmailOutbox,
         error_category: &str,
         error_message: &str,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
             r#"
             UPDATE email_outbox SET
                 status = 'failed',
                 last_error_category = $2,
                 last_error_message = $3,
                 updated_at = NOW()
-            WHERE id = $1
+            WHERE id = $1 AND status = 'sending' AND updated_at = $4
             "#,
         )
-        .bind(id)
+        .bind(email.id)
         .bind(error_category)
         .bind(error_message)
+        .bind(email.updated_at)
         .execute(&self.db)
         .await?;
 
-        // Record failure event
-        self.record_event(
-            id,
-            EmailEventType::Failed,
-            Some(error_category),
-            Some(error_message),
-        )
-        .await?;
-
-        Ok(())
+        if result.rows_affected() == 1 {
+            self.record_event(
+                email.id,
+                EmailEventType::Failed,
+                Some(error_category),
+                Some(error_message),
+            )
+            .await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Record an email event
@@ -656,6 +687,7 @@ enum WorkerError {
     Provider(String),
     RateLimited,
     QuietHours,
+    StaleOutcome,
 }
 
 impl From<sqlx::Error> for WorkerError {
@@ -672,6 +704,7 @@ impl std::fmt::Display for WorkerError {
             WorkerError::Provider(msg) => write!(f, "Provider error: {}", msg),
             WorkerError::RateLimited => write!(f, "Rate limited"),
             WorkerError::QuietHours => write!(f, "In quiet hours"),
+            WorkerError::StaleOutcome => write!(f, "stale email claim outcome ignored"),
         }
     }
 }

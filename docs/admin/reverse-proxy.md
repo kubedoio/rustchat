@@ -45,7 +45,12 @@ server {
     ssl_certificate /path/to/cert.pem;
     ssl_certificate_key /path/to/key.pem;
     
-    # Security headers
+    # Security headers. The shipped frontend nginx already sends enforcing
+    # CSP and browser-hardening headers on static SPA responses; keep these
+    # edge headers aligned and never strip them. Proxied API responses keep
+    # the headers set by the backend middleware.
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-XSS-Protection "1; mode=block" always;
@@ -172,6 +177,29 @@ chat.example.com {
 
 If Caddy runs as a container on the Compose network, use
 `reverse_proxy frontend:8080` instead.
+
+## Security Headers and CSP
+
+`frontend/nginx.conf` serves `/`, SPA deep links, `/index.html`, and `/assets/`
+with an enforcing `Content-Security-Policy` that includes
+`frame-ancestors 'self'`, plus `X-Frame-Options: SAMEORIGIN`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy`,
+`Permissions-Policy`, and `Strict-Transport-Security`. If your outer reverse
+proxy adds headers, do not overwrite or remove the upstream CSP/framing
+headers; API paths are proxied to the backend, which sets its own stricter API
+headers.
+
+When changing the SPA policy, update `frontend/nginx.conf` and the deployment
+documentation together. The current allowances are Cloudflare Turnstile
+(`script-src https://challenges.cloudflare.com`), call embeds (`frame-src
+https:`), WebSocket/HTTPS connections (`connect-src`), and `data:`/`blob:`
+media. Re-test login, calls, WebSockets, and media after any policy change.
+
+```bash
+curl -fsSI https://chat.example.com/ | grep -Ei \
+  'content-security-policy|x-frame-options|x-content-type-options|referrer-policy|permissions-policy|strict-transport-security'
+curl -fsSI https://chat.example.com/assets/app.js | grep -Ei 'content-security-policy|x-frame-options|x-content-type-options'
+```
 
 ## WebSocket Considerations
 

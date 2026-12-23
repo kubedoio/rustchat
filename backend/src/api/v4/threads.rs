@@ -24,6 +24,7 @@ use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::{
     id::{encode_mm_id, parse_mm_or_uuid},
+    mappers::MmUserViewer,
     models as mm,
 };
 use crate::repositories::{PostRepository, TeamRepository, UserRepository};
@@ -162,7 +163,12 @@ pub(super) async fn thread_participants(
         .await?;
     let users_by_id: HashMap<Uuid, mm::User> = users
         .into_iter()
-        .map(|user| (user.id, sanitize_participant(user.into())))
+        .map(|user| {
+            (
+                user.id,
+                sanitize_participant(MmUserViewer::redacted().map_user(user)),
+            )
+        })
         .collect();
 
     Ok(grouped
@@ -184,7 +190,7 @@ pub async fn get_threads_internal(
     Path(path): Path<ThreadsPath>,
     Query(query): Query<ThreadsQuery>,
 ) -> ApiResult<Json<mm::ThreadResponse>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
 
     let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
 
@@ -256,7 +262,7 @@ pub async fn get_all_threads_internal(
     Path(path): Path<ThreadsAllPath>,
     Query(query): Query<ThreadsQuery>,
 ) -> ApiResult<Json<mm::ThreadResponse>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
 
     let per_page = query.per_page.min(100);
     let offset = query.page * per_page;
@@ -315,7 +321,7 @@ pub async fn get_thread_internal(
     auth: MmAuthUser,
     Path(path): Path<ThreadPath>,
 ) -> ApiResult<Json<mm::Thread>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
     let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
     let thread_id = parse_mm_or_uuid(&path.thread_id).ok_or_else(|| AppError::InvalidThreadId)?;
 
@@ -363,7 +369,7 @@ pub async fn mark_thread_read_internal(
     auth: MmAuthUser,
     Path(path): Path<ThreadReadPath>,
 ) -> ApiResult<Json<mm::Thread>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
     let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
     let thread_id = parse_mm_or_uuid(&path.thread_id).ok_or_else(|| AppError::InvalidThreadId)?;
 
@@ -393,7 +399,7 @@ pub async fn mark_all_read_internal(
     auth: MmAuthUser,
     Path(path): Path<ThreadsPath>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
     let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
 
     let team_repo = TeamRepository::new(&state.db);
@@ -422,7 +428,7 @@ pub async fn get_thread_mention_counts(
     auth: MmAuthUser,
     Path(path): Path<ThreadsPath>,
 ) -> ApiResult<Json<std::collections::HashMap<String, i64>>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
     let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
 
     let repo = PostRepository::new(state.db.clone());
@@ -444,7 +450,7 @@ pub async fn follow_thread_internal(
     auth: MmAuthUser,
     Path(path): Path<ThreadPath>,
 ) -> ApiResult<Json<mm::Thread>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
     let thread_id = parse_mm_or_uuid(&path.thread_id).ok_or_else(|| AppError::InvalidThreadId)?;
 
     let repo = PostRepository::new(state.db.clone());
@@ -459,7 +465,7 @@ pub async fn unfollow_thread_internal(
     auth: MmAuthUser,
     Path(path): Path<ThreadPath>,
 ) -> ApiResult<Json<mm::Thread>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
     let thread_id = parse_mm_or_uuid(&path.thread_id).ok_or_else(|| AppError::InvalidThreadId)?;
 
     let repo = PostRepository::new(state.db.clone());
@@ -473,7 +479,7 @@ pub async fn set_thread_unread(
     auth: MmAuthUser,
     Path(path): Path<ThreadSetUnreadPath>,
 ) -> ApiResult<Json<mm::Thread>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)?;
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth).await?;
     let team_id = parse_mm_or_uuid(&path.team_id).ok_or_else(|| AppError::InvalidTeamId)?;
     let thread_id = parse_mm_or_uuid(&path.thread_id).ok_or_else(|| AppError::InvalidThreadId)?;
     let post_id = parse_mm_or_uuid(&path.post_id).ok_or_else(|| AppError::InvalidPostId)?;

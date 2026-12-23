@@ -3,7 +3,6 @@ use axum::{
     http::{header, HeaderMap, HeaderValue},
     response::{IntoResponse, Redirect},
 };
-use deadpool_redis::redis::AsyncCommands;
 use uuid::Uuid;
 
 use crate::api::AppState;
@@ -18,7 +17,11 @@ use crate::services::oauth_token_exchange::{
 use crate::services::session_revocation::sync_oidc_role_and_publish;
 
 use super::providers::{exchange_github_token, exchange_oidc_token};
-use super::utils::{append_query_param, build_exchange_code_cookie, get_site_url, oauth_state_key};
+use super::utils::{
+    append_query_param, build_exchange_code_cookie, clear_oauth_binding_cookie,
+    get_mobile_custom_url_schemes, get_site_url, oauth_state_key, sanitize_redirect_path,
+    validate_mobile_redirect_to, validate_oauth_state_binding,
+};
 use super::{OAuthCallbackQuery, OAuthStatePayload, UserInfo, OAUTH_STATE_TTL_SECONDS};
 
 /// Handle OAuth callback from provider
@@ -26,6 +29,30 @@ pub async fn oauth_callback(
     State(state): State<AppState>,
     Path(provider_key): Path<String>,
     Query(query): Query<OAuthCallbackQuery>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    let secure_cookies = state.config.is_production();
+    match oauth_callback_inner(state, provider_key, query, headers).await {
+        Ok(response) => response,
+        Err(error) => {
+            let mut response = error.into_response();
+            append_clear_binding_cookie(&mut response, secure_cookies);
+            response
+        }
+    }
+}
+
+fn append_clear_binding_cookie(response: &mut axum::response::Response, secure: bool) {
+    if let Ok(cookie) = HeaderValue::from_str(&clear_oauth_binding_cookie(secure)) {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+}
+
+async fn oauth_callback_inner(
+    state: AppState,
+    provider_key: String,
+    query: OAuthCallbackQuery,
+    headers: HeaderMap,
 ) -> Result<axum::response::Response, AppError> {
     // Handle provider error
     if let Some(error) = query.error {
@@ -35,10 +62,11 @@ pub async fn oauth_callback(
             error = %error,
             "OAuth provider returned error"
         );
-        return Ok(
+        let mut response =
             Redirect::temporary(&format!("/login?error={}", urlencoding::encode(&desc)))
-                .into_response(),
-        );
+                .into_response();
+        append_clear_binding_cookie(&mut response, state.config.is_production());
+        return Ok(response);
     }
 
     let code = query
@@ -56,17 +84,22 @@ pub async fn oauth_callback(
         .map_err(|e| AppError::Internal(format!("Redis connection failed: {}", e)))?;
 
     let state_key = oauth_state_key(&oauth_state);
-    let stored_state_json: Option<String> =
-        redis_conn
-            .get::<_, Option<String>>(&state_key)
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to read OAuth state: {}", e)))?;
-
-    // Delete state immediately (one-time use)
-    let _: () = redis_conn
-        .del(&state_key)
+    // Atomically fetch and delete the state so concurrent callbacks cannot both
+    // consume the same state entry.
+    let lua_script = r#"
+        local value = redis.call('get', KEYS[1])
+        if value then
+            redis.call('del', KEYS[1])
+        end
+        return value
+    "#;
+    let stored_state_json: Option<String> = deadpool_redis::redis::cmd("EVAL")
+        .arg(lua_script)
+        .arg(1)
+        .arg(&state_key)
+        .query_async(&mut redis_conn)
         .await
-        .map_err(|e| AppError::Internal(format!("Failed to delete OAuth state: {}", e)))?;
+        .map_err(|e| AppError::Internal(format!("Failed to consume OAuth state: {}", e)))?;
 
     let stored_state_json = stored_state_json
         .ok_or_else(|| AppError::BadRequest("Invalid or expired OAuth state".to_string()))?;
@@ -79,6 +112,11 @@ pub async fn oauth_callback(
             "OAuth state provider mismatch".to_string(),
         ));
     }
+
+    // Bind the callback to the browser that initiated the login before any
+    // provider exchange. State has already been consumed above, so a failed
+    // binding check still keeps the state single-use.
+    validate_oauth_state_binding(&stored_state, &headers)?;
 
     // Check state age (prevent replay attacks with stolen states)
     let state_age = chrono::Utc::now().timestamp() - stored_state.created_at;
@@ -125,11 +163,8 @@ pub async fn oauth_callback(
         }
     };
 
-    let callback_url = format!(
-        "{}/api/v1/oauth2/{}/callback",
-        get_site_url(&state.db).await,
-        provider_key
-    );
+    let site_url = get_site_url(&state.db).await;
+    let callback_url = format!("{}/api/v1/oauth2/{}/callback", site_url, provider_key);
 
     // Exchange code for token and get user info based on provider type
     let (email, user_info) = match provider_type {
@@ -150,6 +185,7 @@ pub async fn oauth_callback(
                 stored_state.code_verifier.as_deref(),
                 stored_state.nonce.as_deref(),
                 &config,
+                crate::services::oidc_discovery::OidcEndpointPolicy::for_config(&state.config),
             )
             .await?
         }
@@ -211,7 +247,11 @@ pub async fn oauth_callback(
                     .clone()
                     .unwrap_or_else(|| "S256".to_string()),
             }),
-            _ => None,
+            _ => {
+                return Err(AppError::BadRequest(
+                    "Mobile OAuth login is missing client binding parameters".to_string(),
+                ))
+            }
         }
     } else {
         None
@@ -243,35 +283,41 @@ pub async fn oauth_callback(
         "OAuth callback using secure exchange code"
     );
 
-    let site_url = get_site_url(&state.db).await;
     let redirect_url = if stored_state.is_mobile {
         // Mobile apps also use exchange codes
+        let app_custom_url_schemes = get_mobile_custom_url_schemes(&state.db).await;
         let mobile_redirect_base = stored_state
             .mobile_redirect_to
-            .clone()
+            .as_deref()
+            .and_then(|value| validate_mobile_redirect_to(value, &app_custom_url_schemes).ok())
             .unwrap_or_else(|| "rustchat://callback".to_string());
         let with_login_code =
             append_query_param(&mobile_redirect_base, "login_code", &exchange_code);
         let with_legacy_code = append_query_param(&with_login_code, "code", &exchange_code);
         append_query_param(&with_legacy_code, "srv", &site_url)
     } else {
-        append_query_param(&stored_state.redirect_after, "oauth", "1")
+        // Re-validate the stored redirect at callback time so a stale or
+        // tampered state entry can never emit an external Location header.
+        let redirect_after =
+            sanitize_redirect_path(Some(stored_state.redirect_after.clone()), &site_url);
+        append_query_param(&redirect_after, "oauth", "1")
     };
     if stored_state.is_mobile {
         return Ok(Redirect::temporary(&redirect_url).into_response());
     }
 
-    let mut response_headers = HeaderMap::new();
-    response_headers.insert(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&build_exchange_code_cookie(
-            &exchange_code,
-            state.config.is_production(),
-        ))
-        .map_err(|e| AppError::Internal(format!("Failed to set exchange cookie: {}", e)))?,
-    );
+    let mut response = Redirect::temporary(&redirect_url).into_response();
+    let exchange_cookie = HeaderValue::from_str(&build_exchange_code_cookie(
+        &exchange_code,
+        state.config.is_production(),
+    ))
+    .map_err(|e| AppError::Internal(format!("Failed to set exchange cookie: {}", e)))?;
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, exchange_cookie);
+    append_clear_binding_cookie(&mut response, state.config.is_production());
 
-    Ok((response_headers, Redirect::temporary(&redirect_url)).into_response())
+    Ok(response)
 }
 
 /// Find or create user from OAuth info

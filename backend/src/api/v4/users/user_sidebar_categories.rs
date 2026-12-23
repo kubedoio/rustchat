@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::MmAuthUser;
 use crate::api::AppState;
-use crate::auth::policy::permissions;
+use crate::auth::policy::{permissions, AuthzResult, PolicyEngine};
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::{
     id::{encode_mm_id, parse_mm_or_uuid},
@@ -17,7 +17,7 @@ use crate::mattermost_compat::{
 };
 use crate::models::channel::ChannelType;
 use crate::repositories::{
-    CategoryRepository, CategoryRow, SidebarCandidateChannel, TeamRepository,
+    CategoryRepository, CategoryRow, SidebarCandidateChannel, TeamRepository, UserRepository,
 };
 
 #[derive(Deserialize)]
@@ -46,7 +46,7 @@ pub async fn get_categories(
     Path(params): Path<CategoriesPath>,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Json<mm::SidebarCategories>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id_str = query
         .get("team_id")
         .ok_or_else(|| AppError::BadRequest("Missing team_id".to_string()))?;
@@ -73,7 +73,7 @@ pub async fn create_category(
     Query(query): Query<std::collections::HashMap<String, String>>,
     Json(input): Json<CreateCategoryRequest>,
 ) -> ApiResult<Json<mm::SidebarCategory>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id_str = query
         .get("team_id")
         .ok_or_else(|| AppError::BadRequest("Missing team_id".to_string()))?;
@@ -88,7 +88,7 @@ pub async fn update_categories(
     Query(query): Query<std::collections::HashMap<String, String>>,
     Json(input): Json<UpdateCategoriesPayload>,
 ) -> ApiResult<Json<Vec<mm::SidebarCategory>>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id_str = query
         .get("team_id")
         .ok_or_else(|| AppError::BadRequest("Missing team_id".to_string()))?;
@@ -103,7 +103,7 @@ pub async fn update_category_order(
     Query(query): Query<std::collections::HashMap<String, String>>,
     Json(order): Json<Vec<String>>,
 ) -> ApiResult<Json<Vec<String>>> {
-    let user_id = resolve_user_id(&params.user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &params.user_id, &auth).await?;
     let team_id_str = query
         .get("team_id")
         .ok_or_else(|| AppError::BadRequest("Missing team_id".to_string()))?;
@@ -111,7 +111,11 @@ pub async fn update_category_order(
     update_category_order_internal(state, user_id, team_id, order).await
 }
 
-pub(crate) fn resolve_user_id(user_id_str: &str, auth: &MmAuthUser) -> ApiResult<Uuid> {
+pub(crate) async fn resolve_user_id(
+    state: &AppState,
+    user_id_str: &str,
+    auth: &MmAuthUser,
+) -> ApiResult<Uuid> {
     if user_id_str == "me" {
         return Ok(auth.user_id);
     }
@@ -119,13 +123,37 @@ pub(crate) fn resolve_user_id(user_id_str: &str, auth: &MmAuthUser) -> ApiResult
     let user_id = parse_mm_or_uuid(user_id_str)
         .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?;
 
-    if !auth.can_access_owned(user_id, &permissions::USER_MANAGE) {
+    if user_id == auth.user_id || auth.is_global_admin() {
+        return Ok(user_id);
+    }
+
+    if !auth.has_permission(&permissions::USER_MANAGE) {
         return Err(AppError::Forbidden(
-            "Cannot access another user's categories".to_string(),
+            "Cannot access another user's data".to_string(),
         ));
     }
 
-    Ok(user_id)
+    // Look up the target only for delegated callers: organization scoping is
+    // evaluated against the current persisted `users.org_id`. A missing user
+    // is reported as forbidden rather than leaking existence.
+    let target = UserRepository::new(&state.db)
+        .get_by_id(user_id)
+        .await?
+        .ok_or_else(|| AppError::Forbidden("Cannot access another user's data".to_string()))?;
+
+    match PolicyEngine::check_user_target(
+        auth.user_id,
+        &auth.role,
+        auth.org_id,
+        user_id,
+        target.org_id,
+        &permissions::USER_MANAGE,
+    ) {
+        AuthzResult::Allow => Ok(user_id),
+        AuthzResult::Deny(_) => Err(AppError::Forbidden(
+            "Cannot access another user's data".to_string(),
+        )),
+    }
 }
 
 pub(crate) async fn get_categories_internal(

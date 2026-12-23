@@ -7,7 +7,38 @@
 use sqlx::{PgPool, Postgres};
 use uuid::Uuid;
 
+use crate::auth::policy::{AuthzResult, PolicyEngine};
 use crate::models::session::{NewUserSession, UserSession};
+use crate::repositories::admin_repository::ADMIN_DEACTIVATION_GUARD_LOCK;
+
+/// Actor context required to authorize a role mutation inside the same
+/// transaction that reads and updates the target row.
+#[derive(Debug, Clone, Copy)]
+pub struct RoleChangeAuthorization<'a> {
+    pub actor_role: &'a str,
+    pub actor_org_id: Option<Uuid>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RoleChangeTarget {
+    role: String,
+    org_id: Option<Uuid>,
+    is_active: bool,
+    deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Failure modes of the transactional role update.
+#[derive(Debug)]
+pub enum RoleChangeError {
+    Database(sqlx::Error),
+    Forbidden(String),
+}
+
+impl From<sqlx::Error> for RoleChangeError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
 
 /// Minimal projection returned by active-session validation.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -266,26 +297,78 @@ impl<'a> SessionRepository<'a> {
     /// `None`. An unchanged role is also `None` and writes nothing at all:
     /// revoking on a no-op would log a user out when an idempotent Mattermost
     /// client repeats the same role request.
+    ///
+    /// The transaction takes the shared admin advisory lock before reading the
+    /// target and refuses to demote the final active `system_admin`; this
+    /// serializes role changes with deactivation and soft deletion so
+    /// concurrent demotions cannot race past the last-admin guard. When
+    /// `authorization` is supplied, the role hierarchy and organization checks
+    /// are evaluated against the locked row before any write.
     pub async fn update_role_and_revoke_all_tx(
         tx: &mut sqlx::Transaction<'_, Postgres>,
         user_id: Uuid,
         role: &str,
         reason: &str,
-    ) -> Result<Option<i64>, sqlx::Error> {
+        authorization: Option<RoleChangeAuthorization<'_>>,
+    ) -> Result<Option<i64>, RoleChangeError> {
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(ADMIN_DEACTIVATION_GUARD_LOCK)
+            .execute(&mut **tx)
+            .await?;
+
         // Lock order is `users` then `user_sessions`, matching
         // `bump_version_and_revoke_all_tx` and `revoke_all_and_bump`.
-        let current_role: Option<String> =
-            sqlx::query_scalar("SELECT role FROM users WHERE id = $1 FOR UPDATE")
-                .bind(user_id)
-                .fetch_optional(&mut **tx)
-                .await?;
+        let target: Option<RoleChangeTarget> = sqlx::query_as(
+            "SELECT role, org_id, is_active, deleted_at FROM users WHERE id = $1 FOR UPDATE",
+        )
+        .bind(user_id)
+        .fetch_optional(&mut **tx)
+        .await?;
 
-        let Some(current_role) = current_role else {
+        let Some(RoleChangeTarget {
+            role: current_role,
+            org_id: target_org_id,
+            is_active,
+            deleted_at,
+        }) = target
+        else {
             return Ok(None);
         };
 
+        if let Some(authorization) = authorization {
+            match PolicyEngine::check_role_mutation(
+                authorization.actor_role,
+                authorization.actor_org_id,
+                &current_role,
+                target_org_id,
+                Some(role),
+            ) {
+                AuthzResult::Allow => {}
+                AuthzResult::Deny(reason) => {
+                    return Err(RoleChangeError::Forbidden(reason.to_string()))
+                }
+            }
+        }
+
         if current_role == role {
             return Ok(None);
+        }
+
+        let removing_system_admin = PolicyEngine::has_system_admin_role(&current_role)
+            && !PolicyEngine::has_system_admin_role(role);
+        if is_active && deleted_at.is_none() && removing_system_admin {
+            let active_admins: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM users WHERE is_active = true AND deleted_at IS NULL \
+                 AND role ~ '(^|[[:space:],])system_admin([[:space:],]|$)'",
+            )
+            .fetch_one(&mut **tx)
+            .await?;
+
+            if active_admins <= 1 {
+                return Err(RoleChangeError::Forbidden(
+                    "Cannot remove the last active system administrator".to_string(),
+                ));
+            }
         }
 
         let token_version: i64 = sqlx::query_scalar(

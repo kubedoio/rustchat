@@ -113,7 +113,7 @@ pub async fn get_team_channels_for_user(
     auth: MmAuthUser,
     axum::extract::Path((user_id, team_id)): axum::extract::Path<(String, String)>,
 ) -> ApiResult<Json<Vec<mm::Channel>>> {
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &team_id).await?;
     let repo = ChannelRepository::new(&state.db);
     let mut channels: Vec<Channel> = repo
@@ -157,7 +157,7 @@ pub async fn get_channels_for_user(
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
 ) -> ApiResult<Json<Vec<mm::Channel>>> {
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let repo = ChannelRepository::new(&state.db);
     let mut channels: Vec<Channel> = repo.list_user_channels(user_id, None).await?;
 

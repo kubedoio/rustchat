@@ -30,6 +30,7 @@ pub mod team_membership;
 pub mod template_renderer;
 pub mod tools;
 pub mod turnstile;
+pub mod unread_dirty_reconcile;
 pub mod unreads;
 pub mod webhooks;
 

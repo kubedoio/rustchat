@@ -68,6 +68,12 @@ pub struct Config {
     #[serde(default = "default_jwt_expiry")]
     pub jwt_expiry_hours: u64,
 
+    /// Explicit non-production override allowing OIDC discovery/provider
+    /// endpoints to resolve to loopback/private networks for local testing.
+    /// Rejected in production.
+    #[serde(default)]
+    pub oidc_allow_private_endpoints: bool,
+
     /// Reject legacy JWTs that lack `sid`/`jti`/`ver`.
     ///
     /// Env: `AUTH_SESSION_ENFORCEMENT` (also accepted as
@@ -1102,6 +1108,12 @@ impl Config {
 
         if self.is_production() && self.allow_dev_cors {
             anyhow::bail!("allow_dev_cors (permissive CORS) must not be enabled in production.");
+        }
+
+        if self.is_production() && self.oidc_allow_private_endpoints {
+            anyhow::bail!(
+                "oidc_allow_private_endpoints must not be enabled in production; OIDC endpoints may not target private networks."
+            );
         }
 
         if self.is_production() {

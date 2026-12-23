@@ -48,7 +48,8 @@ pub(super) async fn get_posts_around_unread(
     Path(path): Path<PostsUnreadPath>,
     Query(query): Query<PostsUnreadQuery>,
 ) -> ApiResult<Json<mm::PostList>> {
-    let user_id = crate::api::v4::users::resolve_user_id(&path.user_id, &auth)
+    let user_id = crate::api::v4::users::resolve_user_id(&state, &path.user_id, &auth)
+        .await
         .map_err(|_| AppError::Forbidden("Cannot access another user's posts".to_string()))?;
 
     let channel_id =
@@ -93,7 +94,8 @@ pub(super) async fn save_acknowledgement_for_post(
     auth: MmAuthUser,
     Path(path): Path<AckPath>,
 ) -> ApiResult<Json<mm::PostAcknowledgement>> {
-    let user_id = crate::api::v4::users::resolve_user_id(&path.user_id, &auth)
+    let user_id = crate::api::v4::users::resolve_user_id(&state, &path.user_id, &auth)
+        .await
         .map_err(|_| AppError::Forbidden("Cannot acknowledge for another user".to_string()))?;
 
     let post_id = parse_mm_or_uuid(&path.post_id).ok_or_else(|| AppError::InvalidPostId)?;
@@ -126,9 +128,11 @@ pub(super) async fn delete_acknowledgement_for_post(
     auth: MmAuthUser,
     Path(path): Path<AckPath>,
 ) -> ApiResult<impl IntoResponse> {
-    let user_id = crate::api::v4::users::resolve_user_id(&path.user_id, &auth).map_err(|_| {
-        AppError::Forbidden("Cannot delete acknowledgement for another user".to_string())
-    })?;
+    let user_id = crate::api::v4::users::resolve_user_id(&state, &path.user_id, &auth)
+        .await
+        .map_err(|_| {
+            AppError::Forbidden("Cannot delete acknowledgement for another user".to_string())
+        })?;
 
     let post_id = parse_mm_or_uuid(&path.post_id).ok_or_else(|| AppError::InvalidPostId)?;
 

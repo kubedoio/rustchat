@@ -14,30 +14,18 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use super::extractors::MmAuthUser;
+use crate::api::file_access::{
+    check_file_access, check_file_download_access, content_disposition_filename,
+    content_disposition_value,
+};
 use crate::api::AppState;
+use crate::auth::policy::permissions;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::{
     id::{encode_mm_id, parse_mm_or_uuid},
     models as mm,
 };
-use crate::models::FileInfo;
 use crate::repositories::{ChannelRepository, FileRepository};
-
-/// Verify the requesting user can access a file (must be member of the file's channel).
-/// Files without a channel_id (e.g. profile photos) are accessible to any authenticated user.
-async fn check_file_access(state: &AppState, file: &FileInfo, user_id: Uuid) -> ApiResult<()> {
-    let Some(channel_id) = file.channel_id else {
-        return Ok(());
-    };
-    let repo = ChannelRepository::new(&state.db);
-    let is_member = repo.is_channel_member(channel_id, user_id).await?;
-    if !is_member {
-        return Err(AppError::Forbidden(
-            "You do not have access to this file".to_string(),
-        ));
-    }
-    Ok(())
-}
 
 pub fn router(state: AppState) -> Router<AppState> {
     let search_routes = Router::new()
@@ -86,17 +74,6 @@ fn filename_extension(filename: &str) -> Option<&str> {
     filename
         .rsplit_once('.')
         .and_then(|(_, ext)| if ext.is_empty() { None } else { Some(ext) })
-}
-
-fn content_disposition_filename(filename: &str) -> String {
-    filename
-        .chars()
-        .map(|ch| match ch {
-            '"' | '\\' | ';' => '_',
-            ch if ch.is_control() => '_',
-            ch => ch,
-        })
-        .collect()
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -429,7 +406,8 @@ async fn get_file(
         .get_by_id(file_id)
         .await?
         .ok_or_else(|| AppError::FileNotFound)?;
-    check_file_access(&state, &file, auth.user_id).await?;
+    let is_admin = auth.has_permission(&permissions::SYSTEM_MANAGE);
+    check_file_download_access(&state, &file, auth.user_id, is_admin).await?;
 
     let stream = state.s3_client.download_stream(&file.key).await?;
 
@@ -438,10 +416,7 @@ async fn get_file(
             (header::CONTENT_TYPE, file.mime_type.to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!(
-                    "inline; filename=\"{}\"",
-                    content_disposition_filename(&file.name)
-                ),
+                content_disposition_value(&file),
             ),
             (
                 header::CACHE_CONTROL,
@@ -477,7 +452,13 @@ async fn get_file_info(
         .get_by_id(file_id)
         .await?
         .ok_or_else(|| AppError::FileNotFound)?;
-    check_file_access(&state, &file, auth.user_id).await?;
+    check_file_access(
+        &state,
+        &file,
+        auth.user_id,
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
+    )
+    .await?;
 
     // Get file extension from name
     let extension = filename_extension(&file.name)
@@ -514,7 +495,13 @@ async fn get_thumbnail(
         .get_by_id(file_id)
         .await?
         .ok_or_else(|| AppError::FileNotFound)?;
-    check_file_access(&state, &file, auth.user_id).await?;
+    check_file_access(
+        &state,
+        &file,
+        auth.user_id,
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
+    )
+    .await?;
 
     if file.has_thumbnail {
         if let Some(key) = file.thumbnail_key {
@@ -566,7 +553,13 @@ async fn get_preview(
         .get_by_id(file_id)
         .await?
         .ok_or_else(|| AppError::FileNotFound)?;
-    check_file_access(&state, &file, auth.user_id).await?;
+    check_file_access(
+        &state,
+        &file,
+        auth.user_id,
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
+    )
+    .await?;
 
     if file.mime_type.starts_with("image/") {
         // Derive preview key from convention (now using .jpg for JPEG format)
@@ -650,7 +643,13 @@ async fn get_link(
         .get_by_id(file_id)
         .await?
         .ok_or_else(|| AppError::FileNotFound)?;
-    check_file_access(&state, &file, auth.user_id).await?;
+    check_file_access(
+        &state,
+        &file,
+        auth.user_id,
+        auth.has_permission(&permissions::SYSTEM_MANAGE),
+    )
+    .await?;
 
     Ok(Json(serde_json::json!({
         "link": format!("/api/v4/files/{}", encode_mm_id(file.id))

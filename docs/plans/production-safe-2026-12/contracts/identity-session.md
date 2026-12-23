@@ -80,8 +80,13 @@ Paths verified against `backend/src/api/v4/users/mod.rs` (2026-12-11).
 Rules:
 
 - A non-admin may only act on their own `user_id`; otherwise `403`.
-- Revoking another user's session requires `manage_system` or `manage_team`
-  according to the existing policy model.
+- Listing or revoking another user's sessions requires global
+  `SYSTEM_MANAGE`/`ADMIN_FULL`; `TEAM_MANAGE` alone does not grant cross-user
+  session access.
+- Role changes through v4 roles/demote/promote, v1 admin user updates, and OIDC
+  role sync share the transactional role-change path (role write,
+  `token_version` bump, session revocation, `auth:revoke` publish) and enforce
+  the organization-scoped role hierarchy plus last-active-`system_admin` guard.
 - `GET /users/{user_id}/sessions` returns `[]` only when there are genuinely no
   sessions — never as a placeholder.
 - Invalid/expired session ids return `404` or `400`, not `200`.
@@ -198,7 +203,8 @@ All failures use the Mattermost-shaped error:
 7. Redis unavailable: HTTP still rejects via database; no request is allowed
    through unvalidated.
 8. Legacy token without `sid` is rejected when enforcement is on; flag-off mode
-   logs but allows (migration window only).
+   logs and allows only non-privileged routes while rejecting privileged/admin
+   routes (migration window only).
 9. Personal token create/list/revoke round-trip; secret shown once and stored
    hashed.
 10. Audit entries exist for login, logout, revoke, revoke-all, deactivate.
@@ -212,15 +218,31 @@ All failures use the Mattermost-shaped error:
 before the session model — are still accepted:
 
 - `off` (default, migration window) — new-format tokens are always validated by
-  §2; legacy tokens without `sid` are accepted and each acceptance is logged.
-  The window is bounded by the maximum token lifetime (24 h) and exists only so
-  rollout does not log out every existing client at once.
+  §2; legacy tokens without `sid` are accepted only on non-privileged routes
+  during the migration window. Legacy JWTs are rejected for privileged/admin
+  operations (`SYSTEM_MANAGE`/`ADMIN_FULL`, v1 admin routes, role/bot changes,
+  and cross-user session management) even while this flag is off. Each
+  acceptance is logged and counted by
+  `rustchat_auth_legacy_jwt_accepted_total`; privileged denials are counted by
+  `rustchat_auth_legacy_jwt_privileged_denied_total`.
 - `on` — §2 applies to every token; legacy tokens are rejected with `401`.
 
 New-format tokens are never accepted on signature alone, even when the flag is
 off. Issuance and enforcement ship together, so revocation must take effect as
 soon as a token exists; the flag therefore does not weaken revocation for any
 token the server issues.
+
+Migration gate and end date:
+
+- The default remains `off` until #415 records staging enablement evidence
+  (revoke/revoke-all, deactivation, WS force-close, cache invalidation) and a
+  maintainer approves flipping the default. As of 2026-12-23 that evidence is
+  still pending and is not claimed by this contract.
+- The legacy escape hatch has a documented removal target of **2027-03-31**.
+  Extending that date requires maintainer approval recorded with #415.
+- Startup logs report the current enforcement mode and target date. Operators
+  must watch the legacy acceptance metric trend to zero before enabling strict
+  enforcement.
 
 Remove the legacy escape hatch before GA. The flag must not be exposed in the
 client configuration.

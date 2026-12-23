@@ -5,7 +5,7 @@ use super::parse_request_body;
 use crate::api::AppState;
 use crate::auth::{build_auth_cookie, verify_password};
 use crate::error::{ApiResult, AppError};
-use crate::mattermost_compat::models as mm;
+use crate::mattermost_compat::{mappers::MmUserViewer, models as mm};
 use crate::middleware::rate_limit::{self, RateLimitConfig};
 use crate::models::User;
 use crate::services::auth_config;
@@ -132,7 +132,7 @@ pub async fn login(
         .await?
         .token;
 
-    let mm_user: mm::User = user.into();
+    let mm_user: mm::User = MmUserViewer::new(user.id, false).map_user(user);
 
     let mut headers = axum::http::HeaderMap::new();
     let token_header = axum::http::HeaderValue::from_str(&token)

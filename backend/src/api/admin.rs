@@ -50,6 +50,10 @@ pub fn router() -> Router<AppState> {
 
 /// Check if user is admin
 pub fn require_admin(auth: &AuthUser) -> ApiResult<()> {
+    if auth.legacy_jwt {
+        crate::telemetry::metrics::LEGACY_JWT_PRIVILEGED_DENIED_TOTAL.inc();
+        return Err(AppError::Unauthorized("session required".to_string()));
+    }
     match PolicyEngine::check_permission(&auth.role, &policy_permissions::SYSTEM_MANAGE) {
         AuthzResult::Allow => Ok(()),
         AuthzResult::Deny(_) => Err(AppError::AdminRequired),
@@ -57,6 +61,10 @@ pub fn require_admin(auth: &AuthUser) -> ApiResult<()> {
 }
 
 pub fn require_global_admin(auth: &AuthUser) -> ApiResult<()> {
+    if auth.legacy_jwt {
+        crate::telemetry::metrics::LEGACY_JWT_PRIVILEGED_DENIED_TOTAL.inc();
+        return Err(AppError::Unauthorized("session required".to_string()));
+    }
     match PolicyEngine::check_permission(&auth.role, &policy_permissions::ADMIN_FULL) {
         AuthzResult::Allow => Ok(()),
         AuthzResult::Deny(_) => Err(AppError::Forbidden(

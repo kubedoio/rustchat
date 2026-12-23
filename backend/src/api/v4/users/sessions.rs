@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::MmAuthUser;
 use crate::api::AppState;
 use crate::auth::clear_auth_cookie;
-use crate::auth::policy::permissions;
+use crate::auth::policy::{permissions, AuthzResult, PolicyEngine};
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::{encode_mm_id, parse_mm_or_uuid};
 use crate::models::session::UserSession;
@@ -225,10 +225,34 @@ fn resolve_session_target(user_id: &str, auth: &MmAuthUser) -> ApiResult<Uuid> {
             .ok_or_else(|| AppError::BadRequest("Invalid user ID".to_string()))?
     };
 
-    if target != auth.user_id
-        && !auth.has_permission(&permissions::SYSTEM_MANAGE)
-        && !auth.has_permission(&permissions::TEAM_MANAGE)
-    {
+    if target == auth.user_id {
+        return Ok(target);
+    }
+
+    // Cross-user session access is a global administration capability:
+    // `TEAM_MANAGE` (org/team admins) does not grant access to another user's
+    // sessions. Target organization is intentionally not consulted because the
+    // only allowed non-self callers are global administrators. A legacy JWT
+    // without a session identity is never accepted for another user's
+    // sessions, even while `AUTH_SESSION_ENFORCEMENT` is off.
+    if auth.legacy_jwt {
+        crate::telemetry::metrics::LEGACY_JWT_PRIVILEGED_DENIED_TOTAL.inc();
+        return Err(AppError::Forbidden(
+            "Cannot access another user's sessions".to_string(),
+        ));
+    }
+
+    if matches!(
+        PolicyEngine::check_user_target(
+            auth.user_id,
+            &auth.role,
+            auth.org_id,
+            target,
+            None,
+            &permissions::SYSTEM_MANAGE,
+        ),
+        AuthzResult::Deny(_)
+    ) {
         return Err(AppError::Forbidden(
             "Cannot access another user's sessions".to_string(),
         ));

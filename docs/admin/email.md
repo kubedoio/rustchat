@@ -125,3 +125,12 @@ docker exec rustchat-postgres psql -U rustchat -d rustchat -c "
 UPDATE mail_provider_settings SET enabled = false;
 "
 ```
+
+Disabling providers does **not** stop the background email worker from polling: the worker still claims `queued` rows and fails or retries them when no enabled provider is available.
+
+## Delivery and retry semantics
+
+- **Atomic claim:** workers claim one row at a time via a conditional `UPDATE ... WHERE status = 'queued'` that re-evaluates schedule/retry predicates under PostgreSQL row locking. Concurrent workers cannot both transition the same row from `queued` to `sending`.
+- **Crash recovery:** rows left in `sending` for more than 600 seconds (`updated_at`) are reclaimed to `queued` by any running worker's next batch and claimed again. `reclaim` itself does not increment `attempt_count`; `schedule_retry` increments it, while permanent `mark_failed` leaves it unchanged.
+- **Late outcome fencing:** `sent`/retry/failed outcome writes are fenced on `status = 'sending'` and the claim's exact `updated_at`, and record no event rows when the fence misses (stale outcomes are ignored as `StaleOutcome` without error logs or failure counters). On older images without this fence, a worker whose slow row was reclaimed after 600s could overwrite the newer owner's state or insert stale events.
+- **At-least-once SMTP residual:** if a process crashes after the SMTP relay accepts a message but before the `sent` transaction commits, the row stays `sending` until lease reclaim and is delivered again. Generic SMTP provides no protocol idempotency key, and RustChat does not send a deterministic per-outbox `Message-ID` or guarantee relay/MUA deduplication. Plan downstream handling around possible duplicate delivery.

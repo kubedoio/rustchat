@@ -661,7 +661,8 @@ async fn set_post_unread(
     headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<mm::ChannelUnreadAt>> {
-    let user_id = super::users::resolve_user_id(&path.user_id, &auth)
+    let user_id = super::users::resolve_user_id(&state, &path.user_id, &auth)
+        .await
         .map_err(|_| AppError::CannotAccessOthersPosts)?;
     let post_id = parse_mm_or_uuid(&path.post_id).ok_or_else(|| AppError::InvalidPostId)?;
     let request: SetPostUnreadRequest = if body.is_empty() {

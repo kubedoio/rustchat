@@ -44,7 +44,7 @@ pub async fn get_team_members_for_user(
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
 ) -> ApiResult<Json<Vec<mm::TeamMember>>> {
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let members: Vec<(Uuid, Uuid, String, Option<String>)> = sqlx::query_as(
         r#"
         SELECT tm.team_id, tm.user_id, tm.role, u.presence

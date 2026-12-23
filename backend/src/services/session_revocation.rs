@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::api::AppState;
 use crate::auth::revocation::publish_revoke;
 use crate::error::AppError;
+use crate::repositories::session_repository::{RoleChangeAuthorization, RoleChangeError};
 use crate::repositories::{AdminRepository, SessionRepository};
 use crate::services::audit::{audit, AuditAction};
 
@@ -346,18 +347,24 @@ pub async fn soft_delete_admin_user(
 pub async fn update_user_role_and_publish(
     state: &AppState,
     actor_user_id: Uuid,
+    actor_role: &str,
+    actor_org_id: Option<Uuid>,
     target_user_id: Uuid,
     role: &str,
-) -> Result<(), AppError> {
+    audit_metadata: serde_json::Value,
+) -> Result<bool, AppError> {
     apply_role_change_and_publish(
         state,
         Some(actor_user_id),
+        Some(RoleChangeAuthorization {
+            actor_role,
+            actor_org_id,
+        }),
         target_user_id,
         role,
-        json!({ "action": "role_change", "role": role }),
+        audit_metadata,
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 /// Sync a user's role from the IdP during OIDC login, revoke every existing
@@ -377,6 +384,7 @@ pub async fn sync_oidc_role_and_publish(
     apply_role_change_and_publish(
         state,
         None,
+        None,
         target_user_id,
         role,
         json!({
@@ -391,6 +399,7 @@ pub async fn sync_oidc_role_and_publish(
 async fn apply_role_change_and_publish(
     state: &AppState,
     actor_user_id: Option<Uuid>,
+    authorization: Option<RoleChangeAuthorization<'_>>,
     target_user_id: Uuid,
     role: &str,
     audit_metadata: serde_json::Value,
@@ -405,11 +414,15 @@ async fn apply_role_change_and_publish(
         target_user_id,
         role,
         "role_change",
+        authorization,
     )
     .await
-    .map_err(|error| {
-        tracing::error!(%error, "role change transaction failed");
-        AppError::ServiceUnavailable("role change unavailable".to_string())
+    .map_err(|error| match error {
+        RoleChangeError::Forbidden(reason) => AppError::Forbidden(reason),
+        RoleChangeError::Database(error) => {
+            tracing::error!(%error, "role change transaction failed");
+            AppError::ServiceUnavailable("role change unavailable".to_string())
+        }
     })?;
 
     tx.commit().await.map_err(|error| {

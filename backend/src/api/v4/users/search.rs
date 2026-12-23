@@ -8,7 +8,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::user_channels::resolve_team_id;
-use super::utils::{UsersByIdsRequest, UsersByUsernamesRequest};
+use super::utils::{org_scope_for, viewer_for, UsersByIdsRequest, UsersByUsernamesRequest};
 use super::MmAuthUser;
 use crate::api::AppState;
 use crate::auth::policy::permissions;
@@ -36,6 +36,8 @@ pub async fn autocomplete_users(
 ) -> ApiResult<Json<Vec<mm::User>>> {
     let limit = query.limit.unwrap_or(25).clamp(1, 200);
     let name = query.name.unwrap_or_default();
+    let viewer = viewer_for(&auth);
+    let org_scope = org_scope_for(&auth)?;
 
     let mut users: Vec<User> = if let Some(channel_id) = query.in_channel {
         let channel_id = parse_mm_or_uuid(&channel_id)
@@ -52,7 +54,7 @@ pub async fn autocomplete_users(
         }
 
         UserRepository::new(&state.db)
-            .search_channel_members(channel_id, &name, limit)
+            .search_channel_members(channel_id, &name, viewer.is_global_admin, limit)
             .await?
     } else if let Some(team_id) = query.in_team {
         let team_id = resolve_team_id(&state, &team_id).await?;
@@ -66,16 +68,19 @@ pub async fn autocomplete_users(
         }
 
         UserRepository::new(&state.db)
-            .search_team_members(team_id, &name, limit)
+            .search_team_members(team_id, &name, viewer.is_global_admin, limit)
             .await?
     } else {
         UserRepository::new(&state.db)
-            .search_active(&name, limit)
+            .search_active(&name, org_scope, viewer.is_global_admin, limit)
             .await?
     };
 
+    if let Some(org_id) = org_scope {
+        users.retain(|u| u.org_id == Some(org_id));
+    }
     users.truncate(limit as usize);
-    let mm_users: Vec<mm::User> = users.into_iter().map(|u| u.into()).collect();
+    let mm_users: Vec<mm::User> = users.into_iter().map(|u| viewer.map_user(u)).collect();
     Ok(Json(mm_users))
 }
 
@@ -98,8 +103,10 @@ pub async fn search_users(
     let input: UserSearchRequest = super::parse_body(&headers, &body, "Invalid search body")?;
     let term = input.term.unwrap_or_default();
     let limit = input.limit.unwrap_or(100).clamp(1, 200) as i64;
+    let viewer = viewer_for(&auth);
+    let org_scope = org_scope_for(&auth)?;
 
-    let users: Vec<User> = if let Some(channel_id) = input.in_channel_id {
+    let mut users: Vec<User> = if let Some(channel_id) = input.in_channel_id {
         let channel_id = parse_mm_or_uuid(&channel_id)
             .ok_or_else(|| AppError::BadRequest("Invalid in_channel_id".to_string()))?;
 
@@ -114,7 +121,7 @@ pub async fn search_users(
         }
 
         UserRepository::new(&state.db)
-            .search_channel_members(channel_id, &term, limit)
+            .search_channel_members(channel_id, &term, viewer.is_global_admin, limit)
             .await?
     } else if let Some(team_id) = input.team_id {
         let team_id = resolve_team_id(&state, &team_id).await?;
@@ -128,21 +135,24 @@ pub async fn search_users(
         }
 
         UserRepository::new(&state.db)
-            .search_team_members(team_id, &term, limit)
+            .search_team_members(team_id, &term, viewer.is_global_admin, limit)
             .await?
     } else {
         UserRepository::new(&state.db)
-            .search_active(&term, limit)
+            .search_active(&term, org_scope, viewer.is_global_admin, limit)
             .await?
     };
 
-    let mm_users: Vec<mm::User> = users.into_iter().map(|u| u.into()).collect();
+    if let Some(org_id) = org_scope {
+        users.retain(|u| u.org_id == Some(org_id));
+    }
+    let mm_users: Vec<mm::User> = users.into_iter().map(|u| viewer.map_user(u)).collect();
     Ok(Json(mm_users))
 }
 
 pub async fn get_users_by_ids(
     State(state): State<AppState>,
-    _auth: MmAuthUser,
+    auth: MmAuthUser,
     headers: HeaderMap,
     Query(_query): Query<std::collections::HashMap<String, String>>,
     body: Bytes,
@@ -159,17 +169,20 @@ pub async fn get_users_by_ids(
         return Ok(Json(vec![]));
     }
 
+    let viewer = viewer_for(&auth);
+    let org_scope = org_scope_for(&auth)?;
     let users = UserRepository::new(&state.db)
-        .get_active_by_ids(&uuids)
+        .get_active_by_ids(&uuids, org_scope)
         .await?;
 
-    let _ = super::status::clear_expired_custom_statuses_for_users(&state, &uuids).await?;
+    let returned_ids: Vec<Uuid> = users.iter().map(|u| u.id).collect();
+    let _ = super::status::clear_expired_custom_statuses_for_users(&state, &returned_ids).await?;
 
     let mm_users: Vec<mm::User> = users
         .into_iter()
         .map(|mut u| {
             u.clear_custom_status_if_expired();
-            u.into()
+            viewer.map_user(u)
         })
         .collect();
     Ok(Json(mm_users))
@@ -177,7 +190,7 @@ pub async fn get_users_by_ids(
 
 pub async fn get_users_by_usernames(
     State(state): State<AppState>,
-    _auth: MmAuthUser,
+    auth: MmAuthUser,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<Vec<mm::User>>> {
@@ -194,11 +207,15 @@ pub async fn get_users_by_usernames(
         return Ok(Json(vec![]));
     }
 
+    let viewer = viewer_for(&auth);
+    let org_scope = org_scope_for(&auth)?;
     let users = UserRepository::new(&state.db)
-        .get_by_usernames(&usernames)
+        .get_by_usernames(&usernames, org_scope)
         .await?;
 
-    Ok(Json(users.into_iter().map(|u| u.into()).collect()))
+    Ok(Json(
+        users.into_iter().map(|u| viewer.map_user(u)).collect(),
+    ))
 }
 
 pub async fn get_user_by_email(
@@ -206,7 +223,6 @@ pub async fn get_user_by_email(
     auth: MmAuthUser,
     axum::extract::Path(email): axum::extract::Path<String>,
 ) -> ApiResult<Json<mm::User>> {
-    use crate::auth::policy::permissions;
     if !auth.has_permission(&permissions::SYSTEM_MANAGE) {
         return Err(AppError::Forbidden(
             "Missing permission to lookup users by email".to_string(),
@@ -217,7 +233,7 @@ pub async fn get_user_by_email(
         .await?
         .ok_or_else(|| AppError::UserNotFound)?;
 
-    Ok(Json(user.into()))
+    Ok(Json(viewer_for(&auth).map_user(user)))
 }
 
 #[derive(Deserialize)]
@@ -242,8 +258,10 @@ pub async fn list_users(
         .unwrap_or(DEFAULT_PAGE_SIZE)
         .clamp(1, MAX_PAGE_SIZE);
     let offset = page * per_page;
+    let viewer = viewer_for(&auth);
+    let org_scope = org_scope_for(&auth)?;
 
-    let users = if let Some(in_channel) = query.in_channel.as_deref() {
+    let mut users = if let Some(in_channel) = query.in_channel.as_deref() {
         let channel_id = parse_mm_or_uuid(in_channel)
             .ok_or_else(|| AppError::BadRequest("Invalid in_channel".to_string()))?;
 
@@ -324,19 +342,22 @@ pub async fn list_users(
         }
 
         UserRepository::new(&state.db)
-            .list_users_not_in_team_paginated(auth.org_id, team_id, per_page, offset)
+            .list_users_not_in_team_paginated(org_scope, team_id, per_page, offset)
             .await?
     } else if query.without_team.unwrap_or(false) {
         UserRepository::new(&state.db)
-            .list_users_without_team_paginated(auth.org_id, per_page, offset)
+            .list_users_without_team_paginated(org_scope, per_page, offset)
             .await?
     } else {
         UserRepository::new(&state.db)
-            .list_users(auth.org_id, None, per_page, offset)
+            .list_users(org_scope, None, per_page, offset)
             .await?
     };
 
-    let mm_users: Vec<mm::User> = users.into_iter().map(|u| u.into()).collect();
+    if let Some(org_id) = org_scope {
+        users.retain(|u| u.org_id == Some(org_id));
+    }
+    let mm_users: Vec<mm::User> = users.into_iter().map(|u| viewer.map_user(u)).collect();
     Ok(Json(mm_users))
 }
 

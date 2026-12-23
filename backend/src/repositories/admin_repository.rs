@@ -21,7 +21,7 @@ use crate::services::group_membership_sync::purge_team_syncables;
 use crate::services::group_membership_sync::RevokedSubscriptions;
 
 /// Serializes admin-deactivation guard checks across concurrent admins.
-const ADMIN_DEACTIVATION_GUARD_LOCK: i64 = 0x4144_4D49_4E5F_4445;
+pub(crate) const ADMIN_DEACTIVATION_GUARD_LOCK: i64 = 0x4144_4D49_4E5F_4445;
 
 /// Repository for admin-related database operations
 pub struct AdminRepository<'a> {
@@ -503,27 +503,24 @@ impl<'a> AdminRepository<'a> {
         Ok(user)
     }
 
-    /// Update a user
-    pub async fn update_user(
+    /// Update only a user's display name, leaving role changes to the
+    /// transactional role-change service.
+    pub async fn update_display_name(
         &self,
         id: Uuid,
-        role: Option<&str>,
-        display_name: Option<&str>,
-    ) -> ApiResult<crate::models::User> {
-        let user: crate::models::User = sqlx::query_as(
+        display_name: &str,
+    ) -> ApiResult<Option<crate::models::User>> {
+        let user: Option<crate::models::User> = sqlx::query_as(
             r#"
-            UPDATE users SET
-                role = COALESCE($1, role),
-                display_name = COALESCE($2, display_name),
-                updated_at = NOW()
-            WHERE id = $3
+            UPDATE users
+            SET display_name = $2, updated_at = NOW()
+            WHERE id = $1
             RETURNING *
             "#,
         )
-        .bind(role)
-        .bind(display_name)
         .bind(id)
-        .fetch_one(self.pool)
+        .bind(display_name)
+        .fetch_optional(self.pool)
         .await?;
 
         Ok(user)

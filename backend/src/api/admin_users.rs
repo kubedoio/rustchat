@@ -194,9 +194,39 @@ pub async fn update_admin_user(
         validate_role(role)?;
     }
 
-    let user = AdminRepository::new(&state.db)
-        .update_user(id, input.role.as_deref(), input.display_name.as_deref())
+    // Route role changes through the shared transactional service so the
+    // role write, token-version bump, session revocation, audit, and
+    // last-admin guard all apply. An unchanged role is a no-op and does not
+    // revoke sessions.
+    if let Some(role) = input.role.as_deref() {
+        crate::services::session_revocation::update_user_role_and_publish(
+            &state,
+            auth.user_id,
+            &auth.role,
+            auth.org_id,
+            id,
+            role,
+            serde_json::json!({
+                "action": "role_change",
+                "role": role,
+                "via": "v1_admin",
+            }),
+        )
         .await?;
+    }
+
+    // Display-name updates stay separate and never touch credentials.
+    if let Some(display_name) = input.display_name.as_deref() {
+        AdminRepository::new(&state.db)
+            .update_display_name(id, display_name)
+            .await?
+            .ok_or(AppError::UserNotFound)?;
+    }
+
+    let user = AdminRepository::new(&state.db)
+        .get_user_by_id(id)
+        .await?
+        .ok_or(AppError::UserNotFound)?;
 
     Ok(Json(user))
 }

@@ -44,6 +44,9 @@ mod tests {
         assert!(callback_http_client("http://0.0.0.0/callback")
             .await
             .is_none());
+        assert!(callback_http_client("http://0.1.2.3/callback")
+            .await
+            .is_none());
         assert!(callback_http_client("http://100.64.0.1/callback")
             .await
             .is_none());

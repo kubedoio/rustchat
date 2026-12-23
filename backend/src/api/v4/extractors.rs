@@ -22,6 +22,9 @@ pub struct MmAuthUser {
     /// Session id from the signed token. `None` for a legacy token minted
     /// before sessions existed.
     pub sid: Option<Uuid>,
+    /// True only for a sid-less JWT accepted during the migration window.
+    /// Personal access tokens also have `sid: None` but are not legacy JWTs.
+    pub legacy_jwt: bool,
 }
 
 impl From<Claims> for MmAuthUser {
@@ -32,27 +35,37 @@ impl From<Claims> for MmAuthUser {
             role: claims.role,
             org_id: claims.org_id,
             sid: claims.sid,
+            legacy_jwt: claims.sid.is_none(),
         }
     }
 }
 
 impl MmAuthUser {
     pub fn has_role(&self, role: &str) -> bool {
+        if self.legacy_jwt && PolicyEngine::is_privileged_role(role) {
+            crate::telemetry::metrics::LEGACY_JWT_PRIVILEGED_DENIED_TOTAL.inc();
+            return false;
+        }
         self.role.split_whitespace().any(|r| r == role)
     }
 
     pub fn has_permission(&self, permission: &Permission) -> bool {
+        if self.legacy_jwt && PolicyEngine::requires_session_bound(permission) {
+            crate::telemetry::metrics::LEGACY_JWT_PRIVILEGED_DENIED_TOTAL.inc();
+            return false;
+        }
         matches!(
             PolicyEngine::check_permission(&self.role, permission),
             AuthzResult::Allow
         )
     }
 
+    pub fn is_global_admin(&self) -> bool {
+        !self.legacy_jwt && PolicyEngine::is_global_admin(&self.role)
+    }
+
     pub fn can_access_owned(&self, owner_id: Uuid, permission: &Permission) -> bool {
-        matches!(
-            PolicyEngine::check_ownership(&self.role, permission, self.user_id, owner_id),
-            AuthzResult::Allow
-        )
+        self.user_id == owner_id || self.has_permission(permission)
     }
 }
 
@@ -126,6 +139,7 @@ where
                     role: user.role,
                     org_id: user.org_id,
                     sid: None,
+                    legacy_jwt: false,
                 }),
                 None => Err(jwt_error),
             },
@@ -147,6 +161,7 @@ mod tests {
             role: "member admin".to_string(),
             org_id: None,
             sid: None,
+            legacy_jwt: false,
         };
 
         assert!(user.has_role("admin"));
@@ -164,6 +179,7 @@ mod tests {
             role: "org_admin member".to_string(),
             org_id: None,
             sid: None,
+            legacy_jwt: false,
         };
 
         assert!(user.has_permission(&permissions::USER_MANAGE));

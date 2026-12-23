@@ -1,6 +1,7 @@
 use axum::{
     extract::{Path, Query, State},
-    response::Redirect,
+    http::{header, HeaderValue},
+    response::{IntoResponse, Redirect},
     Json,
 };
 use deadpool_redis::redis::AsyncCommands;
@@ -13,8 +14,9 @@ use crate::repositories::OAuthRepository;
 use crate::services::oidc_discovery::OidcDiscoveryService;
 
 use super::utils::{
-    generate_code_challenge, generate_code_verifier, generate_nonce, get_mobile_custom_url_schemes,
-    get_site_url, oauth_state_key, sanitize_redirect_path, validate_mobile_redirect_to,
+    build_oauth_binding_cookie, generate_browser_binding_secret, generate_code_challenge,
+    generate_code_verifier, generate_nonce, get_mobile_custom_url_schemes, get_site_url,
+    hash_browser_binding, oauth_state_key, sanitize_redirect_path, validate_mobile_redirect_to,
 };
 use super::{
     LegacyOAuthLoginQuery, LegacyOAuthMobileLoginQuery, OAuthLoginQuery, OAuthStatePayload,
@@ -25,7 +27,7 @@ pub async fn oauth_login(
     State(state): State<AppState>,
     Path(provider_key): Path<String>,
     Query(query): Query<OAuthLoginQuery>,
-) -> Result<Redirect, AppError> {
+) -> Result<axum::response::Response, AppError> {
     // Load provider config
     let config = OAuthRepository::new(&state.db)
         .get_active_sso_config_by_provider_key(&provider_key)
@@ -48,7 +50,8 @@ pub async fn oauth_login(
     // Generate state parameter
     let oauth_state = Uuid::new_v4().to_string();
     let is_mobile = query.mobile.unwrap_or(false);
-    let redirect_after = sanitize_redirect_path(query.redirect_uri.clone());
+    let site_url = get_site_url(&state.db).await;
+    let redirect_after = sanitize_redirect_path(query.redirect_uri.clone(), &site_url);
     let mobile_redirect_to = if is_mobile {
         let app_custom_url_schemes = get_mobile_custom_url_schemes(&state.db).await;
         query
@@ -91,10 +94,35 @@ pub async fn oauth_login(
         .filter(|value| !value.is_empty())
         .map(|value| value.to_ascii_uppercase());
 
+    if is_mobile && (mobile_sso_state.is_none() || mobile_sso_code_challenge.is_none()) {
+        return Err(AppError::BadRequest(
+            "Mobile OAuth login requires state and code_challenge".to_string(),
+        ));
+    }
+    if is_mobile
+        && mobile_sso_code_challenge_method
+            .as_deref()
+            .is_some_and(|method| !method.eq_ignore_ascii_case("S256"))
+    {
+        return Err(AppError::BadRequest(
+            "Unsupported mobile SSO challenge method".to_string(),
+        ));
+    }
+
+    // Web flows bind the state to the initiating browser with a high-entropy
+    // cookie secret (stored only as a hash). Mobile flows use explicit mobile
+    // state + PKCE challenge binding verified during code exchange instead.
+    let browser_binding = if is_mobile {
+        None
+    } else {
+        Some(generate_browser_binding_secret())
+    };
+
     let state_payload = OAuthStatePayload {
         provider_key: provider_key.clone(),
         redirect_after,
         created_at: chrono::Utc::now().timestamp(),
+        browser_binding_hash: browser_binding.as_deref().map(hash_browser_binding),
         nonce: nonce.clone(),
         code_verifier: code_verifier.clone(),
         code_challenge_method: code_challenge.as_ref().map(|_| "S256".to_string()),
@@ -124,11 +152,7 @@ pub async fn oauth_login(
         .await
         .map_err(|e| AppError::Internal(format!("Failed to store OAuth state: {}", e)))?;
 
-    let callback_url = format!(
-        "{}/api/v1/oauth2/{}/callback",
-        get_site_url(&state.db).await,
-        provider_key
-    );
+    let callback_url = format!("{}/api/v1/oauth2/{}/callback", site_url, provider_key);
     let scopes = if config.scopes.is_empty() {
         provider_type.default_scopes()
     } else {
@@ -154,9 +178,14 @@ pub async fn oauth_login(
             })?;
 
             // Use OIDC discovery to get authorization endpoint
-            let discovery = OidcDiscoveryService::new();
+            let discovery = OidcDiscoveryService::for_config(&state.config);
             let discovery_result = discovery.discover(&issuer).await.map_err(|e| {
-                AppError::Internal(format!("OIDC discovery failed for '{}': {}", issuer, e))
+                tracing::warn!(
+                    provider = %provider_key,
+                    error = %e,
+                    "OIDC discovery failed during login"
+                );
+                AppError::Internal("OIDC provider discovery failed".to_string())
             })?;
 
             let mut url = format!(
@@ -190,7 +219,17 @@ pub async fn oauth_login(
         }
     };
 
-    Ok(Redirect::temporary(&auth_url))
+    let mut response = Redirect::temporary(&auth_url).into_response();
+    if let Some(binding) = browser_binding {
+        let cookie = build_oauth_binding_cookie(&binding, state.config.is_production());
+        let header_value = HeaderValue::from_str(&cookie).map_err(|e| {
+            AppError::Internal(format!("Failed to set OAuth binding cookie: {}", e))
+        })?;
+        response
+            .headers_mut()
+            .insert(header::SET_COOKIE, header_value);
+    }
+    Ok(response)
 }
 
 pub async fn legacy_oauth_login(

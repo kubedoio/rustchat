@@ -267,7 +267,7 @@ pub async fn get_user_teams_unread(
     axum::extract::Path(user_id): axum::extract::Path<String>,
     Query(query): Query<TeamsUnreadQuery>,
 ) -> ApiResult<Json<Vec<mm::TeamUnread>>> {
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let exclude_team = parse_optional_team_query(&query.exclude_team)?;
     let include_collapsed_threads = query.include_collapsed_threads.unwrap_or(false);
     let unread = compute_team_unreads(
@@ -287,7 +287,7 @@ pub async fn get_user_team_unread(
     axum::extract::Path((user_id, team_id)): axum::extract::Path<(String, String)>,
     Query(query): Query<TeamUnreadQuery>,
 ) -> ApiResult<Json<mm::TeamUnread>> {
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let team_id = resolve_team_id(&state, &team_id).await?;
     let include_collapsed_threads = query.include_collapsed_threads.unwrap_or(false);
 
