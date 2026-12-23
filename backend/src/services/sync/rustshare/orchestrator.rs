@@ -10,6 +10,7 @@ use crate::crypto;
 use crate::models::knowledge::{CreateKnowledgeDocument, KnowledgeSyncSource, SyncStateUpdate};
 use crate::repositories::KnowledgeRepository;
 use crate::services::knowledge::extractor::ExtractorRegistry;
+use crate::services::outbound_http::OutboundPolicy;
 use crate::storage::S3Client;
 
 use super::client::{RustShareClient, RustShareFile};
@@ -19,6 +20,7 @@ pub struct SyncOrchestrator {
     s3_client: S3Client,
     s3_bucket: String,
     encryption_key: String,
+    outbound_policy: OutboundPolicy,
 }
 
 impl SyncOrchestrator {
@@ -27,12 +29,14 @@ impl SyncOrchestrator {
         s3_client: S3Client,
         s3_bucket: String,
         encryption_key: String,
+        outbound_policy: OutboundPolicy,
     ) -> Self {
         Self {
             db,
             s3_client,
             s3_bucket,
             encryption_key,
+            outbound_policy,
         }
     }
 
@@ -45,7 +49,13 @@ impl SyncOrchestrator {
     ) -> Result<SyncReport, SyncError> {
         let config: RustShareSyncConfig =
             decrypt_config(&sync_source.config_encrypted, &self.encryption_key)?;
-        let client = RustShareClient::new(config.base_url, config.auth_token);
+        // Re-validated on every run: sources saved before this check existed,
+        // or under a looser policy, must not keep working.
+        let client = RustShareClient::new(
+            &config.base_url,
+            config.auth_token,
+            self.outbound_policy.clone(),
+        )?;
         let repo = KnowledgeRepository::new(&self.db);
 
         let mut report = SyncReport::default();

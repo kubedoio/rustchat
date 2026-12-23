@@ -27,7 +27,8 @@ use crate::{
         embedder::OpenAiEmbedder, extractor::ExtractorRegistry, indexer::IndexerService,
         vector_store::PgVectorStore,
     },
-    services::sync::rustshare::orchestrator::SyncOrchestrator,
+    services::outbound_http::OutboundPolicy,
+    services::sync::rustshare::{client as rustshare_client, orchestrator::SyncOrchestrator},
 };
 
 async fn require_agent_in_team(
@@ -701,6 +702,11 @@ async fn create_sync_source(
     Json(req): Json<CreateSyncSourceRequest>,
 ) -> ApiResult<(StatusCode, Json<KnowledgeSyncSource>)> {
     require_admin(&auth)?;
+    validate_sync_source_config(
+        Some(&req.source_type),
+        &req.config,
+        &rustshare_outbound_policy(&state)?,
+    )?;
     let team_id = resolve_user_team_id(&state.db, auth.user_id).await?;
 
     let repo = KnowledgeRepository::new(&state.db);
@@ -767,6 +773,7 @@ async fn update_sync_source(
     let repo = KnowledgeRepository::new(&state.db);
 
     let config_encrypted = if let Some(config) = req.config {
+        validate_sync_source_config(None, &config, &rustshare_outbound_policy(&state)?)?;
         Some(encrypt_sync_config(&config, &state.config.encryption_key)?)
     } else {
         None
@@ -836,11 +843,12 @@ async fn trigger_sync(
         state.s3_client.clone(),
         state.config.s3_bucket.clone(),
         state.config.encryption_key.clone(),
+        rustshare_outbound_policy(&state)?,
     );
     let report = orchestrator
         .full_sync(&source, kb_id, auth.user_id)
         .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+        .map_err(|e| sync_error_response(id, e))?;
 
     Ok(Json(report))
 }
@@ -886,6 +894,62 @@ async fn handle_rustshare_webhook(
     Ok(StatusCode::OK)
 }
 
+fn rustshare_outbound_policy(state: &AppState) -> ApiResult<OutboundPolicy> {
+    OutboundPolicy::with_trusted_hosts(&state.config.integrations.rustshare.trusted_hosts).map_err(
+        |e| {
+            tracing::error!(error = %e, "invalid RustShare trusted host configuration");
+            AppError::Internal("Sync is misconfigured".to_string())
+        },
+    )
+}
+
+/// Reject sync source configs whose `base_url` the backend must not contact.
+///
+/// The sync orchestrator re-checks at request time (DNS can change); this
+/// gives the admin an immediate 400 instead of a stored, broken source.
+fn validate_sync_source_config(
+    source_type: Option<&str>,
+    config: &serde_json::Value,
+    policy: &OutboundPolicy,
+) -> ApiResult<()> {
+    let base_url = config.get("base_url");
+    if base_url.is_none() && source_type != Some("rustshare") {
+        return Ok(());
+    }
+    let base_url = base_url
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::BadRequest("Sync source config requires base_url".to_string()))?;
+    rustshare_client::validate_base_url(base_url, policy).map_err(|_| {
+        AppError::BadRequest(
+            "Sync source base_url must be a public http(s) URL without query or fragment, \
+             or a host listed in RUSTCHAT_INTEGRATIONS_RUSTSHARE_TRUSTED_HOSTS"
+                .to_string(),
+        )
+    })?;
+    Ok(())
+}
+
+/// Map a sync failure to a response without echoing upstream content.
+///
+/// Upstream error bodies and transport errors can contain data from whatever
+/// the sync source points at, so they are logged, never returned.
+fn sync_error_response(
+    sync_source_id: Uuid,
+    error: crate::services::sync::rustshare::orchestrator::SyncError,
+) -> AppError {
+    use crate::services::sync::rustshare::{client::RustShareError, orchestrator::SyncError};
+    tracing::error!(error = %error, %sync_source_id, "RustShare sync failed");
+    match error {
+        SyncError::RustShare(RustShareError::Outbound(_)) => AppError::BadRequest(
+            "Sync source base_url is not allowed by the outbound request policy".to_string(),
+        ),
+        SyncError::RustShare(RustShareError::ApiError { status, .. }) => {
+            AppError::Internal(format!("Sync failed: RustShare returned HTTP {status}"))
+        }
+        _ => AppError::Internal("Sync failed".to_string()),
+    }
+}
+
 fn encrypt_sync_config(config: &serde_json::Value, key: &str) -> ApiResult<String> {
     let config_json = serde_json::to_string(config)
         .map_err(|e| AppError::BadRequest(format!("Invalid config: {}", e)))?;
@@ -922,5 +986,60 @@ mod tests {
         assert!(super::validate_chunk_config(Some(64), Some(32)).is_ok()); // exactly half
         assert!(super::validate_chunk_config(Some(512), Some(64)).is_ok());
         assert!(super::validate_chunk_config(None, None).is_ok()); // defaults 512/50
+    }
+
+    #[test]
+    fn sync_source_config_rejects_internal_base_urls() {
+        use super::{validate_sync_source_config, OutboundPolicy};
+        let policy = OutboundPolicy::public_only();
+        let cfg = |url: &str| serde_json::json!({ "base_url": url, "folder_id": "a" });
+
+        for url in [
+            "http://169.254.169.254/latest/meta-data/#",
+            "http://127.0.0.1",
+            "http://rustshare:8080",
+            "https://share.example.com/?",
+        ] {
+            assert!(
+                validate_sync_source_config(Some("rustshare"), &cfg(url), &policy).is_err(),
+                "{url} must be rejected"
+            );
+            assert!(
+                validate_sync_source_config(None, &cfg(url), &policy).is_err(),
+                "{url} must be rejected on update"
+            );
+        }
+        assert!(
+            validate_sync_source_config(Some("rustshare"), &serde_json::json!({}), &policy)
+                .is_err(),
+            "rustshare sources need a base_url"
+        );
+        assert!(
+            validate_sync_source_config(Some("rustshare"), &cfg("https://1.1.1.1"), &policy)
+                .is_ok()
+        );
+
+        let trusted = OutboundPolicy::with_trusted_hosts(&["rustshare:8080"]).unwrap();
+        assert!(validate_sync_source_config(
+            Some("rustshare"),
+            &cfg("http://rustshare:8080"),
+            &trusted
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn sync_errors_do_not_echo_upstream_bodies() {
+        use crate::services::sync::rustshare::{client::RustShareError, orchestrator::SyncError};
+        let err = super::sync_error_response(
+            uuid::Uuid::nil(),
+            SyncError::RustShare(RustShareError::ApiError {
+                status: 404,
+                body: "ami-id\ninstance-id\niam/".to_string(),
+            }),
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("404"));
+        assert!(!msg.contains("instance-id"), "body leaked: {msg}");
     }
 }

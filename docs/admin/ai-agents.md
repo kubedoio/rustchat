@@ -97,6 +97,14 @@ Operational notes:
 - Monitor indexing errors after large syncs.
 - Revoke or rotate sync credentials when ownership changes.
 
+The sync source `base_url` must be a public `http`/`https` URL on port 80 or 443, without a query string or fragment. RustChat refuses to contact private, loopback or link-local addresses and does not follow redirects. If RustShare runs on your internal network, list it explicitly:
+
+```bash
+RUSTCHAT_INTEGRATIONS_RUSTSHARE_TRUSTED_HOSTS=rustshare:8080,files.corp.example
+```
+
+Entries are `host` (any port) or `host:port`. Only list hosts you operate: any team admin can point a sync source at a trusted host. Cloud metadata addresses stay blocked even if listed.
+
 ## Tools
 
 Tools are server-side capabilities that agents may call during response generation. They are disabled unless configured by the operator.

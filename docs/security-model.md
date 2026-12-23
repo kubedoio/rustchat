@@ -75,6 +75,31 @@ the #415 staging evidence and an approved rollout gate are available.
 
 System role changes (`PUT /api/v4/users/{id}/roles`, `POST /api/v4/users/{id}/demote`, `POST /api/v4/users/{id}/promote`, and `PATCH /api/v1/admin/users/{id}`) commit the new role, a `users.token_version` bump, and the revocation of all of that user's session rows in a single transaction. The handler then publishes the `auth:revoke` fence on Redis so other nodes' warm session and version cache entries fail validation immediately (they are invalidated, not physically removed), because v4 authorization reads the role claim from the signed token and the old tokens would otherwise keep their previous privileges until expiry. A request that does not change the stored role is a no-op: it writes nothing and revokes nothing, so idempotent client retries do not log the user out. OIDC role sync in the login callback uses the same role, `token_version` bump, and session-revocation transaction and `auth:revoke` fence when the synced role changes; an unchanged synced role is a no-op, and the new login's token is minted afterwards at the new version. Team and channel roles are resolved from the database on each request rather than from token claims, so changing them does not revoke sessions.
 
+## Outbound Requests (SSRF)
+
+Any URL that a user, tenant admin or remote server can influence (RustShare
+sync source `base_url`, webhook and slash-command callbacks, Buzz relay URLs)
+is fetched through `services::outbound_http::guarded_client` (or the
+equivalent webhook helper). It allows only `http`/`https` without embedded
+credentials, rejects private, loopback, link-local, CGNAT and other reserved
+addresses and non-80/443 ports, resolves DNS once and pins the vetted
+addresses, never follows redirects, and bypasses system proxies. The check runs
+on every request, not only when the URL is saved.
+
+Operators can let RustShare sync reach an internal instance by listing it in
+`RUSTCHAT_INTEGRATIONS_RUSTSHARE_TRUSTED_HOSTS` (comma-separated `host` or
+`host:port`). Link-local addresses, including cloud metadata endpoints, stay
+blocked even for trusted hosts.
+
+Upstream response bodies and transport errors are logged, not returned to API
+callers.
+
+The rule is enforced in CI: `backend/clippy.toml` denies constructing
+`reqwest` clients directly in the library crate. A call site whose destination
+is fixed or operator-configured must carry
+`#[allow(clippy::disallowed_methods, reason = "...")]` explaining why the URL is
+trusted.
+
 ## Dependency Security Process
 
 - **Dependabot** monitors Cargo, npm, GitHub Actions, and Docker dependencies
@@ -110,6 +135,7 @@ Nightly container images are built automatically from `main`. They are not guara
 - [ ] Set `RUSTCHAT_ENVIRONMENT=production`
 - [ ] Generate strong secrets (≥32 chars, high entropy, unique per secret)
 - [ ] Set explicit `RUSTCHAT_CORS_ALLOWED_ORIGINS` (no wildcards)
+- [ ] Only list hosts you control in `RUSTCHAT_INTEGRATIONS_RUSTSHARE_TRUSTED_HOSTS`
 - [ ] Use `RUSTCHAT_SECURITY_OAUTH_TOKEN_DELIVERY=cookie`
 - [ ] Keep WebSocket tokens out of query strings; query-token transport is rejected by the server
 - [ ] Enable rate limiting (on by default)
