@@ -21,7 +21,9 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use crate::services::webhooks::{callback_addresses_are_safe, is_valid_callback_url};
+use crate::services::webhooks::{
+    callback_addresses_are_safe, embedded_ipv4, is_valid_callback_url,
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -73,7 +75,7 @@ impl OutboundPolicy {
         let Some(host) = url.host_str() else {
             return false;
         };
-        let host = host.to_ascii_lowercase();
+        let host = normalize_host(host);
         let port = url.port_or_known_default();
         self.trusted_hosts
             .iter()
@@ -81,24 +83,48 @@ impl OutboundPolicy {
     }
 }
 
+fn normalize_host(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
 fn parse_trusted_host(entry: &str) -> Result<TrustedHost, String> {
     let entry = entry.trim();
     let invalid = || format!("invalid trusted host entry {entry:?}; expected host or host:port");
-    if entry.is_empty() || entry.contains('/') || entry.contains('@') {
+
+    // Split host and port by hand: anything that is not exactly `host` or
+    // `host:port` is a typo that could widen the allowlist, so reject it.
+    let (host, port) = if let Some(rest) = entry.strip_prefix('[') {
+        let (addr, tail) = rest.split_once(']').ok_or_else(invalid)?;
+        let port = match tail {
+            "" => None,
+            _ => Some(tail.strip_prefix(':').ok_or_else(invalid)?),
+        };
+        (format!("[{addr}]"), port)
+    } else {
+        match entry.split_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port)),
+            None => (entry.to_string(), None),
+        }
+    };
+    let port = match port {
+        None => None,
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(p.parse::<u16>().map_err(|_| invalid())?)
+        }
+        Some(_) => return Err(invalid()),
+    };
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|c| c.is_whitespace() || "/?#@\\%".contains(c))
+    {
         return Err(invalid());
     }
-    // Reuse the URL parser so host normalisation (IDNA, IPv6 brackets) matches
-    // what `trusts` later sees in `Url::host_str`.
-    let parsed: reqwest::Url = format!("http://{entry}").parse().map_err(|_| invalid())?;
-    let host = parsed.host_str().ok_or_else(invalid)?.to_ascii_lowercase();
-    let explicit_port = entry
-        .rsplit_once(':')
-        .is_some_and(|(_, tail)| !tail.contains(']'));
-    let port = if explicit_port {
-        Some(parsed.port_or_known_default().ok_or_else(invalid)?)
-    } else {
-        None
-    };
+
+    // Reuse the URL parser so host normalisation (IDNA, IPv6 compression)
+    // matches what `trusts` later sees in `Url::host_str`.
+    let parsed: reqwest::Url = format!("http://{host}/").parse().map_err(|_| invalid())?;
+    let host = normalize_host(parsed.host_str().ok_or_else(invalid)?);
     Ok(TrustedHost { host, port })
 }
 
@@ -112,8 +138,8 @@ fn is_always_blocked(ip: IpAddr) -> bool {
             v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()
         }
         IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_always_blocked(IpAddr::V4(mapped));
+            if let Some(v4) = embedded_ipv4(v6) {
+                return is_always_blocked(IpAddr::V4(v4));
             }
             let s = v6.segments();
             v6.is_unspecified()
@@ -227,6 +253,20 @@ mod tests {
             "http://[::1]/",
             "http://[::ffff:127.0.0.1]/",
             "http://[fd00:ec2::254]/",
+            "http://[64:ff9b::a9fe:a9fe]/",
+            "http://[64:ff9b::7f00:1]/",
+            "http://[2002:7f00:1::]/",
+            "http://[::7f00:1]/",
+            "http://[::ffff:0:7f00:1]/",
+            "http://[2001:0:4136:e378::1]/",
+            "http://0.1.2.3/",
+            "http://192.0.0.192/",
+            "http://240.0.0.1/",
+            "http://2130706433/",
+            "http://0x7f000001/",
+            "http://foo.localhost/",
+            "http://localhost./",
+            "http://metadata.google.internal./",
             "http://100.64.0.1/",
             "http://metadata.google.internal/",
             "http://1.1.1.1:8080/",
@@ -287,15 +327,72 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_addresses_blocked_even_when_trusted() {
-        let policy =
-            OutboundPolicy::with_trusted_hosts(&["169.254.169.254", "[fd00:ec2::254]"]).unwrap();
-        for url in ["http://169.254.169.254/", "http://[fd00:ec2::254]/"] {
+        let policy = OutboundPolicy::with_trusted_hosts(&[
+            "169.254.169.254",
+            "[fd00:ec2::254]",
+            "[64:ff9b::a9fe:a9fe]",
+        ])
+        .unwrap();
+        for url in [
+            "http://169.254.169.254/",
+            "http://[fd00:ec2::254]/",
+            "http://[64:ff9b::a9fe:a9fe]/",
+        ] {
             assert_eq!(
                 guarded_client(url, &policy, T).await.err(),
                 Some(OutboundUrlError::Disallowed),
                 "{url} must be rejected"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn trusted_host_matching_ignores_trailing_dot_and_case() {
+        let policy = OutboundPolicy::with_trusted_hosts(&["LocalHost.:8080"]).unwrap();
+        assert!(guarded_client("http://localhost:8080/", &policy, T)
+            .await
+            .is_ok());
+        assert!(guarded_client("http://localhost.:8080/", &policy, T)
+            .await
+            .is_ok());
+        // An explicit default port matches URLs that omit it.
+        let policy = OutboundPolicy::with_trusted_hosts(&["localhost:80"]).unwrap();
+        assert!(guarded_client("http://localhost/", &policy, T)
+            .await
+            .is_ok());
+    }
+
+    /// Complements the clippy `disallowed-methods` guardrail, which cannot
+    /// match `Default` trait impls.
+    #[test]
+    fn no_default_constructed_reqwest_clients() {
+        fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, hits);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let src = std::fs::read_to_string(&path).unwrap();
+                    for (i, line) in src.lines().enumerate() {
+                        if ["Client::default()", "ClientBuilder::default()"]
+                            .iter()
+                            .any(|p| line.contains(p) && !line.contains("\"Client"))
+                        {
+                            hits.push(format!("{}:{}", path.display(), i + 1));
+                        }
+                    }
+                }
+            }
+        }
+        let mut hits = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut hits,
+        );
+        assert!(
+            hits.is_empty(),
+            "use services::outbound_http::guarded_client instead of a default reqwest client: {hits:?}"
+        );
     }
 
     #[test]
@@ -323,7 +420,21 @@ mod tests {
                 },
             ]
         );
-        for bad in ["", "http://x", "a/b", "u@h", "host:notaport"] {
+        for bad in [
+            "",
+            "http://x",
+            "a/b",
+            "u@h",
+            "host:notaport",
+            "host:",
+            "host:8080?x",
+            "host?x",
+            "host#x",
+            "host:80:80",
+            "a b",
+            "[::1]x",
+            "host:99999",
+        ] {
             assert!(
                 OutboundPolicy::with_trusted_hosts(&[bad]).is_err(),
                 "{bad:?} should be rejected"

@@ -8,6 +8,10 @@
 # constants, env/config-file URLs, system-admin-only settings), annotate the
 # call with `#[allow(clippy::disallowed_methods, reason = "...")]` stating why
 # the URL is trusted. Reviewers should challenge every new `allow`.
+#
+# Clippy cannot target trait methods such as `reqwest::Client::default()`;
+# `services::outbound_http::tests::no_default_constructed_reqwest_clients`
+# covers those explicit forms instead.
 disallowed-methods = [
     { path = "reqwest::Client::new", reason = "use services::outbound_http::guarded_client for user-influenced URLs, or #[allow] with a reason (see clippy.toml)" },
     { path = "reqwest::Client::builder", reason = "use services::outbound_http::guarded_client for user-influenced URLs, or #[allow] with a reason (see clippy.toml)" },

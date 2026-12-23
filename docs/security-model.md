@@ -95,7 +95,8 @@ Upstream response bodies and transport errors are logged, not returned to API
 callers.
 
 The rule is enforced in CI: `backend/clippy.toml` denies constructing
-`reqwest` clients directly in the library crate. A call site whose destination
+`reqwest` clients directly in the library crate, and a unit test catches
+`Client::default()`, which clippy cannot target. A call site whose destination
 is fixed or operator-configured must carry
 `#[allow(clippy::disallowed_methods, reason = "...")]` explaining why the URL is
 trusted.

@@ -15,10 +15,13 @@ use crate::services::outbound_http::{self, OutboundPolicy, OutboundUrlError};
 /// backend. The orchestrator skips larger files with a logged warning.
 pub const MAX_DOWNLOAD_BYTES: i64 = 100 * 1024 * 1024;
 
-/// Upper bound on how much of an upstream error body is kept for logs.
+/// Upper bound on how much of an upstream error body is read (for logs).
 const MAX_ERROR_BODY_BYTES: usize = 1024;
 
-const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound on a single file listing page.
+const MAX_LIST_BYTES: usize = 10 * 1024 * 1024;
+
+const LIST_TIMEOUT: Duration = Duration::from_secs(60);
 // Generous because legitimate large downloads take a while; the size cap in
 // `download_file` bounds memory, this bounds time.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -101,14 +104,12 @@ impl RustShareClient {
         }
         // Redirects are not followed, so a 3xx lands here too.
         let status = response.status().as_u16();
-        let mut body = response.text().await.unwrap_or_default();
-        if body.len() > MAX_ERROR_BODY_BYTES {
-            let mut end = MAX_ERROR_BODY_BYTES;
-            while !body.is_char_boundary(end) {
-                end -= 1;
+        let body = match read_capped(response, MAX_ERROR_BODY_BYTES).await {
+            Ok(Capped::Complete(bytes)) | Ok(Capped::Truncated(bytes)) => {
+                String::from_utf8_lossy(&bytes).into_owned()
             }
-            body.truncate(end);
-        }
+            Err(_) => String::new(),
+        };
         Err(RustShareError::ApiError { status, body })
     }
 
@@ -134,8 +135,12 @@ impl RustShareClient {
         }
 
         let response = self.get(url, LIST_TIMEOUT).await?;
-        let list: RustShareFileList = response.json().await?;
-        Ok(list)
+        match read_capped(response, MAX_LIST_BYTES).await? {
+            Capped::Complete(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Capped::Truncated(_) => Err(RustShareError::ResponseTooLarge {
+                limit: MAX_LIST_BYTES,
+            }),
+        }
     }
 
     /// Download a file's content.
@@ -158,19 +163,37 @@ impl RustShareClient {
             }
         }
 
-        let mut data: Vec<u8> = Vec::new();
-        let mut stream = response;
-        while let Some(chunk) = stream.chunk().await? {
-            if (data.len() + chunk.len()) as i64 > MAX_DOWNLOAD_BYTES {
-                return Err(RustShareError::FileTooLarge {
-                    declared: -1, // unknown; exceeded while streaming
-                    limit: MAX_DOWNLOAD_BYTES,
-                });
-            }
-            data.extend_from_slice(&chunk);
+        match read_capped(response, MAX_DOWNLOAD_BYTES as usize).await? {
+            Capped::Complete(data) => Ok(data),
+            Capped::Truncated(_) => Err(RustShareError::FileTooLarge {
+                declared: -1, // unknown; exceeded while streaming
+                limit: MAX_DOWNLOAD_BYTES,
+            }),
         }
-        Ok(data)
     }
+}
+
+enum Capped {
+    Complete(Vec<u8>),
+    /// The body exceeded the limit; holds the first `limit` bytes.
+    Truncated(Vec<u8>),
+}
+
+/// Read at most `limit` bytes of a response body, never buffering more.
+async fn read_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Capped, reqwest::Error> {
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let room = limit - data.len();
+        if chunk.len() > room {
+            data.extend_from_slice(&chunk[..room]);
+            return Ok(Capped::Truncated(data));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(Capped::Complete(data))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -183,6 +206,8 @@ pub enum RustShareError {
     Serialization(#[from] serde_json::Error),
     #[error("file too large: declared {declared} bytes, limit {limit}")]
     FileTooLarge { declared: i64, limit: i64 },
+    #[error("response exceeded {limit} bytes")]
+    ResponseTooLarge { limit: usize },
     #[error("sync source URL rejected: {0}")]
     Outbound(#[from] OutboundUrlError),
 }
@@ -329,6 +354,18 @@ mod tests {
             Err(RustShareError::ApiError { status: 500, body }) => {
                 assert_eq!(body.len(), MAX_ERROR_BODY_BYTES)
             }
+            other => panic!("expected ApiError, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_listing_is_rejected_without_buffering_it() {
+        let big = format!(r#"{{"files":[],"pad":"{}"}}"#, "x".repeat(MAX_LIST_BYTES));
+        let host = serve(Router::new().route("/{*rest}", get(move || async move { big }))).await;
+        let policy = OutboundPolicy::with_trusted_hosts(&[host.as_str()]).unwrap();
+        let client = RustShareClient::new(&format!("http://{host}"), "tok".into(), policy).unwrap();
+        match client.list_files("f", None, None).await {
+            Err(RustShareError::ResponseTooLarge { .. }) => {}
             other => panic!("expected ApiError, got {other:?}"),
         }
     }
