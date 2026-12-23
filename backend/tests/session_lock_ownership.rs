@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustchat::jobs::buzz_outbox_lock::BUZZ_OUTBOX_DISPATCH_LOCK_KEY;
 use rustchat::jobs::realtime_replay_retention::REALTIME_REPLAY_RETENTION_LOCK_KEY;
 use rustchat::jobs::retention::RETENTION_WORKER_LOCK_KEY;
 use rustchat::jobs::session_lock::{
@@ -109,6 +110,7 @@ fn lock_keys_are_distinct() {
         REALTIME_REPLAY_RETENTION_LOCK_KEY,
         RETENTION_WORKER_LOCK_KEY,
         UPLOAD_CLEANUP_LOCK_KEY,
+        BUZZ_OUTBOX_DISPATCH_LOCK_KEY,
     ];
     for (i, a) in keys.iter().enumerate() {
         assert!(!keys[i + 1..].contains(a), "duplicate lock key {a:#x}");
