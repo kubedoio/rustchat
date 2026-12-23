@@ -136,10 +136,12 @@ async fn get_custom_profile_group(
 /// GET /users/{user_id}/custom_profile_attributes - Get a user's custom profile attributes
 async fn get_user_custom_profile_attributes(
     State(state): State<AppState>,
-    _auth: MmAuthUser,
+    auth: MmAuthUser,
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<UserCustomProfileAttributeSimple>> {
-    let user_id = parse_mm_or_uuid(&user_id).ok_or_else(|| AppError::InvalidUserId)?;
+    // Reads follow the E8-T02 org-aware target policy: self, global admins,
+    // and same-organization admins with USER_MANAGE.
+    let user_id = crate::api::v4::users::resolve_user_id(&state, &user_id, &auth).await?;
 
     let attrs: Vec<CustomProfileAttribute> = sqlx::query_as(
         r#"
@@ -180,13 +182,7 @@ async fn patch_user_custom_profile_attributes(
     Path(user_id): Path<String>,
     Json(values): Json<UserCustomProfileAttributeSimple>,
 ) -> ApiResult<Json<UserCustomProfileAttributeSimple>> {
-    let target_user_id = parse_mm_or_uuid(&user_id).ok_or_else(|| AppError::InvalidUserId)?;
-
-    if !auth.can_access_owned(target_user_id, &permissions::USER_MANAGE) {
-        return Err(AppError::Forbidden(
-            "Cannot update another user's custom profile attributes".to_string(),
-        ));
-    }
+    let target_user_id = crate::api::v4::users::resolve_user_id(&state, &user_id, &auth).await?;
 
     let updated_values =
         patch_custom_profile_values_for_user(&state, target_user_id, values).await?;

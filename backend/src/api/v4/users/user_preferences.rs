@@ -27,7 +27,7 @@ pub async fn get_preferences_for_user(
     auth: MmAuthUser,
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<Vec<mm::Preference>>> {
-    let user_id = resolve_user_id(&user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &user_id, &auth).await?;
     fetch_preferences(&state, user_id).await
 }
 
@@ -49,7 +49,7 @@ pub async fn get_preferences_by_category(
     auth: MmAuthUser,
     Path((user_id, category)): Path<(String, String)>,
 ) -> ApiResult<Json<Vec<mm::Preference>>> {
-    let user_id = resolve_user_id(&user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &user_id, &auth).await?;
     let rows = UserRepository::new(&state.db)
         .get_preferences_by_category(user_id, &category)
         .await
@@ -63,7 +63,7 @@ pub async fn get_preference_by_category_and_name(
     auth: MmAuthUser,
     Path((user_id, category, preference_name)): Path<(String, String, String)>,
 ) -> ApiResult<Json<mm::Preference>> {
-    let user_id = resolve_user_id(&user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &user_id, &auth).await?;
     let row = UserRepository::new(&state.db)
         .get_preference(user_id, &category, &preference_name)
         .await?
@@ -92,7 +92,7 @@ pub async fn update_preferences_for_user(
 ) -> ApiResult<impl IntoResponse> {
     let prefs: Vec<mm::Preference> = parse_body(&headers, &body, "Invalid preferences body")?;
     validate_preferences_len(&prefs)?;
-    let user_id = resolve_user_id(&user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &user_id, &auth).await?;
     update_preferences_internal(&state, user_id, prefs).await
 }
 
@@ -105,7 +105,7 @@ pub async fn delete_preferences_for_user(
 ) -> ApiResult<impl IntoResponse> {
     let prefs: Vec<mm::Preference> = parse_body(&headers, &body, "Invalid preferences body")?;
     validate_preferences_len(&prefs)?;
-    let user_id = resolve_user_id(&user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &user_id, &auth).await?;
 
     let repo = UserRepository::new(&state.db);
     for pref in prefs {

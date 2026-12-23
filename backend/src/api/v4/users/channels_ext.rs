@@ -233,7 +233,7 @@ pub async fn get_user_channel_members(
         }
     }
 
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let rows: Vec<UserChannelMemberCompatRow> = sqlx::query_as(
         r#"
         SELECT

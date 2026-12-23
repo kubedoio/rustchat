@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 use super::MmAuthUser;
 use crate::api::AppState;
-use crate::auth::policy::permissions;
+use crate::auth::policy::{permissions, AuthzResult, PolicyEngine};
 use crate::auth::{hash_password, verify_password};
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::id::parse_mm_or_uuid;
@@ -43,8 +43,11 @@ pub async fn update_user_roles(
     crate::services::session_revocation::update_user_role_and_publish(
         &state,
         auth.user_id,
+        &auth.role,
+        auth.org_id,
         user_id,
         role,
+        serde_json::json!({ "action": "role_change", "role": role }),
     )
     .await?;
 
@@ -133,8 +136,11 @@ pub async fn demote_user(
     crate::services::session_revocation::update_user_role_and_publish(
         &state,
         auth.user_id,
+        &auth.role,
+        auth.org_id,
         user_id,
         "member",
+        serde_json::json!({ "action": "role_change", "role": "member" }),
     )
     .await?;
     Ok(super::status_ok())
@@ -153,8 +159,11 @@ pub async fn promote_user(
     crate::services::session_revocation::update_user_role_and_publish(
         &state,
         auth.user_id,
+        &auth.role,
+        auth.org_id,
         user_id,
         "system_admin",
+        serde_json::json!({ "action": "role_change", "role": "system_admin" }),
     )
     .await?;
     Ok(super::status_ok())
@@ -169,9 +178,52 @@ pub async fn convert_user_to_bot(
         return Err(AppError::InsufficientPermissions);
     }
     let user_id = parse_mm_or_uuid(&user_id).ok_or_else(|| AppError::InvalidUserId)?;
-    UserRepository::new(&state.db)
-        .update_is_bot(user_id)
+
+    // Lock the target row so the role hierarchy/org check cannot race with a
+    // concurrent promotion to system_admin.
+    let mut tx = state.db.begin().await?;
+    let target: Option<(String, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT role, org_id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((target_role, target_org_id)) = target else {
+        return Err(AppError::UserNotFound);
+    };
+
+    if let AuthzResult::Deny(reason) = PolicyEngine::check_role_mutation(
+        &auth.role,
+        auth.org_id,
+        &target_role,
+        target_org_id,
+        None,
+    ) {
+        return Err(AppError::Forbidden(reason.to_string()));
+    }
+
+    // Bot conversion only changes presentation identity (`is_bot`); it does
+    // not alter authorization claims or issue/revoke credentials. Sessions are
+    // therefore intentionally left intact and the change is audited.
+    sqlx::query("UPDATE users SET is_bot = true, updated_at = NOW() WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
+
+    if let Err(error) = audit(
+        &state.db,
+        Some(auth.user_id),
+        AuditAction::UserUpdate,
+        "user",
+        Some(user_id),
+        serde_json::json!({ "action": "convert_to_bot", "via": "v4" }),
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to record bot conversion audit entry");
+    }
+
     Ok(super::status_ok())
 }
 
@@ -187,7 +239,7 @@ pub async fn update_user_password(
     axum::extract::Path(user_id): axum::extract::Path<String>,
     Json(input): Json<UpdatePasswordRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let user_id = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let user_id = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     let user: User = UserRepository::new(&state.db)
         .get_by_id(user_id)
         .await?
@@ -279,26 +331,29 @@ pub async fn check_user_mfa(headers: HeaderMap, body: Bytes) -> ApiResult<Json<s
 }
 
 pub async fn update_user_mfa(
+    State(state): State<AppState>,
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
 ) -> ApiResult<axum::response::Response> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let _ = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     Ok(crate::api::v4::stubs::unsupported("mfa"))
 }
 
 pub async fn generate_mfa_secret(
+    State(state): State<AppState>,
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
 ) -> ApiResult<axum::response::Response> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let _ = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     Ok(crate::api::v4::stubs::unsupported("mfa"))
 }
 
 pub async fn get_user_audits(
+    State(state): State<AppState>,
     auth: MmAuthUser,
     axum::extract::Path(user_id): axum::extract::Path<String>,
 ) -> ApiResult<axum::response::Response> {
-    let _ = super::user_sidebar_categories::resolve_user_id(&user_id, &auth)?;
+    let _ = super::user_sidebar_categories::resolve_user_id(&state, &user_id, &auth).await?;
     Ok(crate::api::v4::stubs::unsupported("audits"))
 }
 

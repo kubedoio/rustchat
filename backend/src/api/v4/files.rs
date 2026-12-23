@@ -25,7 +25,11 @@ use crate::repositories::{ChannelRepository, FileRepository};
 
 /// Verify the requesting user can access a file (must be member of the file's channel).
 /// Files without a channel_id (e.g. profile photos) are accessible to any authenticated user.
-async fn check_file_access(state: &AppState, file: &FileInfo, user_id: Uuid) -> ApiResult<()> {
+pub(crate) async fn check_file_access(
+    state: &AppState,
+    file: &FileInfo,
+    user_id: Uuid,
+) -> ApiResult<()> {
     let Some(channel_id) = file.channel_id else {
         return Ok(());
     };

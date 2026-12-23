@@ -154,13 +154,38 @@ fn group_member_json(
 }
 
 async fn emit_received_group_event(state: &AppState, group: &GroupListRow) {
+    let include_members = group.deleted_at.is_none();
+    let recipients = match GroupRepository::new(&state.db)
+        .list_group_event_recipient_ids(group.id, include_members)
+        .await
+    {
+        Ok(recipients) => recipients,
+        Err(error) => {
+            // Fail closed: never fall back to a global broadcast if audience
+            // resolution fails.
+            tracing::warn!(
+                group_id = %group.id,
+                %error,
+                "failed to resolve received_group recipients; dropping event"
+            );
+            return;
+        }
+    };
+
     let group_payload = group_json(group);
     let group_encoded = serde_json::to_string(&group_payload).unwrap_or_else(|_| "{}".to_string());
     let event = crate::realtime::WsEnvelope::event(
         crate::realtime::EventType::ReceivedGroup,
         json!({ "group": group_encoded }),
         None,
-    );
+    )
+    .with_broadcast(crate::realtime::WsBroadcast {
+        channel_id: None,
+        team_id: None,
+        user_id: None,
+        exclude_user_id: None,
+        user_ids: Some(recipients),
+    });
     state.ws_hub.broadcast(event).await;
 }
 

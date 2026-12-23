@@ -34,8 +34,8 @@ async fn main() -> anyhow::Result<()> {
     if config.auth_session_enforcement {
         info!("AUTH_SESSION_ENFORCEMENT=on: legacy JWTs without sid/jti/ver are rejected");
     } else {
-        info!(
-            "AUTH_SESSION_ENFORCEMENT=off: legacy JWTs without sid/jti/ver are allowed during the migration window (remove this escape hatch before GA, target 2027-03-31)"
+        warn!(
+            "AUTH_SESSION_ENFORCEMENT=off: sid-less legacy JWTs are accepted on non-privileged routes only; privileged/admin routes reject them during the migration window (remove this escape hatch before GA, target 2027-03-31)"
         );
     }
 

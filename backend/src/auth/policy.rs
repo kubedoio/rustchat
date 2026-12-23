@@ -268,6 +268,129 @@ impl PolicyEngine {
         // Otherwise check role permission
         Self::check_permission(role, permission)
     }
+
+    /// Whether a permission represents a privileged/administrative operation
+    /// that requires a session-bound token even while legacy-JWT enforcement
+    /// is off.
+    pub fn requires_session_bound(permission: &Permission) -> bool {
+        *permission == permissions::SYSTEM_MANAGE
+            || *permission == permissions::ADMIN_FULL
+            || *permission == permissions::USER_MANAGE
+            || *permission == permissions::TEAM_MANAGE
+            || *permission == permissions::CHANNEL_MANAGE
+    }
+
+    /// Whether a role name is an administrative role that must not be trusted
+    /// from a legacy JWT for privileged-route authorization.
+    pub fn is_privileged_role(role: &str) -> bool {
+        Self::parse_roles(role).any(|role_name| {
+            matches!(
+                role_name,
+                ROLE_SYSTEM_ADMIN | ROLE_ORG_ADMIN | ROLE_TEAM_ADMIN | ROLE_ADMIN
+            )
+        })
+    }
+
+    /// Whether the role grants a global (cross-organization) administration
+    /// capability. `SYSTEM_MANAGE` and `ADMIN_FULL` are both global.
+    pub fn is_global_admin(role: &str) -> bool {
+        matches!(
+            Self::check_permission(role, &permissions::SYSTEM_MANAGE),
+            AuthzResult::Allow
+        ) || matches!(
+            Self::check_permission(role, &permissions::ADMIN_FULL),
+            AuthzResult::Allow
+        )
+    }
+
+    /// Whether a (possibly multi-role) role string contains `system_admin`.
+    pub fn has_system_admin_role(role: &str) -> bool {
+        Self::parse_roles(role).any(|token| token == ROLE_SYSTEM_ADMIN)
+    }
+
+    /// Authorize a caller to act on another user's resources.
+    ///
+    /// Policy (E8-T02):
+    /// * self is always allowed;
+    /// * global administrators (`SYSTEM_MANAGE`/`ADMIN_FULL`) may act on any
+    ///   target;
+    /// * delegated callers need the requested permission **and** a matching
+    ///   organization: both `caller_org_id` and `target_org_id` must be
+    ///   `Some` and equal. Users without an organization boundary are not
+    ///   reachable by delegated administrators.
+    pub fn check_user_target(
+        caller_user_id: Uuid,
+        caller_role: &str,
+        caller_org_id: Option<Uuid>,
+        target_user_id: Uuid,
+        target_org_id: Option<Uuid>,
+        permission: &Permission,
+    ) -> AuthzResult {
+        if caller_user_id == target_user_id {
+            return AuthzResult::Allow;
+        }
+
+        if Self::is_global_admin(caller_role) {
+            return AuthzResult::Allow;
+        }
+
+        if !matches!(
+            Self::check_permission(caller_role, permission),
+            AuthzResult::Allow
+        ) {
+            return AuthzResult::Deny("Permission denied");
+        }
+
+        match (caller_org_id, target_org_id) {
+            (Some(caller_org), Some(target_org)) if caller_org == target_org => AuthzResult::Allow,
+            _ => AuthzResult::Deny("Organization boundary denied"),
+        }
+    }
+
+    /// Authorize a role or bot mutation against a target user.
+    ///
+    /// Policy (E8-T01):
+    /// * only global administrators may modify a user holding `system_admin`
+    ///   or assign `system_admin`;
+    /// * non-global callers need `USER_MANAGE` and a matching non-null
+    ///   organization;
+    /// * global administrators bypass the organization boundary.
+    ///
+    /// `new_role` is `None` for mutations that do not change the role (for
+    /// example bot conversion), but still protects `system_admin` targets.
+    pub fn check_role_mutation(
+        caller_role: &str,
+        caller_org_id: Option<Uuid>,
+        target_role: &str,
+        target_org_id: Option<Uuid>,
+        new_role: Option<&str>,
+    ) -> AuthzResult {
+        let global = Self::is_global_admin(caller_role);
+        let target_is_system_admin = Self::has_system_admin_role(target_role);
+        let assigns_system_admin = new_role.map(Self::has_system_admin_role).unwrap_or(false);
+
+        if (target_is_system_admin || assigns_system_admin) && !global {
+            return AuthzResult::Deny(
+                "Only system administrators may modify system administrators",
+            );
+        }
+
+        if global {
+            return AuthzResult::Allow;
+        }
+
+        if !matches!(
+            Self::check_permission(caller_role, &permissions::USER_MANAGE),
+            AuthzResult::Allow
+        ) {
+            return AuthzResult::Deny("Permission denied");
+        }
+
+        match (caller_org_id, target_org_id) {
+            (Some(caller_org), Some(target_org)) if caller_org == target_org => AuthzResult::Allow,
+            _ => AuthzResult::Deny("Organization boundary denied"),
+        }
+    }
 }
 
 /// Helper macros for authorization

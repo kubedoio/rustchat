@@ -130,7 +130,7 @@ pub async fn patch_user(
     body: Bytes,
 ) -> ApiResult<Json<mm::User>> {
     let input: PatchMeRequest = parse_body(&headers, &body, "Invalid patch body")?;
-    let user_id = resolve_user_id(&user_id, &auth)?;
+    let user_id = resolve_user_id(&state, &user_id, &auth).await?;
     let timezone = parse_timezone_for_update(input.timezone.as_ref());
 
     // Update user profile fields

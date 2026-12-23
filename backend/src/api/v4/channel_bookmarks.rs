@@ -19,7 +19,7 @@ use crate::models::channel_bookmark::{
     UpdateBookmarkRequest,
 };
 use crate::realtime::{WsBroadcast, WsEnvelope};
-use crate::repositories::{BookmarkRepository, ChannelRepository};
+use crate::repositories::{BookmarkRepository, ChannelRepository, FileRepository};
 
 /// Build channel bookmarks routes
 pub fn router() -> Router<AppState> {
@@ -106,7 +106,30 @@ async fn create_bookmark(
         ));
     }
 
-    let file_uuid = body.file_id.as_ref().and_then(|id| parse_mm_or_uuid(id));
+    let file_uuid = if body.r#type == "file" {
+        let raw_file_id = body
+            .file_id
+            .as_deref()
+            .ok_or_else(|| AppError::Validation("File bookmarks require file_id".to_string()))?;
+        let file_uuid = parse_mm_or_uuid(raw_file_id)
+            .ok_or_else(|| AppError::Validation("Invalid file_id".to_string()))?;
+
+        let file = FileRepository::new(&state.db)
+            .get_by_id(file_uuid)
+            .await?
+            .ok_or_else(|| AppError::NotFound("File not found".to_string()))?;
+
+        // Bookmark files must belong to the target channel. Returning 404 for
+        // foreign-channel and missing files avoids leaking their existence.
+        if file.channel_id != Some(channel_uuid) {
+            return Err(AppError::NotFound("File not found".to_string()));
+        }
+
+        crate::api::v4::files::check_file_access(&state, &file, auth.user_id).await?;
+        Some(file_uuid)
+    } else {
+        body.file_id.as_ref().and_then(|id| parse_mm_or_uuid(id))
+    };
 
     let now = Utc::now().timestamp_millis();
     let sort_order = body.sort_order.unwrap_or(0);

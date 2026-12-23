@@ -422,7 +422,7 @@ async fn revocation_dependency_failure_returns_503() {
 }
 
 #[tokio::test]
-async fn team_manage_may_access_another_users_sessions() {
+async fn team_manage_cannot_access_another_users_sessions() {
     let app = spawn_app().await;
     let target = register_member(&app, "sessteamtarget").await;
     let manager = register_member(&app, "sessteammanager").await;
@@ -431,17 +431,19 @@ async fn team_manage_may_access_another_users_sessions() {
     let target_token = v4_login(&app, &target).await;
     let manager_token = v4_login(&app, &manager).await;
 
-    // The identity contract allows `manage_system` or `manage_team` for
-    // another user's sessions.
+    // Cross-user session access requires global `SYSTEM_MANAGE`; the blanket
+    // `TEAM_MANAGE` grant was removed so a team admin cannot inspect or revoke
+    // arbitrary users' sessions.
     let path = format!("/api/v4/users/{}/sessions", target.id);
-    let (status, body) = list_sessions(&app, &path, &manager_token).await;
-    assert_eq!(200, status, "manage_team may list another user's sessions");
-    // Registration plus one login.
-    assert_eq!(2, body.as_array().expect("array").len());
+    let (status, _) = list_sessions(&app, &path, &manager_token).await;
+    assert_eq!(
+        403, status,
+        "team_admin cannot list another user's sessions"
+    );
 
     let revoke_path = format!("/api/v4/users/{}/sessions/revoke", target.id);
     assert_eq!(
-        200,
+        403,
         post_json(
             &app,
             &revoke_path,
@@ -449,9 +451,19 @@ async fn team_manage_may_access_another_users_sessions() {
             json!({"session_id": encode_mm_id(sid_of(&target_token))})
         )
         .await,
-        "manage_team may revoke another user's session"
+        "team_admin cannot revoke another user's session"
     );
-    assert_eq!(401, get_me(&app, &target_token).await);
+    assert_eq!(
+        200,
+        get_me(&app, &target_token).await,
+        "the target session remains active"
+    );
+    let revoke_all_path = format!("/api/v4/users/{}/sessions/revoke/all", target.id);
+    assert_eq!(
+        403,
+        post_empty(&app, &revoke_all_path, &manager_token).await,
+        "team_admin cannot revoke all of another user's sessions"
+    );
 }
 
 #[tokio::test]
