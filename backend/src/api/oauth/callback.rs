@@ -3,7 +3,6 @@ use axum::{
     http::{header, HeaderMap, HeaderValue},
     response::{IntoResponse, Redirect},
 };
-use deadpool_redis::redis::AsyncCommands;
 use uuid::Uuid;
 
 use crate::api::AppState;
@@ -85,17 +84,22 @@ async fn oauth_callback_inner(
         .map_err(|e| AppError::Internal(format!("Redis connection failed: {}", e)))?;
 
     let state_key = oauth_state_key(&oauth_state);
-    let stored_state_json: Option<String> =
-        redis_conn
-            .get::<_, Option<String>>(&state_key)
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to read OAuth state: {}", e)))?;
-
-    // Delete state immediately (one-time use)
-    let _: () = redis_conn
-        .del(&state_key)
+    // Atomically fetch and delete the state so concurrent callbacks cannot both
+    // consume the same state entry.
+    let lua_script = r#"
+        local value = redis.call('get', KEYS[1])
+        if value then
+            redis.call('del', KEYS[1])
+        end
+        return value
+    "#;
+    let stored_state_json: Option<String> = deadpool_redis::redis::cmd("EVAL")
+        .arg(lua_script)
+        .arg(1)
+        .arg(&state_key)
+        .query_async(&mut redis_conn)
         .await
-        .map_err(|e| AppError::Internal(format!("Failed to delete OAuth state: {}", e)))?;
+        .map_err(|e| AppError::Internal(format!("Failed to consume OAuth state: {}", e)))?;
 
     let stored_state_json = stored_state_json
         .ok_or_else(|| AppError::BadRequest("Invalid or expired OAuth state".to_string()))?;

@@ -31,6 +31,9 @@ pub(crate) fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
                 || v4.is_broadcast()
                 || v4.is_documentation()
                 || v4.is_unspecified()
+                // 0.0.0.0/8 ("this host on this network"; some stacks route
+                // these addresses to local services).
+                || octets[0] == 0
                 // 100.64.0.0/10 (shared/CGNAT address space)
                 || (octets[0] == 100 && (octets[1] & 0b11000000) == 0b01000000)
                 // 198.18.0.0/15 (benchmarking range)

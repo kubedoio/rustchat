@@ -35,6 +35,14 @@ fn contains_encoded_separator(value: &str) -> bool {
     lower.contains("%2f") || lower.contains("%5c")
 }
 
+fn has_disallowed_decoded_chars(value: &str) -> bool {
+    if value.chars().any(|c| c.is_control()) {
+        return true;
+    }
+    let path_part = value.split(['?', '#']).next().unwrap_or(value);
+    path_part.chars().any(|c| c.is_whitespace())
+}
+
 fn normalize_safe_redirect(raw: &str, site_url: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
@@ -53,10 +61,11 @@ fn normalize_safe_redirect(raw: &str, site_url: &str) -> Option<String> {
     // single/double-encoded backslashes, separators, control chars and
     // traversal segments.
     let mut decoded = raw.to_string();
-    for _ in 0..3 {
+    let mut stable = false;
+    for _ in 0..8 {
         if contains_encoded_separator(&decoded)
             || decoded.contains('\\')
-            || decoded.chars().any(char::is_control)
+            || has_disallowed_decoded_chars(&decoded)
             || decoded.starts_with("//")
             || decoded.contains("..")
         {
@@ -66,6 +75,7 @@ fn normalize_safe_redirect(raw: &str, site_url: &str) -> Option<String> {
             Ok(next) => {
                 let next = next.into_owned();
                 if next == decoded {
+                    stable = true;
                     break;
                 }
                 decoded = next;
@@ -73,12 +83,7 @@ fn normalize_safe_redirect(raw: &str, site_url: &str) -> Option<String> {
             Err(_) => return None,
         }
     }
-    if contains_encoded_separator(&decoded)
-        || decoded.contains('\\')
-        || decoded.chars().any(char::is_control)
-        || decoded.starts_with("//")
-        || decoded.contains("..")
-    {
+    if !stable {
         return None;
     }
 
@@ -364,7 +369,8 @@ pub fn validate_mobile_redirect_to(
         ));
     }
     let mut decoded = trimmed.to_string();
-    for _ in 0..3 {
+    let mut stable = false;
+    for _ in 0..8 {
         if contains_encoded_separator(&decoded)
             || decoded.contains('\\')
             || decoded.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -377,6 +383,7 @@ pub fn validate_mobile_redirect_to(
             Ok(next) => {
                 let next = next.into_owned();
                 if next == decoded {
+                    stable = true;
                     break;
                 }
                 decoded = next;
@@ -387,6 +394,11 @@ pub fn validate_mobile_redirect_to(
                 ))
             }
         }
+    }
+    if !stable {
+        return Err(AppError::BadRequest(
+            "Invalid mobile redirect URL".to_string(),
+        ));
     }
 
     let parsed = url::Url::parse(trimmed)
@@ -526,6 +538,7 @@ mod tests {
             "/foo%252fbar",
             "%2F%2Fevil.com",
             "/%252F%252Fevil.com",
+            "/%252525252fevil.com",
             "https://evil.com",
             "http://chat.example.com/path",
             "https://chat.example.com.evil.com/path",
@@ -538,6 +551,8 @@ mod tests {
             "/%2e%2e/bar",
             "/%252e%252e/bar",
             "/%00evil",
+            "/%20evil",
+            "/foo%09bar",
             "/foo%0d%0aSet-Cookie:x",
             "https://chat.example.com//evil.com",
         ];
@@ -595,6 +610,7 @@ mod tests {
             "mmauth://callback#frag",
             "mmauth://callback\\@evil",
             "mmauth://callback%5c@evil",
+            "mmauth://callback%25255c@evil",
             "mmauth://callback\nnext",
             "rustchat://callback",
         ] {

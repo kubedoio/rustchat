@@ -562,6 +562,7 @@ mod tests {
             "https://169.254.169.254/latest/meta-data",
             "https://100.64.0.1/token",
             "https://198.18.0.1/token",
+            "https://0.1.2.3/token",
             "https://[::1]/token",
             "https://[fe80::1]/token",
             "https://[fc00::1]/token",
