@@ -437,6 +437,30 @@ fn test_secret_entropy_validation() {
     );
     let result = validate_secrets(&strong_cfg);
     assert!(result.is_valid);
+
+    // Test: Repeated hex/base64 secrets no longer pass with warning-only bypass
+    let repeated_hex = "a".repeat(64);
+    let repeated_hex_cfg = build_config(
+        &repeated_hex,                              // pragma: allowlist secret
+        "3P!nV7@qL2#xR9$gT4%kY6^dM1&hC8*zB5+uF0wJ", // pragma: allowlist secret
+    );
+    let result = validate_secrets(&repeated_hex_cfg);
+    assert!(!result.is_valid);
+
+    let repeated_base64_cfg = build_config(
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", // pragma: allowlist secret
+        "3P!nV7@qL2#xR9$gT4%kY6^dM1&hC8*zB5+uF0wJ",     // pragma: allowlist secret
+    );
+    let result = validate_secrets(&repeated_base64_cfg);
+    assert!(!result.is_valid);
+
+    // Test: Genuinely random encoded secrets still pass
+    let encoded_cfg = build_config(
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", // pragma: allowlist secret
+        "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=", // pragma: allowlist secret
+    );
+    let result = validate_secrets(&encoded_cfg);
+    assert!(result.is_valid, "errors: {:?}", result.errors);
 }
 
 /// Test permission system

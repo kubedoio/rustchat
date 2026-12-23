@@ -460,3 +460,200 @@ async fn oversized_image_dimensions_are_rejected_without_preview() {
     assert_eq!(info["height"], 0);
     assert_eq!(info["has_preview_image"], false);
 }
+
+async fn register_named_user(ctx: &TestContext, username: &str) -> String {
+    let email = format!("{username}@example.com");
+    ctx.app
+        .api_client
+        .post(format!("{}/api/v1/auth/register", ctx.app.address))
+        .json(&json!({
+            "username": username,
+            "email": email,
+            "password": "Password123!",
+            "display_name": username,
+            "org_id": ctx.org_id,
+        }))
+        .send()
+        .await
+        .expect("register user")
+        .error_for_status()
+        .expect("registration should succeed");
+
+    let login = ctx
+        .app
+        .api_client
+        .post(format!("{}/api/v4/users/login", ctx.app.address))
+        .json(&json!({"login_id": email, "password": "Password123!"}))
+        .send()
+        .await
+        .expect("login user")
+        .error_for_status()
+        .expect("login should succeed");
+    login
+        .headers()
+        .get("Token")
+        .and_then(|v| v.to_str().ok())
+        .expect("token header")
+        .to_string()
+}
+
+#[tokio::test]
+async fn v1_upload_without_channel_id_is_rejected() {
+    let ctx = setup_user().await;
+
+    let part = reqwest::multipart::Part::bytes(b"orphan legacy data".to_vec())
+        .file_name("orphan-v1.txt")
+        .mime_str("text/plain")
+        .unwrap();
+    let form = reqwest::multipart::Form::new().part("file", part);
+
+    let upload_res = ctx
+        .app
+        .api_client
+        .post(format!("{}/api/v1/files", ctx.app.address))
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(400, upload_res.status().as_u16());
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files WHERE name = $1")
+        .bind("orphan-v1.txt")
+        .fetch_one(&ctx.app.db_pool)
+        .await
+        .unwrap();
+    assert_eq!(0, count);
+}
+
+#[tokio::test]
+async fn channel_less_files_are_owner_and_admin_only_and_documents_download_as_attachments() {
+    let ctx = setup_user().await;
+    let intruder_token = register_named_user(&ctx, "legacyintruder").await;
+    register_named_user(&ctx, "legacyadmin").await;
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE username = 'legacyadmin'")
+        .execute(&ctx.app.db_pool)
+        .await
+        .unwrap();
+    // Re-login after the role update so the token carries the admin role.
+    let admin_login = ctx
+        .app
+        .api_client
+        .post(format!("{}/api/v4/users/login", ctx.app.address))
+        .json(&json!({
+            "login_id": "legacyadmin@example.com",
+            "password": "Password123!",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, admin_login.status().as_u16());
+    let admin_token = admin_login
+        .headers()
+        .get("Token")
+        .and_then(|v| v.to_str().ok())
+        .expect("admin token")
+        .to_string();
+
+    let file_id = Uuid::new_v4();
+    let key = format!("files/{}/{}", ctx.user_uuid, file_id);
+    ctx.app
+        .state
+        .s3_client
+        .upload(&key, b"legacy secret".to_vec(), "text/plain")
+        .await
+        .expect("seed legacy object");
+    sqlx::query(
+        "INSERT INTO files (id, uploader_id, channel_id, name, key, mime_type, size) \
+         VALUES ($1, $2, NULL, $3, $4, 'text/plain', $5)",
+    )
+    .bind(file_id)
+    .bind(ctx.user_uuid)
+    .bind("legacy.txt")
+    .bind(&key)
+    .bind("legacy secret".len() as i64)
+    .execute(&ctx.app.db_pool)
+    .await
+    .unwrap();
+    let file_mm = rustchat::mattermost_compat::id::encode_mm_id(file_id);
+
+    // Owner can read the channel-less file; non-image documents are attachments.
+    let owner_res = ctx
+        .app
+        .api_client
+        .get(format!("{}/api/v4/files/{}", ctx.app.address, file_mm))
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, owner_res.status().as_u16());
+    let disposition = owner_res
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        disposition.starts_with("attachment;"),
+        "untrusted document should be served as attachment, got {disposition:?}"
+    );
+    assert_eq!(owner_res.bytes().await.unwrap().as_ref(), b"legacy secret");
+
+    // Unrelated authenticated users cannot read it through v4 or v1 routes.
+    for path in [
+        format!("/api/v4/files/{}", file_mm),
+        format!("/api/v4/files/{}/info", file_mm),
+        format!("/api/v1/files/{}", file_id),
+        format!("/api/v1/files/{}/download", file_id),
+        format!("/api/v1/files/{}/content", file_id),
+    ] {
+        let res = ctx
+            .app
+            .api_client
+            .get(format!("{}{}", ctx.app.address, path))
+            .header("Authorization", format!("Bearer {intruder_token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            403,
+            res.status().as_u16(),
+            "unrelated user must be denied {path}"
+        );
+    }
+
+    let denied_audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'file.download_denied' AND target_id = $1",
+    )
+    .bind(file_id)
+    .fetch_one(&ctx.app.db_pool)
+    .await
+    .unwrap();
+    assert!(
+        denied_audits >= 1,
+        "denied download should be audited, found {denied_audits} rows"
+    );
+
+    // Global admins retain access to owner-scoped legacy files.
+    let admin_v4 = ctx
+        .app
+        .api_client
+        .get(format!("{}/api/v4/files/{}", ctx.app.address, file_mm))
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, admin_v4.status().as_u16());
+    let admin_v1 = ctx
+        .app
+        .api_client
+        .get(format!(
+            "{}/api/v1/files/{}/content",
+            ctx.app.address, file_id
+        ))
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, admin_v1.status().as_u16());
+}

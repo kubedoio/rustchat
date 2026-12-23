@@ -753,6 +753,195 @@ async fn status_change_event_reaches_other_connected_users() {
     let _ = ws_b.close(None).await;
 }
 
+#[tokio::test]
+async fn status_requires_auth_and_enforces_visibility_without_existence_leak() {
+    let app = spawn_app().await;
+    let org_a = insert_org(&app, "Status Visibility A").await;
+    let org_b = insert_org(&app, "Status Visibility B").await;
+    let (token_a, user_a) =
+        register_and_login(&app, org_a, "status_vis_a", "status_vis_a@example.com").await;
+    let (_token_b, user_b) =
+        register_and_login(&app, org_a, "status_vis_b", "status_vis_b@example.com").await;
+    let (token_c, user_c) =
+        register_and_login(&app, org_b, "status_vis_c", "status_vis_c@example.com").await;
+
+    // Unauthenticated status reads are rejected with 401. Use a fresh client
+    // so login cookies from `app.api_client` are not attached.
+    let unauth = reqwest::Client::new()
+        .get(format!(
+            "{}/api/v4/users/{}/status",
+            app.address,
+            encode_mm_id(user_b)
+        ))
+        .send()
+        .await
+        .expect("unauthenticated status request");
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Self and same-organization users remain visible.
+    for target in [user_a, user_b] {
+        let res = app
+            .api_client
+            .get(format!(
+                "{}/api/v4/users/{}/status",
+                app.address,
+                encode_mm_id(target)
+            ))
+            .header("Authorization", format!("Bearer {token_a}"))
+            .send()
+            .await
+            .expect("status read");
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    // Cross-org and nonexistent targets return the same 404 payload.
+    let cross_org = app
+        .api_client
+        .get(format!(
+            "{}/api/v4/users/{}/status",
+            app.address,
+            encode_mm_id(user_c)
+        ))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .send()
+        .await
+        .expect("cross-org status read");
+    assert_eq!(cross_org.status(), StatusCode::NOT_FOUND);
+    let cross_org_body: serde_json::Value = cross_org.json().await.expect("cross org body");
+
+    let missing_id = Uuid::new_v4();
+    let missing = app
+        .api_client
+        .get(format!(
+            "{}/api/v4/users/{}/status",
+            app.address,
+            encode_mm_id(missing_id)
+        ))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .send()
+        .await
+        .expect("missing status read");
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let missing_body: serde_json::Value = missing.json().await.expect("missing body");
+    assert_eq!(
+        cross_org_body["error"]["code"],
+        missing_body["error"]["code"]
+    );
+
+    // Bulk status queries filter out cross-org and nonexistent IDs.
+    let bulk = app
+        .api_client
+        .post(format!("{}/api/v4/users/status/ids", app.address))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .json(&serde_json::json!([
+            encode_mm_id(user_a),
+            encode_mm_id(user_b),
+            encode_mm_id(user_c),
+            encode_mm_id(missing_id)
+        ]))
+        .send()
+        .await
+        .expect("bulk status read");
+    assert_eq!(bulk.status(), StatusCode::OK);
+    let items = bulk
+        .json::<serde_json::Value>()
+        .await
+        .expect("bulk status body");
+    let ids: Vec<&str> = items
+        .as_array()
+        .expect("bulk array")
+        .iter()
+        .filter_map(|item| item["user_id"].as_str())
+        .collect();
+    assert!(ids.contains(&encode_mm_id(user_a).as_str()));
+    assert!(ids.contains(&encode_mm_id(user_b).as_str()));
+    assert!(!ids.contains(&encode_mm_id(user_c).as_str()));
+    assert!(!ids.contains(&encode_mm_id(missing_id).as_str()));
+
+    // The v1 bulk endpoint applies the same visibility filtering.
+    let v1_bulk = app
+        .api_client
+        .post(format!("{}/api/v1/users/status/ids", app.address))
+        .header("Authorization", format!("Bearer {token_a}"))
+        .json(&serde_json::json!([
+            user_a.to_string(),
+            user_b.to_string(),
+            user_c.to_string(),
+            missing_id.to_string()
+        ]))
+        .send()
+        .await
+        .expect("v1 bulk status read");
+    assert_eq!(v1_bulk.status(), StatusCode::OK);
+    let v1_items = v1_bulk
+        .json::<serde_json::Value>()
+        .await
+        .expect("v1 bulk status body");
+    let v1_ids: Vec<&str> = v1_items
+        .as_array()
+        .expect("v1 bulk array")
+        .iter()
+        .filter_map(|item| item["user_id"].as_str())
+        .collect();
+    assert!(v1_ids.contains(&user_a.to_string().as_str()));
+    assert!(v1_ids.contains(&user_b.to_string().as_str()));
+    assert!(!v1_ids.contains(&user_c.to_string().as_str()));
+    assert!(!v1_ids.contains(&missing_id.to_string().as_str()));
+
+    // Global admins can read cross-org status.
+    sqlx::query("UPDATE users SET role = 'system_admin' WHERE id = $1")
+        .bind(user_a)
+        .execute(&app.db_pool)
+        .await
+        .expect("promote admin");
+    let admin_login = app
+        .api_client
+        .post(format!("{}/api/v4/users/login", app.address))
+        .json(&serde_json::json!({
+            "login_id": "status_vis_a@example.com",
+            "password": "Password123!",
+        }))
+        .send()
+        .await
+        .expect("admin login");
+    let admin_token = admin_login
+        .headers()
+        .get("Token")
+        .and_then(|v| v.to_str().ok())
+        .expect("admin token")
+        .to_string();
+    let admin_read = app
+        .api_client
+        .get(format!(
+            "{}/api/v4/users/{}/status",
+            app.address,
+            encode_mm_id(user_c)
+        ))
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .send()
+        .await
+        .expect("admin cross-org status read");
+    assert_eq!(admin_read.status(), StatusCode::OK);
+
+    // The v1 status route applies the same authorization (cross-org hidden).
+    let v1_cross_org = app
+        .api_client
+        .get(format!("{}/api/v1/users/{}/status", app.address, user_c))
+        .header("Authorization", format!("Bearer {token_c}"))
+        .send()
+        .await
+        .expect("v1 status read");
+    assert_eq!(v1_cross_org.status(), StatusCode::OK);
+    let v1_denied = app
+        .api_client
+        .get(format!("{}/api/v1/users/{}/status", app.address, user_b))
+        .header("Authorization", format!("Bearer {token_c}"))
+        .send()
+        .await
+        .expect("v1 cross-org status read");
+    assert_eq!(v1_denied.status(), StatusCode::NOT_FOUND);
+}
+
 async fn poll_my_status(app: &common::TestApp, token: &str, within: Duration) -> serde_json::Value {
     let deadline = Instant::now() + within;
     loop {

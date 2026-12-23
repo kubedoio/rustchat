@@ -135,6 +135,33 @@ else
   pass "production CSP presets have no script-src 'unsafe-inline'"
 fi
 
+# 11. Shipped frontend nginx serves the SPA with an enforcing CSP including
+#     frame-ancestors, clickjacking/MIME/referrer/permissions/HSTS headers on
+#     every static location, and no report-only CSP fallback.
+if grep -qE "add_header[[:space:]]+Content-Security-Policy-Report-Only" frontend/nginx.conf; then
+  fail "frontend/nginx.conf must not use Content-Security-Policy-Report-Only"
+else
+  pass "frontend/nginx.conf has no report-only CSP"
+fi
+
+nginx_csp_count=$(grep -cE "add_header[[:space:]]+Content-Security-Policy[[:space:]]+" frontend/nginx.conf || true)
+if [[ "${nginx_csp_count}" -lt 3 ]]; then
+  fail "frontend/nginx.conf must set enforcing CSP in /index.html, /assets/, and / static locations (found ${nginx_csp_count})"
+elif ! grep -qE "add_header[[:space:]]+Content-Security-Policy\s+\"[^\"]*frame-ancestors 'self'" frontend/nginx.conf; then
+  fail "frontend/nginx.conf enforcing CSP must include frame-ancestors 'self'"
+else
+  pass "frontend/nginx.conf sets enforcing CSP with frame-ancestors on all static locations"
+fi
+
+for header in X-Frame-Options X-Content-Type-Options Referrer-Policy Permissions-Policy Strict-Transport-Security; do
+  count=$(grep -cE "add_header[[:space:]]+${header}[[:space:]]+" frontend/nginx.conf || true)
+  if [[ "${count}" -lt 3 ]]; then
+    fail "frontend/nginx.conf must send ${header} on all static locations (found ${count})"
+  else
+    pass "frontend/nginx.conf sends ${header} on all static locations"
+  fi
+done
+
 # Any <script ...> opening tag without src= is an inline script block,
 # blocked by script-src 'self' (matches <script>, <script type="...">,
 # <script\n ...>, same-line forms).

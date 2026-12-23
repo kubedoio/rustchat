@@ -115,55 +115,126 @@ fn validate_secret_entropy(
         ));
     }
 
-    // Check entropy
-    let entropy = calculate_entropy(secret);
-    let entropy_bits = entropy * secret.len() as f64;
-
-    if entropy_bits < min_entropy_bits as f64 {
-        // Check if it looks like a base64 or hex encoded value (which may have lower entropy)
-        let is_encoded = looks_like_encoded(secret);
-
-        if is_encoded {
-            result.add_warning(format!(
-                "{} may have low entropy: {:.1} bits (encoded values should be at least {} characters)",
-                name,
-                entropy_bits,
-                min_entropy_bits / 4 // Rough estimate for hex
-            ));
-        } else {
+    // Encoded (hex/base64) values carry fewer key bytes than their textual
+    // length suggests. Decode them and validate the actual key material so a
+    // long, low-entropy encoded string cannot bypass validation.
+    if let Some((decoded, encoding)) = decode_encoded_secret(secret) {
+        let min_decoded_bytes = min_length;
+        if decoded.len() < min_decoded_bytes {
             result.add_error(format!(
-                "{} has insufficient entropy: {:.1} bits (minimum {} required). \
-                 Use a cryptographically secure random generator.",
-                name, entropy_bits, min_entropy_bits
+                "{} looks like {}-encoded data but decodes to only {} bytes (minimum {} bytes required)",
+                name,
+                encoding,
+                decoded.len(),
+                min_decoded_bytes
             ));
         }
+
+        if !decoded.is_empty() {
+            let decoded_entropy_bits = calculate_byte_entropy(&decoded) * decoded.len() as f64;
+            let unique_bytes: std::collections::HashSet<u8> = decoded.iter().copied().collect();
+            let byte_diversity = unique_bytes.len() as f64 / decoded.len() as f64;
+
+            if decoded.len() > 16 && byte_diversity < 0.5 {
+                result.add_error(format!(
+                    "{} has low diversity after {}-decoding ({:.0}% unique bytes). \
+                     Use a cryptographically secure random generator.",
+                    name,
+                    encoding,
+                    byte_diversity * 100.0
+                ));
+            }
+
+            if decoded_entropy_bits < min_entropy_bits as f64 {
+                result.add_error(format!(
+                    "{} has insufficient entropy after {}-decoding: {:.1} bits (minimum {} required). \
+                     Use a cryptographically secure random generator.",
+                    name, encoding, decoded_entropy_bits, min_entropy_bits
+                ));
+            }
+        }
+
+        // Weak/default pattern checks still apply to the textual secret.
+        return;
     }
 
-    // Check for repeated characters (low entropy indicator)
-    let unique_chars: std::collections::HashSet<char> = secret.chars().collect();
-    let uniqueness_ratio = unique_chars.len() as f64 / secret.len() as f64;
+    // Plain-text secret: evaluate entropy and character diversity directly.
+    let entropy = calculate_entropy(secret);
+    let char_len = secret.chars().count();
+    let entropy_bits = entropy * char_len as f64;
 
-    if uniqueness_ratio < 0.5 && secret.len() > 16 {
-        result.add_warning(format!(
-            "{} has low character diversity ({:.0}% unique). Consider using more varied characters.",
+    if entropy_bits < min_entropy_bits as f64 {
+        result.add_error(format!(
+            "{} has insufficient entropy: {:.1} bits (minimum {} required). \
+             Use a cryptographically secure random generator.",
+            name, entropy_bits, min_entropy_bits
+        ));
+    }
+
+    // Low character diversity is a validation error, never a warning-only pass.
+    let unique_chars: std::collections::HashSet<char> = secret.chars().collect();
+    let uniqueness_ratio = unique_chars.len() as f64 / char_len.max(1) as f64;
+
+    if uniqueness_ratio < 0.5 && char_len > 16 {
+        result.add_error(format!(
+            "{} has low character diversity ({:.0}% unique). Use a cryptographically secure random generator.",
             name,
             uniqueness_ratio * 100.0
         ));
     }
 }
 
-/// Check if a string looks like base64 or hex encoded
-fn looks_like_encoded(s: &str) -> bool {
-    // Check for hex (only hex chars and even length)
-    let is_hex = s.len().is_multiple_of(2) && s.chars().all(|c| c.is_ascii_hexdigit());
+/// Calculate Shannon entropy of a byte slice in bits (per-symbol entropy).
+fn calculate_byte_entropy(input: &[u8]) -> f64 {
+    if input.is_empty() {
+        return 0.0;
+    }
 
-    // Check for base64 (alphanumeric + / + = padding)
-    let is_base64 = s
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '+' || c == '=')
-        && s.len().is_multiple_of(4);
+    let mut byte_counts = std::collections::HashMap::new();
+    for &b in input {
+        *byte_counts.entry(b).or_insert(0usize) += 1;
+    }
 
-    is_hex || is_base64
+    let len = input.len() as f64;
+    byte_counts.values().fold(0.0, |acc, &count| {
+        let probability = count as f64 / len;
+        acc - (probability * probability.log2())
+    })
+}
+
+/// Decode a secret when it is a valid hex or base64 candidate.
+///
+/// Only credible encoded values are decoded:
+/// - hex: even-length all-hex strings;
+/// - base64: standard-alphabet strings that include padding or explicit
+///   `+`/`/` characters, or are long enough to encode at least 32 bytes.
+///
+/// Restricting base64 detection avoids misclassifying ordinary random
+/// alphanumeric passwords as encoded values. Decoding must succeed so text
+/// that merely uses base64 characters is not misclassified.
+fn decode_encoded_secret(s: &str) -> Option<(Vec<u8>, &'static str)> {
+    let is_hex =
+        !s.is_empty() && s.len().is_multiple_of(2) && s.chars().all(|c| c.is_ascii_hexdigit());
+    if is_hex {
+        if let Ok(bytes) = hex::decode(s) {
+            return Some((bytes, "hex"));
+        }
+    }
+
+    const MIN_BASE64_CANDIDATE_LEN: usize = 44; // encodes 32 bytes
+    let has_base64_alphabet = !s.is_empty()
+        && s.len().is_multiple_of(4)
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '+' || c == '=');
+    let looks_explicitly_base64 = s.contains('=') || s.contains('+') || s.contains('/');
+    if has_base64_alphabet && (looks_explicitly_base64 || s.len() >= MIN_BASE64_CANDIDATE_LEN) {
+        use base64::Engine as _;
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(s) {
+            return Some((bytes, "base64"));
+        }
+    }
+
+    None
 }
 
 /// Check for common weak/default secret values
@@ -239,9 +310,99 @@ mod tests {
 
     #[test]
     fn test_looks_like_encoded() {
-        assert!(looks_like_encoded("deadbeef")); // hex
-        assert!(looks_like_encoded("dGVzdA==")); // base64
-        assert!(!looks_like_encoded("hello world"));
+        assert!(decode_encoded_secret("deadbeef").is_some()); // hex
+        assert!(decode_encoded_secret("dGVzdA==").is_some()); // base64
+        assert!(decode_encoded_secret("hello world").is_none());
+        // Ordinary alphanumeric passwords must not be mistaken for base64.
+        assert!(decode_encoded_secret("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6").is_none());
+    }
+
+    fn validate_one(secret: &str) -> SecretValidationResult {
+        let mut result = SecretValidationResult::new();
+        validate_secret_entropy(
+            secret,
+            "TEST_SECRET",
+            MIN_JWT_SECRET_LENGTH,
+            MIN_JWT_SECRET_ENTROPY_BITS,
+            &mut result,
+        );
+        result
+    }
+
+    fn assert_has_error(result: &SecretValidationResult, needle: &str) {
+        assert!(!result.is_valid, "expected validation failure");
+        assert!(
+            result.errors.iter().any(|e| e.contains(needle)),
+            "expected error containing {needle:?}, got {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn repeated_hex_secret_is_rejected() {
+        let repeated = "a".repeat(64);
+        let result = validate_one(&repeated);
+        assert_has_error(&result, "low diversity");
+        assert_has_error(&result, "insufficient entropy");
+    }
+
+    #[test]
+    fn repeated_base64_secret_is_rejected() {
+        // base64 of 32 zero bytes.
+        let result = validate_one("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        assert_has_error(&result, "low diversity");
+        assert_has_error(&result, "insufficient entropy");
+    }
+
+    #[test]
+    fn predictable_encoded_patterns_are_rejected() {
+        let repeating_hex = "deadbeef".repeat(8);
+        let result = validate_one(&repeating_hex);
+        assert_has_error(&result, "low diversity");
+
+        let repeating_base64 = "ZGVhZGJlZWZkZWFkYmVlZmRlYWRiZWVmZGVhZGJlZWY=";
+        let result = validate_one(repeating_base64);
+        assert_has_error(&result, "low diversity");
+    }
+
+    #[test]
+    fn short_encoded_secrets_are_rejected_by_decoded_length() {
+        // 32 hex chars decode to 16 bytes.
+        let short_hex = "9f86d081884c7d659a2feaa0c55ad015";
+        let result = validate_one(short_hex);
+        assert_has_error(&result, "decodes to only 16 bytes");
+
+        // 24 base64 chars decode to 16 bytes.
+        let short_base64 = "MDEyMzQ1Njc4OWFiY2RlZg==";
+        let result = validate_one(short_base64);
+        assert_has_error(&result, "decodes to only 16 bytes");
+    }
+
+    #[test]
+    fn low_diversity_plain_secret_is_error_not_warning() {
+        let result = validate_one("xyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxy");
+        assert!(!result.is_valid);
+        assert!(result.warnings.is_empty() || !result.is_valid);
+        assert_has_error(&result, "low character diversity");
+    }
+
+    #[test]
+    fn random_hex_and_base64_secrets_still_pass() {
+        let valid_hex = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let result = validate_one(valid_hex);
+        assert!(
+            result.is_valid,
+            "valid random hex secret rejected: {:?}",
+            result.errors
+        );
+
+        let valid_base64 = "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=";
+        let result = validate_one(valid_base64);
+        assert!(
+            result.is_valid,
+            "valid random base64 secret rejected: {:?}",
+            result.errors
+        );
     }
 
     #[test]

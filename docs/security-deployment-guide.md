@@ -33,6 +33,15 @@ server {
     ssl_certificate_key /path/to/key.pem;
     ssl_protocols TLSv1.3;
 
+    # Defense-in-depth headers at the TLS edge. The shipped frontend nginx
+    # already sends these for static SPA responses; keep the values aligned
+    # and do not strip them. Proxied API responses carry their own headers
+    # from the backend middleware.
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+
     location / {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
@@ -46,6 +55,41 @@ server {
 }
 ```
 
+### Content Security Policy and Browser Hardening
+
+The shipped `frontend/nginx.conf` serves the SPA with an enforcing
+`Content-Security-Policy` (not report-only) on `/`, deep links, `/index.html`,
+and `/assets/`. The policy includes `frame-ancestors 'self'`, paired with
+`X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin`, a restrictive
+`Permissions-Policy`, and `Strict-Transport-Security`.
+
+Static locations redeclare all required headers because nginx `add_header`
+directives are not inherited when a location defines its own headers. Proxied
+API locations intentionally declare no `add_header` directives and rely on the
+backend security-headers middleware so API headers are not duplicated or
+clobbered.
+
+Runtime allowances in the current policy:
+
+- `script-src https://challenges.cloudflare.com` — Cloudflare Turnstile.
+- `frame-src https:` — embedded video-call meeting URLs.
+- `style-src 'unsafe-inline'` — existing Vue/UI inline style bindings.
+- `img-src data: blob: https:` and `media-src blob:` — local previews and media.
+- `connect-src ws: wss: https:` — WebSocket connections and external HTTPS APIs.
+
+Before narrowing or adding a source, test login (Turnstile), calls/embeds,
+WebSockets, and `blob:`/`data:` media in a browser with the console open. Add
+only the minimal origin needed; prefer keeping `script-src` free of
+`'unsafe-inline'` and `'unsafe-eval'`. The same policy and headers should be
+preserved by any outer TLS reverse proxy. Verify with:
+
+```bash
+curl -fsSI https://chat.example.com/ | grep -Ei 'content-security-policy|x-frame-options|x-content-type-options|referrer-policy|permissions-policy|strict-transport-security'
+curl -fsSI https://chat.example.com/some/deep/link | grep -i content-security-policy
+curl -fsSI https://chat.example.com/assets/app.js | grep -Ei 'content-security-policy|x-content-type-options'
+```
+
 ---
 
 ## Secret Management
@@ -54,8 +98,8 @@ server {
 
 | Variable | Minimum Length | Purpose |
 |----------|---------------|---------|
-| `RUSTCHAT_JWT_SECRET` | 32 chars | Signs all JWT tokens |
-| `RUSTCHAT_ENCRYPTION_KEY` | 32 chars, high entropy | Encrypts sensitive at-rest data |
+| `RUSTCHAT_JWT_SECRET` | 32 chars / 32 decoded bytes | Signs all JWT tokens |
+| `RUSTCHAT_ENCRYPTION_KEY` | 32 chars / 32 decoded bytes, high entropy | Encrypts sensitive at-rest data |
 | `RUSTCHAT_JWT_ISSUER` | Non-empty string | JWT `iss` claim; required in production |
 | `RUSTCHAT_JWT_AUDIENCE` | Non-empty string | JWT `aud` claim; required in production |
 | `RUSTCHAT_S3_SECRET_KEY` | Strong random | S3-compatible storage authentication |
@@ -88,8 +132,9 @@ RustChat validates secrets on startup:
 
 **In Production (`RUSTCHAT_ENVIRONMENT=production`):**
 - Fails to start if secrets are weak
-- Checks minimum length (32 chars)
-- Checks entropy (no repeated patterns)
+- Checks minimum length (32 chars; decoded values must be at least 32 bytes)
+- Checks entropy and character/byte diversity (repeated or low-diversity values are errors)
+- Decodes hex/base64-shaped secrets and validates the decoded key material instead of weakening the check
 - Checks for common weak patterns
 
 **In Development:**

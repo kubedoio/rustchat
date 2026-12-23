@@ -85,7 +85,7 @@ impl AgentRuntime {
         if !mentions.is_empty() {
             let user_repo = UserRepository::new(&self.db);
             let users = user_repo
-                .get_by_usernames(&mentions)
+                .get_by_usernames(&mentions, None)
                 .await
                 .map_err(AppError::Database)?;
 

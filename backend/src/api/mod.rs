@@ -23,6 +23,7 @@ mod auth;
 mod calls;
 mod channels;
 mod command_authz;
+mod file_access;
 mod file_validation;
 mod files;
 mod health;

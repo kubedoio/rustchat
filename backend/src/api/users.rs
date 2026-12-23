@@ -311,9 +311,21 @@ async fn get_my_status(
 /// GET /api/v1/users/{id}/status
 async fn get_user_status(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<UserStatusResponse>> {
+    let visible = UserRepository::new(&state.db)
+        .can_view_user_status(
+            auth.user_id,
+            auth.org_id,
+            id,
+            auth.has_permission(&permissions::ADMIN_FULL),
+        )
+        .await?;
+    if !visible {
+        // Indistinguishable from a missing user to avoid existence leaks.
+        return Err(AppError::UserNotFound);
+    }
     get_user_status_by_id(&state, id).await
 }
 
@@ -436,7 +448,7 @@ async fn delete_my_status(
 /// Accepts both: ["id1", "id2"] and {"user_ids": ["id1", "id2"]}
 async fn get_statuses_by_ids(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> ApiResult<Json<serde_json::Value>> {
     // Extract user_ids from either array format or object format
@@ -468,9 +480,16 @@ async fn get_statuses_by_ids(
         return Ok(Json(serde_json::json!({})));
     }
 
-    let statuses = UserRepository::new(&state.db)
-        .get_presences_by_ids(&user_ids)
+    let repo = UserRepository::new(&state.db);
+    let visible_ids = repo
+        .filter_visible_status_user_ids(
+            auth.user_id,
+            auth.org_id,
+            &user_ids,
+            auth.has_permission(&permissions::ADMIN_FULL),
+        )
         .await?;
+    let statuses = repo.get_presences_by_ids(&visible_ids).await?;
 
     // Build response map - return format expected by frontend
     // Frontend expects: [{"user_id": "...", "status": "...", ...}]

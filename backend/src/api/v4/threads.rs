@@ -24,6 +24,7 @@ use crate::api::AppState;
 use crate::error::{ApiResult, AppError};
 use crate::mattermost_compat::{
     id::{encode_mm_id, parse_mm_or_uuid},
+    mappers::MmUserViewer,
     models as mm,
 };
 use crate::repositories::{PostRepository, TeamRepository, UserRepository};
@@ -162,7 +163,12 @@ pub(super) async fn thread_participants(
         .await?;
     let users_by_id: HashMap<Uuid, mm::User> = users
         .into_iter()
-        .map(|user| (user.id, sanitize_participant(user.into())))
+        .map(|user| {
+            (
+                user.id,
+                sanitize_participant(MmUserViewer::redacted().map_user(user)),
+            )
+        })
         .collect();
 
     Ok(grouped
