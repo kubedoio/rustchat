@@ -1,6 +1,9 @@
 use crate::error::AppError;
 use crate::models::SsoConfig;
-use crate::services::oidc_discovery::{find_signing_key, OidcDiscoveryService};
+use crate::services::oidc_discovery::{
+    find_signing_key, hardened_endpoint_client, read_limited_json, OidcDiscoveryService,
+    OidcEndpointPolicy, MAX_OIDC_TOKEN_BYTES, MAX_OIDC_USERINFO_BYTES,
+};
 
 use super::utils::send_with_retry;
 use super::{UserInfo, GITHUB_API_URL, GITHUB_TOKEN_URL};
@@ -102,17 +105,16 @@ pub(crate) async fn exchange_github_token(
 
     if !token_response.status().is_success() {
         let status = token_response.status();
-        let body = token_response.text().await.unwrap_or_default();
-        return Err(AppError::Internal(format!(
-            "GitHub token exchange failed: {} - {}",
-            status, body
+        tracing::warn!(status = %status, "GitHub token exchange returned non-success status");
+        return Err(AppError::ExternalService(format!(
+            "GitHub token exchange failed with status {}",
+            status
         )));
     }
 
-    let tokens: TokenResponse = token_response
-        .json()
+    let tokens: TokenResponse = read_limited_json(token_response, MAX_OIDC_TOKEN_BYTES)
         .await
-        .map_err(|e| AppError::Internal(format!("Failed to parse GitHub token: {}", e)))?;
+        .map_err(|_| AppError::Internal("Failed to parse GitHub token".to_string()))?;
 
     // Get user info
     let user_response = send_with_retry(
@@ -130,10 +132,9 @@ pub(crate) async fn exchange_github_token(
         ));
     }
 
-    let github_user: GitHubUser = user_response
-        .json()
+    let github_user: GitHubUser = read_limited_json(user_response, MAX_OIDC_USERINFO_BYTES)
         .await
-        .map_err(|e| AppError::Internal(format!("Failed to parse GitHub user: {}", e)))?;
+        .map_err(|_| AppError::Internal("Failed to parse GitHub user".to_string()))?;
 
     // Get primary verified email (GitHub may return null for email in user endpoint)
     let email = if let Some(email) = github_user.email {
@@ -155,10 +156,9 @@ pub(crate) async fn exchange_github_token(
             ));
         }
 
-        let emails: Vec<GitHubEmail> = emails_response
-            .json()
+        let emails: Vec<GitHubEmail> = read_limited_json(emails_response, MAX_OIDC_USERINFO_BYTES)
             .await
-            .map_err(|e| AppError::Internal(format!("Failed to parse GitHub emails: {}", e)))?;
+            .map_err(|_| AppError::Internal("Failed to parse GitHub emails".to_string()))?;
 
         // Find primary verified email
         let primary_email = emails
@@ -211,10 +211,10 @@ pub(crate) async fn exchange_github_token(
                 ));
             }
 
-            let teams: Vec<serde_json::Value> = teams_response
-                .json()
-                .await
-                .map_err(|e| AppError::Internal(format!("Failed to parse GitHub teams: {}", e)))?;
+            let teams: Vec<serde_json::Value> =
+                read_limited_json(teams_response, MAX_OIDC_USERINFO_BYTES)
+                    .await
+                    .map_err(|_| AppError::Internal("Failed to parse GitHub teams".to_string()))?;
 
             let team_id = teams
                 .iter()
@@ -271,15 +271,15 @@ pub(crate) async fn exchange_oidc_token(
     code_verifier: Option<&str>,
     expected_nonce: Option<&str>,
     config: &SsoConfig,
+    policy: OidcEndpointPolicy,
 ) -> Result<(String, UserInfo), AppError> {
-    let client = reqwest::Client::new();
-    let discovery = OidcDiscoveryService::new();
+    let discovery = OidcDiscoveryService::with_policy(policy);
 
     // Get OIDC configuration
-    let discovery_result = discovery
-        .discover(issuer)
-        .await
-        .map_err(|e| AppError::Internal(format!("OIDC discovery failed: {}", e)))?;
+    let discovery_result = discovery.discover(issuer).await.map_err(|e| {
+        tracing::warn!(error = %e, "OIDC discovery failed during token exchange");
+        AppError::ExternalService("OIDC discovery failed".to_string())
+    })?;
 
     // Build token request
     let mut form_params = vec![
@@ -295,28 +295,28 @@ pub(crate) async fn exchange_oidc_token(
         form_params.push(("code_verifier", verifier));
     }
 
-    // Exchange code for tokens
+    // Exchange code for tokens with a hardened, DNS-pinned client.
+    let (client, token_url) = hardened_endpoint_client(&discovery_result.token_endpoint, &policy)
+        .await
+        .map_err(|e| AppError::ExternalService(format!("OIDC token endpoint rejected: {}", e)))?;
     let token_response = send_with_retry(
-        client
-            .post(&discovery_result.token_endpoint)
-            .form(&form_params),
+        client.post(token_url).form(&form_params),
         "OIDC token exchange failed",
     )
     .await?;
 
     if !token_response.status().is_success() {
         let status = token_response.status();
-        let body = token_response.text().await.unwrap_or_default();
-        return Err(AppError::Internal(format!(
-            "OIDC token exchange failed: {} - {}",
-            status, body
+        tracing::warn!(status = %status, "OIDC token exchange returned non-success status");
+        return Err(AppError::ExternalService(format!(
+            "OIDC token exchange failed with status {}",
+            status
         )));
     }
 
-    let tokens: TokenResponse = token_response
-        .json()
+    let tokens: TokenResponse = read_limited_json(token_response, MAX_OIDC_TOKEN_BYTES)
         .await
-        .map_err(|e| AppError::Internal(format!("Failed to parse OIDC token: {}", e)))?;
+        .map_err(|_| AppError::Internal("Failed to parse OIDC token".to_string()))?;
 
     // Validate ID token if present
     let mut claims: Option<IdTokenClaims> = None;
@@ -329,6 +329,7 @@ pub(crate) async fn exchange_oidc_token(
                 client_id,
                 issuer,
                 expected_nonce,
+                &discovery,
             )
             .await?,
         );
@@ -346,7 +347,12 @@ pub(crate) async fn exchange_oidc_token(
             external_id: Some(c.sub.clone()),
         }
     } else if let Some(ref userinfo_url) = discovery_result.userinfo_endpoint {
-        // Fall back to userinfo endpoint
+        // Fall back to userinfo endpoint with a hardened, DNS-pinned client.
+        let (client, userinfo_url) = hardened_endpoint_client(userinfo_url, &policy)
+            .await
+            .map_err(|e| {
+                AppError::ExternalService(format!("OIDC userinfo endpoint rejected: {}", e))
+            })?;
         let userinfo_response = send_with_retry(
             client.get(userinfo_url).bearer_auth(&tokens.access_token),
             "UserInfo request failed",
@@ -354,13 +360,15 @@ pub(crate) async fn exchange_oidc_token(
         .await?;
 
         if !userinfo_response.status().is_success() {
-            return Err(AppError::Internal("Failed to fetch UserInfo".to_string()));
+            return Err(AppError::ExternalService(
+                "Failed to fetch UserInfo".to_string(),
+            ));
         }
 
-        let userinfo: UserInfoResponse = userinfo_response
-            .json()
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to parse UserInfo: {}", e)))?;
+        let userinfo: UserInfoResponse =
+            read_limited_json(userinfo_response, MAX_OIDC_USERINFO_BYTES)
+                .await
+                .map_err(|_| AppError::Internal("Failed to parse UserInfo".to_string()))?;
 
         let email = userinfo.email.clone().unwrap_or_default();
         let email_verified = userinfo.email_verified;
@@ -464,6 +472,7 @@ async fn validate_id_token(
     client_id: &str,
     expected_issuer: &str,
     expected_nonce: Option<&str>,
+    discovery: &OidcDiscoveryService,
 ) -> Result<IdTokenClaims, AppError> {
     use jsonwebtoken::{decode, decode_header, Algorithm, Validation};
 
@@ -471,12 +480,11 @@ async fn validate_id_token(
     let header = decode_header(id_token)
         .map_err(|e| AppError::Internal(format!("Failed to decode ID token header: {}", e)))?;
 
-    // Fetch JWKS
-    let discovery = OidcDiscoveryService::new();
-    let jwks = discovery
-        .fetch_jwks(jwks_uri)
-        .await
-        .map_err(|e| AppError::Internal(format!("Failed to fetch JWKS: {}", e)))?;
+    // Fetch JWKS through the same hardened discovery service/policy.
+    let jwks = discovery.fetch_jwks(jwks_uri).await.map_err(|e| {
+        tracing::warn!(error = %e, "Failed to fetch JWKS for ID token validation");
+        AppError::ExternalService("Failed to fetch JWKS".to_string())
+    })?;
 
     // Find signing key
     let jwk = find_signing_key(&jwks, header.kid.as_deref())

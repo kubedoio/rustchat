@@ -9,7 +9,7 @@ use crate::middleware::reliability::{send_reqwest_with_retry, RetryCondition, Re
 use crate::models::{IncomingWebhook, OutgoingWebhook, OutgoingWebhookPayload, WebhookPayload};
 use crate::services::posts;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -20,7 +20,7 @@ use uuid::Uuid;
 const MAX_CONCURRENT_OUTGOING_WEBHOOKS: usize = 10;
 
 /// Comprehensive check for private, reserved, or otherwise unsafe IP addresses.
-fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
@@ -35,6 +35,12 @@ fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
                 || (octets[0] == 100 && (octets[1] & 0b11000000) == 0b01000000)
                 // 198.18.0.0/15 (benchmarking range)
                 || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
+                // 192.0.0.0/24 (IETF protocol assignments)
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+                // 192.88.99.0/24 (deprecated 6to4 relay anycast)
+                || (octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
+                // 240.0.0.0/4 (reserved, includes broadcast)
+                || octets[0] >= 240
         }
         IpAddr::V6(v6) => {
             // Handle IPv4-mapped IPv6 addresses such as ::ffff:127.0.0.1 by
@@ -44,29 +50,63 @@ fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
                 return is_private_or_reserved_ip(IpAddr::V4(mapped_v4));
             }
 
-            if v6.is_unspecified() {
+            let segments = v6.segments();
+
+            // ::/96 (unspecified, loopback, and deprecated IPv4-compatible
+            // addresses such as ::127.0.0.1).
+            if segments[0..6] == [0, 0, 0, 0, 0, 0] {
                 return true;
             }
 
-            let segments = v6.segments();
-            // ::1 (loopback)
-            if segments == [0, 0, 0, 0, 0, 0, 0, 1] {
+            if v6.is_unspecified() || v6.is_loopback() || v6.is_multicast() {
                 return true;
             }
             // fe80::/10 (link-local)
             if segments[0] & 0xffc0 == 0xfe80 {
                 return true;
             }
+            // fec0::/10 (deprecated site-local)
+            if segments[0] & 0xffc0 == 0xfec0 {
+                return true;
+            }
             // fc00::/7 (unique local addresses)
             if segments[0] & 0xfe00 == 0xfc00 {
                 return true;
             }
-            // ff00::/8 (multicast)
-            if segments[0] & 0xff00 == 0xff00 {
-                return true;
-            }
             // 2001:db8::/32 (IPv6 documentation range)
             if segments[0] == 0x2001 && segments[1] == 0x0db8 {
+                return true;
+            }
+            // 100::/64 (discard-only prefix)
+            if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
+                return true;
+            }
+            // 2001:2::/48 (benchmarking)
+            if segments[0] == 0x2001 && segments[1] == 0x0002 && segments[2] == 0 {
+                return true;
+            }
+            // 2001::/32 (Teredo) embeds IPv4 and is not a normal provider endpoint.
+            if segments[0] == 0x2001 && segments[1] == 0 {
+                return true;
+            }
+            // 2001:10::/28 (ORCHID) and 2001:20::/28 (ORCHIDv2)
+            if segments[0] == 0x2001
+                && ((segments[1] & 0xfff0) == 0x0010 || (segments[1] & 0xfff0) == 0x0020)
+            {
+                return true;
+            }
+            // 2002::/16 (6to4) embeds an IPv4 address; delegate to the IPv4 checks.
+            if segments[0] == 0x2002 {
+                let embedded = std::net::Ipv4Addr::new(
+                    (segments[1] >> 8) as u8,
+                    segments[1] as u8,
+                    (segments[2] >> 8) as u8,
+                    segments[2] as u8,
+                );
+                return is_private_or_reserved_ip(IpAddr::V4(embedded));
+            }
+            // Only global unicast (2000::/3) is acceptable for outbound calls.
+            if segments[0] & 0xe000 != 0x2000 {
                 return true;
             }
             false
@@ -74,121 +114,192 @@ fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Validates that a URL is safe for webhook callbacks (no SSRF to internal networks)
-pub fn is_valid_callback_url(url: &str) -> bool {
-    let Ok(parsed) = url.parse::<reqwest::Url>() else {
-        return false;
-    };
-
-    // Only allow http and https schemes
-    match parsed.scheme() {
-        "http" | "https" => {}
-        _ => return false,
+fn is_disallowed_hostname(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return true;
     }
-
-    // Reject explicit non-standard ports to prevent SSRF to internal services
-    // listening on arbitrary ports (e.g., metadata APIs, databases).
-    if let Some(port) = parsed.port() {
-        if port != 80 && port != 443 {
-            return false;
-        }
-    }
-
-    // Check host is present
-    let Some(host) = parsed.host() else {
-        return false;
-    };
-
-    // Block localhost and loopback hostnames
-    if host == url::Host::Domain("localhost".to_string()) {
-        return false;
-    }
-
-    // Check if host is an IP address and reject unsafe ranges.
-    match host {
-        url::Host::Ipv4(ip) => {
-            if is_private_or_reserved_ip(IpAddr::V4(ip)) {
-                return false;
-            }
-        }
-        url::Host::Ipv6(ip) => {
-            if is_private_or_reserved_ip(IpAddr::V6(ip)) {
-                return false;
-            }
-        }
-        url::Host::Domain(host) => {
-            // Block cloud metadata endpoints by hostname
-            let host_lower = host.to_lowercase();
-            if host_lower == "169.254.169.254"
-                || host_lower.ends_with(".internal")
-                || host_lower == "metadata.google.internal"
-                || host_lower == "instance-data.ec2.internal"
-                || host_lower == "metadata.azure.internal"
-            {
-                return false;
-            }
-        }
-    }
-
-    true
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "metadata"
+        || host.ends_with(".internal")
+        || host.ends_with(".local")
+        || host == "instance-data"
 }
 
-/// Build a reqwest client that is bound to the validated IP addresses for `url`.
-///
-/// For IP-literal URLs this returns the shared no-redirect client after validating
-/// the address. For domain URLs it resolves the hostname once, verifies that every
-/// returned address is public, and then configures the client with `resolve` so
-/// reqwest connects to the vetted addresses instead of performing a second DNS lookup.
-/// This closes the DNS-rebinding SSRF window.
-pub(crate) async fn callback_http_client(url: &str) -> Option<(reqwest::Client, reqwest::Url)> {
-    let parsed: reqwest::Url = url.parse().ok()?;
-    if !is_valid_callback_url(url) {
-        return None;
+/// Error returned when a URL is rejected by the hardened outbound HTTP policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HardenedUrlError {
+    InvalidUrl,
+    DisallowedScheme,
+    CredentialsInUrl,
+    DisallowedPort,
+    DisallowedHost,
+    DisallowedAddress,
+    DnsResolutionFailed,
+}
+
+impl std::fmt::Display for HardenedUrlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HardenedUrlError::InvalidUrl => write!(f, "invalid URL"),
+            HardenedUrlError::DisallowedScheme => write!(f, "URL scheme is not allowed"),
+            HardenedUrlError::CredentialsInUrl => {
+                write!(f, "URL must not contain embedded credentials")
+            }
+            HardenedUrlError::DisallowedPort => write!(f, "URL port is not allowed"),
+            HardenedUrlError::DisallowedHost => write!(f, "URL host is not allowed"),
+            HardenedUrlError::DisallowedAddress => {
+                write!(f, "URL resolves to a disallowed network address")
+            }
+            HardenedUrlError::DnsResolutionFailed => write!(f, "URL host could not be resolved"),
+        }
+    }
+}
+
+impl std::error::Error for HardenedUrlError {}
+
+/// Policy for outbound HTTP requests that must not reach internal networks.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HardenedClientPolicy {
+    /// Allow `http://` in addition to `https://` (explicit non-production use only).
+    pub(crate) allow_http: bool,
+    /// Allow loopback/private networks (explicit test/development override only).
+    pub(crate) allow_private_networks: bool,
+    /// Restrict explicit ports to 80/443 (legacy webhook callback policy).
+    pub(crate) restrict_standard_ports: bool,
+    /// Per-request timeout.
+    pub(crate) timeout: Duration,
+}
+
+impl HardenedClientPolicy {
+    pub(crate) fn webhook_callback() -> Self {
+        Self {
+            allow_http: true,
+            allow_private_networks: false,
+            restrict_standard_ports: true,
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Synchronously validate a URL against the hardened outbound HTTP policy.
+pub(crate) fn validate_hardened_url(
+    url: &str,
+    policy: &HardenedClientPolicy,
+) -> Result<reqwest::Url, HardenedUrlError> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| HardenedUrlError::InvalidUrl)?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(HardenedUrlError::CredentialsInUrl);
     }
 
-    let parsed_return = parsed.clone();
-    let host = parsed.host()?;
-    let port = parsed.port_or_known_default().unwrap_or(80);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if policy.allow_http => {}
+        _ => return Err(HardenedUrlError::DisallowedScheme),
+    }
+
+    if policy.restrict_standard_ports {
+        if let Some(port) = parsed.port() {
+            if port != 80 && port != 443 {
+                return Err(HardenedUrlError::DisallowedPort);
+            }
+        }
+    }
+
+    match parsed.host().ok_or(HardenedUrlError::InvalidUrl)? {
+        url::Host::Ipv4(ip) => {
+            if !policy.allow_private_networks && is_private_or_reserved_ip(IpAddr::V4(ip)) {
+                return Err(HardenedUrlError::DisallowedAddress);
+            }
+        }
+        url::Host::Ipv6(ip) => {
+            if !policy.allow_private_networks && is_private_or_reserved_ip(IpAddr::V6(ip)) {
+                return Err(HardenedUrlError::DisallowedAddress);
+            }
+        }
+        url::Host::Domain(domain) => {
+            if is_disallowed_hostname(domain) {
+                return Err(HardenedUrlError::DisallowedHost);
+            }
+        }
+    }
+
+    Ok(parsed)
+}
+
+/// Build a reqwest client pinned to the validated IP addresses for `url`.
+///
+/// For IP-literal URLs this validates the address and returns a no-redirect,
+/// proxy-free client. For domain URLs it resolves the hostname once, verifies
+/// that every returned address is public, and configures the client with
+/// `resolve` so reqwest connects to the vetted addresses instead of performing
+/// a second DNS lookup. This closes the DNS-rebinding SSRF window.
+pub(crate) async fn hardened_http_client(
+    url: &str,
+    policy: &HardenedClientPolicy,
+) -> Result<(reqwest::Client, reqwest::Url), HardenedUrlError> {
+    let parsed = validate_hardened_url(url, policy)?;
+    let host = parsed.host().ok_or(HardenedUrlError::InvalidUrl)?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or(HardenedUrlError::InvalidUrl)?;
+
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(policy.timeout)
+        .connect_timeout(Duration::from_secs(5))
+        // Bypass system proxies so the pinned addresses are the only route used.
+        // Without this, a proxy could re-resolve the hostname and defeat SSRF checks.
+        .no_proxy();
 
     match host {
         url::Host::Ipv4(ip) => {
-            if is_private_or_reserved_ip(IpAddr::V4(ip)) {
-                return None;
+            if !policy.allow_private_networks && is_private_or_reserved_ip(IpAddr::V4(ip)) {
+                return Err(HardenedUrlError::DisallowedAddress);
             }
-            Some((shared_webhook_client(), parsed_return))
         }
         url::Host::Ipv6(ip) => {
-            if is_private_or_reserved_ip(IpAddr::V6(ip)) {
-                return None;
+            if !policy.allow_private_networks && is_private_or_reserved_ip(IpAddr::V6(ip)) {
+                return Err(HardenedUrlError::DisallowedAddress);
             }
-            Some((shared_webhook_client(), parsed_return))
         }
         url::Host::Domain(hostname) => {
+            let hostname = hostname.to_owned();
             let lookup = tokio::time::timeout(
                 Duration::from_secs(5),
-                tokio::net::lookup_host((hostname, port)),
+                tokio::net::lookup_host((hostname.as_str(), port)),
             )
             .await;
             let Ok(Ok(addrs)) = lookup else {
-                return None;
+                return Err(HardenedUrlError::DnsResolutionFailed);
             };
             let addrs: Vec<SocketAddr> = addrs.collect();
-            if !callback_addresses_are_safe(&addrs) {
-                return None;
+            if addrs.is_empty() {
+                return Err(HardenedUrlError::DnsResolutionFailed);
             }
-
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(30))
-                // Bypass system proxies so the pinned addresses are the only route used.
-                // Without this, a proxy could re-resolve the hostname and defeat SSRF checks.
-                .no_proxy()
-                .resolve_to_addrs(hostname, &addrs)
-                .build()
-                .ok()?;
-            Some((client, parsed_return))
+            if !policy.allow_private_networks && !callback_addresses_are_safe(&addrs) {
+                return Err(HardenedUrlError::DisallowedAddress);
+            }
+            builder = builder.resolve_to_addrs(&hostname, &addrs);
         }
     }
+
+    let client = builder.build().map_err(|_| HardenedUrlError::InvalidUrl)?;
+    Ok((client, parsed))
+}
+
+/// Validates that a URL is safe for webhook callbacks (no SSRF to internal networks)
+pub fn is_valid_callback_url(url: &str) -> bool {
+    validate_hardened_url(url, &HardenedClientPolicy::webhook_callback()).is_ok()
+}
+
+/// Build a reqwest client for a webhook callback URL.
+pub(crate) async fn callback_http_client(url: &str) -> Option<(reqwest::Client, reqwest::Url)> {
+    hardened_http_client(url, &HardenedClientPolicy::webhook_callback())
+        .await
+        .ok()
 }
 
 /// Returns true only when every resolved address is safe and at least one address exists.
@@ -200,30 +311,6 @@ fn callback_addresses_are_safe(addrs: &[SocketAddr]) -> bool {
     addrs
         .iter()
         .all(|socket_addr| !is_private_or_reserved_ip(socket_addr.ip()))
-}
-
-/// Shared no-redirect reqwest client for outgoing webhook delivery.
-///
-/// Building one client and cloning it per task avoids the overhead of
-/// reconstructing TLS state for every spawned webhook request.
-fn shared_webhook_client() -> reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                // Do not follow redirects for SSRF safety. A redirect target could resolve
-                // to an internal endpoint after the initial request passed validation.
-                .redirect(reqwest::redirect::Policy::none())
-                // Apply a safe default timeout for all requests; callers can still override
-                // per-request via `.timeout(...)` on individual RequestBuilders.
-                .timeout(Duration::from_secs(30))
-                // Bypass system proxies so outbound delivery uses only the validated IP.
-                // Without this, a proxy could re-resolve the hostname and defeat SSRF checks.
-                .no_proxy()
-                .build()
-                .expect("Failed to build shared no-redirect webhook client")
-        })
-        .clone()
 }
 
 /// Execute an incoming webhook - creates a post in the target channel

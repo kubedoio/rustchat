@@ -379,6 +379,7 @@ fn test_secret_entropy_validation() {
 
     let build_config = |jwt_secret: &str, encryption_key: &str| Config {
         environment: "test".to_string(),
+        oidc_allow_private_endpoints: false,
         server_host: "127.0.0.1".to_string(),
         server_port: 3000,
         database_url: "postgres://rustchat:rustchat@localhost:5432/rustchat".to_string(),

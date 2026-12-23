@@ -15,6 +15,37 @@ fn test_default_values() {
 }
 
 #[test]
+fn oidc_private_endpoint_override_defaults_off_and_is_rejected_in_production() {
+    let minimal = || -> Config {
+        serde_json::from_str(
+            r#"{"database_url":"postgres://x:x@localhost/x","jwt_secret":"s","encryption_key":"k"}"#,
+        )
+        .expect("minimal config")
+    };
+
+    let config = minimal();
+    assert!(!config.oidc_allow_private_endpoints);
+
+    let mut production = minimal();
+    production.environment = "production".to_string();
+    production.oidc_allow_private_endpoints = true;
+    let err = production
+        .validate_security()
+        .expect_err("production must reject private OIDC endpoint override");
+    assert!(
+        err.to_string().contains("oidc_allow_private_endpoints"),
+        "unexpected error: {err}"
+    );
+
+    let mut development = minimal();
+    development.environment = "development".to_string();
+    development.oidc_allow_private_endpoints = true;
+    development
+        .validate_security()
+        .expect("non-production may opt into local OIDC endpoints");
+}
+
+#[test]
 fn test_auth_session_enforcement_defaults_off() {
     let config: Config = serde_json::from_str(
         r#"{"database_url":"postgres://x:x@localhost/x","jwt_secret":"s","encryption_key":"k"}"#,
