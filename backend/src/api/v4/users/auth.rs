@@ -1,5 +1,12 @@
-use axum::{body::Bytes, extract::State, http::HeaderMap, response::IntoResponse, Json};
+use axum::{
+    body::Bytes,
+    extract::{ConnectInfo, State},
+    http::HeaderMap,
+    response::IntoResponse,
+    Json,
+};
 use serde::Deserialize;
+use std::net::SocketAddr;
 
 use super::parse_request_body;
 use crate::api::AppState;
@@ -69,6 +76,7 @@ pub struct LoginSsoCodeExchangeRequest {
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     body: Bytes,
 ) -> ApiResult<impl IntoResponse> {
     let input = parse_login_request(&headers, &body)?;
@@ -128,9 +136,21 @@ pub async fn login(
     let user_agent = headers
         .get(axum::http::header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
-    let token = issue_session_token(&state, user.id, &user.email, user.org_id, user_agent, None)
-        .await?
-        .token;
+    let ip_address = rate_limit::client_ip_from_parts(
+        Some(addr.ip()),
+        &headers,
+        &state.config.security.trusted_proxies,
+    );
+    let token = issue_session_token(
+        &state,
+        user.id,
+        &user.email,
+        user.org_id,
+        user_agent,
+        ip_address.as_deref(),
+    )
+    .await?
+    .token;
 
     let mm_user: mm::User = MmUserViewer::new(user.id, false).map_user(user);
 
@@ -173,6 +193,7 @@ pub async fn login_cws(headers: HeaderMap, body: Bytes) -> ApiResult<Json<serde_
 pub async fn login_sso_code_exchange(
     State(state): State<AppState>,
     headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     body: Bytes,
 ) -> ApiResult<Json<serde_json::Value>> {
     if !state.config.compatibility.mobile_sso_code_exchange {
@@ -247,13 +268,18 @@ pub async fn login_sso_code_exchange(
     let user_agent = headers
         .get(axum::http::header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
+    let ip_address = rate_limit::client_ip_from_parts(
+        Some(addr.ip()),
+        &headers,
+        &state.config.security.trusted_proxies,
+    );
     let token = issue_session_token(
         &state,
         payload.user_id,
         &payload.email,
         payload.org_id,
         user_agent,
-        None,
+        ip_address.as_deref(),
     )
     .await?
     .token;

@@ -41,10 +41,19 @@ fn extract_client_ip(request: &Request, trusted_proxies: &[String]) -> Option<St
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip());
+    client_ip_from_parts(peer, request.headers(), trusted_proxies)
+}
 
+/// Extract the client IP from a socket peer and request headers using the same
+/// trusted-proxy rules as [`extract_client_ip`].
+pub(crate) fn client_ip_from_parts(
+    peer: Option<std::net::IpAddr>,
+    headers: &axum::http::HeaderMap,
+    trusted_proxies: &[String],
+) -> Option<String> {
     if let Some(peer_ip) = peer {
         if peer_is_trusted_proxy(peer_ip, trusted_proxies) {
-            if let Some(forwarded) = request.headers().get("X-Forwarded-For") {
+            if let Some(forwarded) = headers.get("X-Forwarded-For") {
                 if let Ok(s) = forwarded.to_str() {
                     if let Some(ip) = s.split(',').next() {
                         let ip = ip.trim();
@@ -55,7 +64,7 @@ fn extract_client_ip(request: &Request, trusted_proxies: &[String]) -> Option<St
                 }
             }
 
-            if let Some(real_ip) = request.headers().get("X-Real-IP") {
+            if let Some(real_ip) = headers.get("X-Real-IP") {
                 if let Ok(s) = real_ip.to_str() {
                     let ip = s.trim();
                     if !ip.is_empty() {

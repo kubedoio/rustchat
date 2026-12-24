@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Populate `user_sessions.ip_address` and `user_agent` on all login session issuance paths (v1 login/register, v4 password and SSO code exchange, OAuth code exchange) using trusted-proxy-aware client IP extraction and validated canonical IPs; rate limiting IP extraction behavior is unchanged.
+
 ## [0.6.2] - 2026-12-24
 
 Release covering the production-safe work merged since `v0.6.1` (`6f9ab9f3`):
