@@ -454,7 +454,7 @@ async fn find_or_create_user(
             &role,
             provider_key,
             external_id,
-            Some(config.org_id),
+            config.org_id,
         )
         .await
         .map_err(|e| AppError::Internal(format!("Failed to create user: {}", e)))?;

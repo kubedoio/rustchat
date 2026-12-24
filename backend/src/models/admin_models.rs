@@ -24,7 +24,7 @@ pub struct AuditLog {
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct SsoConfig {
     pub id: Uuid,
-    pub org_id: Uuid,
+    pub org_id: Option<Uuid>,
     /// Legacy provider field - use provider_key and provider_type instead
     pub provider: String,
     /// URL-safe unique key used in OAuth URLs (e.g., "github", "google", "oidc-main")
@@ -111,7 +111,7 @@ impl SsoProviderType {
 #[derive(Debug, Clone, Serialize)]
 pub struct SsoConfigResponse {
     pub id: Uuid,
-    pub org_id: Uuid,
+    pub org_id: Option<Uuid>,
     pub provider_key: String,
     pub provider_type: String,
     pub display_name: Option<String>,
