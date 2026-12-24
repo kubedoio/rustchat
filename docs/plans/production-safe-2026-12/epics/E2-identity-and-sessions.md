@@ -7,17 +7,14 @@
 **Contract:** [identity-session](../contracts/identity-session.md).
 **Target:** 5 weeks.
 
-## Status (2026-12-20)
+## Status (2026-12-24)
 
-**In progress — issue [#415](https://github.com/kubedoio/rustchat/issues/415) remains open.**
+**Closed (`completed`, 2026-12-24) — issue [#415](https://github.com/kubedoio/rustchat/issues/415) closed 2026-12-24 (`12:42:24Z`); `AUTH_SESSION_ENFORCEMENT` default remains `false` for `v0.6.2`.**
 
 E2-T1 through E2-T8 are implemented. The flag is documented (default `off`,
 startup summary, configuration docs) and enabled on the QA backend. P2 checks
 passed twice against an isolated two-backend topology using current source and
-three times using the exact deployed v0.6.1 backend image, including one run in
-production mode. The P2 results are recorded in the
-[continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md);
-issue #415 closeout remains pending.
+three times using the exact deployed v0.6.1 backend image, including one production-mode run (recorded in the [continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md)). Later post-#650 staging on `1a68fcd8` and `a39b99e8` also passed; #415 closed `completed` 2026-12-24 ([closeout rationale](https://github.com/kubedoio/rustchat/issues/415#issuecomment-8036693589)).
 
 The maintainer identified the running v0.6.1 Compose stack as QA. It has
 `AUTH_SESSION_ENFORCEMENT=on`. P2 passed twice in an isolated two-backend QA
@@ -47,10 +44,8 @@ revocation (#549), v4 system role-change revocation (#551), OIDC role-sync
 revocation (#554), group-sync team channel revocation (#556), and live
 WebSocket unsubscribe on group-sync revocation (#557).
 
-Documented residuals: **no `user_sessions` cleanup worker** and login callers do
-not populate the existing nullable `user_sessions.ip_address` column. Defining
-which client address is trusted and recording it at issuance remain deferred
-for separate review.
+Documented residuals: **no `user_sessions` cleanup worker** remains deferred post-release.
+`user_sessions.ip_address`/`user_agent` login capture merged on `main` in PR #656 after tag commit `9c818eb9` (merge `045f2543`, not in tag ancestry or release images); tracked in `CHANGELOG.md` `[Unreleased]`.
 Previously documented gaps now resolved: v4 password policy enforcement (#531),
 fixed 24h tombstone TTL (#548), and close-before-eviction retries (#532).
 

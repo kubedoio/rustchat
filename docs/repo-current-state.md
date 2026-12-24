@@ -1,8 +1,8 @@
 # Repo Current State
 
-**Last updated:** 2026-12-18<br>
-**Snapshot revision:** `2df65da9` (2026-12-18, after PR #605)<br>
-**Version:** v0.6.1 (latest published release `v0.6.1`, 2026-12-14; `v0.6.2` pending)
+**Last updated:** 2026-12-24<br>
+**Snapshot revision:** `045f2543` (2026-12-24 `main` after PR #656; `VERSION` `0.6.2` plus unreleased #656 under `[Unreleased]`)<br>
+**Version:** v0.6.2 (latest published release `v0.6.2`, 2026-12-24, tag commit `9c818eb9`)
 
 > This is a point-in-time snapshot, not a live status page. Statements below
 > describe the repository at the snapshot revision unless they explicitly
@@ -12,34 +12,16 @@
 
 ## 1. Version
 
-**Current source version:** v0.6.1
+**Current source version:** 0.6.2 (`VERSION` = `0.6.2`)
 
-> **Note:** The latest *published* GitHub release is `v0.6.1` (2026-12-14),
-> signed tag `v0.6.1` -> `6f9ab9f3`. The release attaches
-> `image-digests-0.6.1.txt`, three SPDX SBOMs, and the tag signing public key.
-> `v0.6.0` (2026-12-14) and `v0.5.1` (2026-12-06) were previously published;
-> the `v0.5.0` tag exists but no `v0.5.0` GitHub Release was published.
-> Manual full-stack release gates tracked in issue #259 (clean Compose install,
-> smoke test, OIDC/Keycloak login, WebSocket reconnect/resync, backup/restore
-> smoke) remain unevidenced for `v0.6.1`. Live registry alias-digest
-> verification (`main`/`nightly`) is not asserted by this snapshot.
-> `main` @ `2df65da9` now includes E6 mobile light-client merges #603 (T1c
-> J5–J8 contract journeys) and #604 (T9 live CI/quarantine wiring added 8
-> mobile specs to the existing 5, making the live suite 13 specs total with
-> `expectedTests=67` suite-wide, plus unread-cache/broadcast fixes), completing
-> the automated E6 implementation and CI wiring. PR #605 migrated backend/frontend
-> runtime images from Alpine to digest-pinned Debian `bookworm-slim` and updated
-> `frontend/nginx.conf` Lua module loading to fix the Trivy scan blocker
-> (`CVE-2026-124747` in Alpine busybox `1.38.0-r9`). Post-#605 `Docker Publish`
-> succeeded on `2df65da9` (run
-> [50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303);
-> amd64 build/scan/merge jobs passed); arm64/promotion scan confirmation is
-> still pending via `Promote Moving Aliases`, and no successful post-#605
-> `Promote Moving Aliases` run or advancement has been confirmed. `CI`,
-> `Integration Tests`, and `Security` remain in progress. `v0.6.2` is not yet
-> bumped, tagged, or published.
-> See `docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md` for the
-> pending evidence checklist.
+> **Note:** The latest *published* GitHub release is `v0.6.2` ([release](https://github.com/kubedoio/rustchat/releases/tag/v0.6.2), 2026-12-24, published `2026-12-24T15:18:04Z`),
+> annotated tag object `eacdb714` -> commit `9c818eb9`. Unlike SSH-signed `v0.6.1` (which attached a tag signing public key),
+> `v0.6.2` is an unsigned annotated tag (ruleset bypass disclosed on [#259](https://github.com/kubedoio/rustchat/issues/259#issuecomment-8036720354)); its 4 assets are
+> `image-digests-0.6.2.txt` and three SPDX SBOMs. Release run [51607611573](https://github.com/kubedoio/rustchat/actions/runs/51607611573) passed 22/22 jobs including
+> `Restore Evidence (P006)` and cosign signing/verification. Release index digests: backend `sha256:65f38f58...`, frontend `sha256:855fd598...`,
+> push-proxy `sha256:e66f1be5...` (full digests in `plans/production-safe-2026-12/releases/v0.6.2-evidence.md`). `git diff a39b99e8 9c818eb9` for app code is
+> empty; E2 (#415) and E3 (#416) closed with `AUTH_SESSION_ENFORCEMENT` and `REALTIME_REPLAY_ENABLED` defaults still `false`. `main` @ `045f2543`
+> adds PR #656 (`ip_address` login fix, in `[Unreleased]`, not in tag commit `9c818eb9` or its images). Earlier #603/#604 E6 and #605 image migrations are included.
 
 Version is synchronized across these release surfaces:
 - `VERSION`
@@ -120,14 +102,14 @@ For details see `docs/compatibility-scope.md`.
 
 | Gap | Area | Priority |
 |---|---|---|
-| Manual full-stack release gates for v0.6.1 (and pending v0.6.2) (clean Compose install, smoke test, OIDC/Keycloak, WebSocket reconnect/resync, backup/restore smoke) are not yet evidenced — tracked in [#259](https://github.com/kubedoio/rustchat/issues/259) | release validation | Hardening |
-| Moving-alias promotion (`main`/`nightly`) is tracked separately from release publication: `Docker Publish` succeeded on `2df65da9` (run [50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303); amd64 build/scan/merge jobs passed), but arm64/promotion scan confirmation is still pending and no successful post-#605 `Promote Moving Aliases` run or advancement has been confirmed. The last successful promotion was `ed402d67` (run [50182377813](https://github.com/kubedoio/rustchat/actions/runs/50182377813)); live registry alias-digest evidence is not recorded in this snapshot | release promotion | Hardening |
+| Manual full-stack release gates for `v0.6.2` (clean Compose install, smoke test, OIDC/Keycloak, WebSocket reconnect/resync, full manual backup/restore smoke) remain tracked on [#259](https://github.com/kubedoio/rustchat/issues/259): release-tag P006 DB+object restore evidence passed in run [51607611573](https://github.com/kubedoio/rustchat/actions/runs/51607611573) (job `159511568157`), and isolated staging gates passed on `a39b99e8` images (app code identical to release tag) and post-#650 `1a68fcd8` images (before #653/#654), but the full manual clean-release-image #259 suite is not marked complete | release validation | Hardening |
+| Moving-alias promotion (`main`/`nightly`): `Promote Moving Aliases` succeeded on `a39b99e8` (runs [51555328300](https://github.com/kubedoio/rustchat/actions/runs/51555328300) and [51564604210](https://github.com/kubedoio/rustchat/actions/runs/51564604210)); GHCR release tags `0.6.2`, `0.6` and `latest` point to the `v0.6.2` release image digests recorded in `docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md` | release promotion | Hardening |
 | ~~Required/authoritative CI and live repository protections need convergence and evidence~~ — resolved (RI-C01/C02). Note: the merge gate was found missing on 2026-09-28 re-verification and re-applied the same day; the verifier passed at that time. The required-check set (`Backend Integration Tests`, `Compatibility Complete` added) was applied on 2026-12-13 and `scripts/verify-protection.sh` passes against the live repository | governance/release | P0 |
 | ~~Promoted artifact publication must be tied to complete release/security gates~~ — resolved (RI-C03 promotion gate) | release | P0 |
 | Repository integrity: P001–P005 are merged; P006 migration/restore evidence is wired into CI and the release gate (`Migration Matrix`, `Restore Evidence (P006)` with DB+object round trip); P007 Buzz deterministic compatibility is planned and not yet enforced; P008 final convergence report is not recorded. | governance/release | Incremental hardening |
-| Production-safe E2: T8 `AUTH_SESSION_ENFORCEMENT` staging enablement and P2 evidence pending; strict enforcement is off by default. Documented residuals: no `user_sessions` cleanup worker and no IP capture at issuance | identity/sessions | Hardening |
-| Production-safe E3: durable replay is merged behind `REALTIME_REPLAY_ENABLED` (default `false`); the user-approved 12-hour minimum was met by a 12h59m v0.6.1 soak. P3 remains open for qualification of the current candidate's singleton workers, alert delivery, and two-node evidence | realtime | Hardening |
-| Production-safe E6: automated implementation complete on `main` @ `2df65da9` (T1 J1–J10 completed across #563/#596/#597/#603 with 29 `backend/tests/mobile/` contract tests present; T3 #602; T4a #569 via #588 and T4b #598; T5 earlier PRs; T7/T8 earlier; T9 #604 added 8 mobile specs to the existing 5, making the live suite 13 specs total with `expectedTests=67` suite-wide; T6 push/deep-link code integrated). T6 real Android/iOS manual checklist (`docs/plans/production-safe-2026-12/plans/E6-T1c-manual-device-checklist.md`) remains open; E2/P2 and E3/P3 staging evidence, P4 exit evidence, and the pending `v0.6.2` release remain pending. #605 runtime image migration is merged; post-merge `Docker Publish` succeeded on `2df65da9` (run [50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303); amd64 build/scan/merge jobs passed), while arm64/promotion scan confirmation via `Promote Moving Aliases` is still pending | mobile/compat | Program next |
+| Production-safe E2: [#415](https://github.com/kubedoio/rustchat/issues/415) closed `completed` 2026-12-24 per maintainer closeout; `AUTH_SESSION_ENFORCEMENT` default remains `false` in `v0.6.2` (legacy `sid`-less JWTs denied privileged permissions; migration window documented). Residuals: no `user_sessions` cleanup worker (deferred); `user_sessions.ip_address` login capture merged in #656 (merge `045f2543`) after tag commit `9c818eb9` — on `main` and in `[Unreleased]`, NOT in `v0.6.2` release images | identity/sessions | Hardening |
+| Production-safe E3: [#416](https://github.com/kubedoio/rustchat/issues/416) closed `completed` 2026-12-24 per maintainer closeout and dispositions (lock overlap/unfenced side-effect/hourly-tick residuals and operator Alertmanager config caveat accepted); `REALTIME_REPLAY_ENABLED` default stays `false`. Accepted 12h burn-in ran on pre-#650 `3edbe924` (no 12h burn-in on `v0.6.2` tag image) | realtime | Hardening |
+| Production-safe E6: automated implementation complete (29 `backend/tests/mobile/` contract tests, 13 live specs with `expectedTests=67` wired via #604; #605 Debian runtime image migration merged and released in `v0.6.2`). T6 real Android/iOS manual checklist (`docs/plans/production-safe-2026-12/plans/E6-T1c-manual-device-checklist.md`) and P4 exit evidence remain open on [#419](https://github.com/kubedoio/rustchat/issues/419) | mobile/compat | Program next |
 | E7 RustChat Lite (native Android/iOS) is a proposed follow-on program tracked separately in #572–#584; only E7-T01 docs baseline is merged, ADR-011 is still Proposed, and G0 governance/path-ownership approval is pending, so #574+ production code is blocked. Not part of Production-safe E1–E6 and does not block #419/P4 or #259; #351 remains an unplanned Feature request needing an ADR | mobile/native | Proposed (separate) |
 | Compliance export is not implemented and is now explicitly labeled as such in the admin UI (no phantom export button); audit-dashboard JSON export fixed (two defects: the download was `{}` because a Blob was passed to `JSON.stringify`, and the request 400'd because raw filter values — empty-string params, bare `yyyy-MM-dd` dates — violated the backend `AuditLogQuery` contract; both fixed via a shared param builder with a wire-format regression test); audit dashboard relabeled honestly as "Membership Policy Audit" (its summary/failure widgets and log table all read `auto_membership_policy_audit` — membership-policy sync runs; the system audit log has its own view). A system-wide audit summary would be a new feature | admin | compliance export feature is Phase 2 |
 | Direct SQL persistence in API handlers: baselined and guarded (RI-C04); bounded migration ongoing | backend architecture | Incremental hardening |
@@ -145,8 +127,9 @@ The repository-integrity work is specified in
 
 | Phase | Description | Date |
 |---|---|---|
-| Production-safe E6 automated stack completion | #603 (`ed402d67`) added E6-T1c J5–J8 contract journeys; #604 (`b2b6418f`) added 8 mobile specs to the existing 5, making the live suite 13 specs total with `expectedTests=67` suite-wide (E6-T9), and included approved unread-cache/broadcast fixes; automated E6 implementation is complete with 29 `backend/tests/mobile/` contract tests present; T6 manual device checklist, P2/P3 staging evidence, P4 exit evidence, and `v0.6.2` remain pending | 2026-12 |
-| #605 runtime image migration | Migrated backend/frontend runtime stages from Alpine to digest-pinned Debian `bookworm-slim` and updated `frontend/nginx.conf` Lua module loading, fixing the Trivy HIGH/CRITICAL scan blocker (`CVE-2026-124747` in Alpine busybox `1.38.0-r9`); merged on `main` @ `2df65da9` (2026-12-18); post-merge `Docker Publish` succeeded (run [50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303); amd64 build/scan/merge jobs passed); arm64/promotion scan confirmation pending via `Promote Moving Aliases` | 2026-12 |
+| `v0.6.2` release and E2/E3 closeouts | `v0.6.2` published 2026-12-24 from tag commit `9c818eb9` (release run [51607611573](https://github.com/kubedoio/rustchat/actions/runs/51607611573), 22/22 jobs success, P006 restore pass, cosign-signed multi-arch images, digest record and SPDX SBOMs); #415 and #416 closed `completed` per maintainer closeout; PR #656 (`ip_address` login fix) merged on `main` after tag commit `9c818eb9` | 2026-12-24 |
+| Production-safe E6 automated stack completion | #603 (`ed402d67`) added E6-T1c J5–J8 contract journeys; #604 (`b2b6418f`) added 8 mobile specs to the existing 5, making the live suite 13 specs total with `expectedTests=67` suite-wide (E6-T9), and included approved unread-cache/broadcast fixes; automated E6 implementation is complete with 29 `backend/tests/mobile/` contract tests present; T6 physical device checklist and P4 exit evidence remain open (#419) | 2026-12 |
+| #605 runtime image migration | Migrated backend/frontend runtime stages from Alpine to digest-pinned Debian `bookworm-slim` and updated `frontend/nginx.conf` Lua module loading, fixing the Trivy HIGH/CRITICAL scan blocker (`CVE-2026-124747` in Alpine busybox `1.38.0-r9`); merged on `main` @ `2df65da9` (2026-12-18); post-merge `Docker Publish` succeeded (run [50320859303](https://github.com/kubedoio/rustchat/actions/runs/50320859303); amd64 build/scan/merge jobs passed); arm64/promotion scan confirmation was still pending at that time via `Promote Moving Aliases` | 2026-12 |
 | Production-safe E6 integration (partial) | Integrated E6 stack merged to `main` @ `fa17c4b5` via #588: T1a J1/J2/J10 mobile journey harness, T2 session UX, T4a messaging resilience, T5a/b/c threads/search/interactions, T6 through `be009190`, T7 light calls, T8 mobile UX baseline, plus supporting v4 contract fixes (#567/#568/#585); #570 was closed as superseded by #589 and its follow-up commits (`01e17b93`, `9b0f6a85`, `7d6f4abb`, `c475ef53`) are included in integration PR #593 and are not on the `fa17c4b5` baseline; at that baseline, T1b/T1c, T3, T4b, T9 and P4 remained open; the automated gaps were later completed via #596/#597/#598/#602/#603/#604, leaving external T6/P2/P3/P4 gates | 2026-12 |
 | Post-v0.6.1 security hardening | Revocation and authorization fixes: soft-delete session revocation, derived tombstone TTL, close-before-eviction retries, v4 password-policy enforcement, role/team/group/OIDC-sync revocation including WebSocket unsubscribe, v1/v4 webhook and slash-command token-exposure/authz fixes | 2026-12 |
 | v0.6.0 / v0.6.1 releases | v0.6.0 production-readiness release (sessions/PATs, feature-flagged durable replay, capability manifest, verification gates, operability/supply chain); v0.6.1 patch with Compose env-forwarding, 45-minute gate wait budget, configuration-doc and executable-docs fixes; signed tags, digest records, SPDX SBOMs | 2026-12 |
