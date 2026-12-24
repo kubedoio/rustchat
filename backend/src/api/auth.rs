@@ -102,6 +102,7 @@ async fn get_public_auth_config(
 async fn register(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    http_headers: HeaderMap,
     Json(input): Json<CreateUser>,
 ) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
     // Check if public registration is enabled
@@ -236,6 +237,15 @@ async fn register(
             }
         });
 
+    let user_agent = http_headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let ip_address = rate_limit::client_ip_from_parts(
+        Some(addr.ip()),
+        &http_headers,
+        &state.config.security.trusted_proxies,
+    );
+
     if let Some(site_url) = site_url {
         if has_password {
             // Send verification email for users who provided password
@@ -258,9 +268,16 @@ async fn register(
             }
 
             // Generate a durable, session-bound token for immediate login.
-            let token = issue_session_token(&state, user.id, &user.email, user.org_id, None, None)
-                .await?
-                .token;
+            let token = issue_session_token(
+                &state,
+                user.id,
+                &user.email,
+                user.org_id,
+                user_agent,
+                ip_address.as_deref(),
+            )
+            .await?
+            .token;
             let headers = build_auth_cookie_header(&state, &token)?;
 
             Ok((
@@ -308,9 +325,16 @@ async fn register(
 
         if has_password {
             // Generate a durable, session-bound token for immediate login.
-            let token = issue_session_token(&state, user.id, &user.email, user.org_id, None, None)
-                .await?
-                .token;
+            let token = issue_session_token(
+                &state,
+                user.id,
+                &user.email,
+                user.org_id,
+                user_agent,
+                ip_address.as_deref(),
+            )
+            .await?
+            .token;
             let headers = build_auth_cookie_header(&state, &token)?;
 
             Ok((
@@ -340,10 +364,12 @@ async fn register(
 /// Login with email and password
 async fn login(
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    http_headers: HeaderMap,
     Json(input): Json<LoginRequest>,
 ) -> ApiResult<(HeaderMap, Json<AuthResponse>)> {
     let email = input.email.clone();
-    match login_inner(State(state.clone()), Json(input)).await {
+    match login_inner(State(state.clone()), addr, http_headers, Json(input)).await {
         Ok(response) => {
             let user_id = response.1.user.id;
             let _ = crate::services::audit::audit(
@@ -385,6 +411,8 @@ fn build_auth_cookie_header(state: &AppState, token: &str) -> ApiResult<HeaderMa
 
 async fn login_inner(
     State(state): State<AppState>,
+    addr: SocketAddr,
+    http_headers: HeaderMap,
     Json(input): Json<LoginRequest>,
 ) -> ApiResult<(HeaderMap, Json<AuthResponse>)> {
     // Find user by email
@@ -439,9 +467,24 @@ async fn login_inner(
         .await?;
 
     // Generate a durable, session-bound token.
-    let token = issue_session_token(&state, user.id, &user.email, user.org_id, None, None)
-        .await?
-        .token;
+    let user_agent = http_headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let ip_address = rate_limit::client_ip_from_parts(
+        Some(addr.ip()),
+        &http_headers,
+        &state.config.security.trusted_proxies,
+    );
+    let token = issue_session_token(
+        &state,
+        user.id,
+        &user.email,
+        user.org_id,
+        user_agent,
+        ip_address.as_deref(),
+    )
+    .await?
+    .token;
 
     let headers = build_auth_cookie_header(&state, &token)?;
 

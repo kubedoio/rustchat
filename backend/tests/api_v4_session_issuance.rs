@@ -4,9 +4,14 @@
 //! an active `user_sessions` row. These tests exercise the v4 login, v1
 //! register, and v1 login issuers against real PostgreSQL and Redis.
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
 use rustchat::auth::jwt::validate_token_with_policy;
+use rustchat::services::oauth_token_exchange::{
+    create_exchange_code, create_exchange_code_with_sso, SsoExchangeChallenge,
+};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::common::{spawn_app, TestApp};
@@ -146,6 +151,22 @@ async fn session_row(app: &TestApp, sid: Uuid) -> SessionRow {
     }
 }
 
+async fn session_ip_and_agent(app: &TestApp, sid: Uuid) -> (Option<String>, Option<String>) {
+    sqlx::query_as("SELECT ip_address, user_agent FROM user_sessions WHERE id = $1")
+        .bind(sid)
+        .fetch_one(&app.db_pool)
+        .await
+        .expect("read session ip_address and user_agent")
+}
+
+fn token_sid(token: &str) -> Uuid {
+    validate_token_with_policy(token, JWT_SECRET, None, None)
+        .expect("token decodes")
+        .claims
+        .sid
+        .expect("token carries sid")
+}
+
 async fn evict_auth_cache(app: &TestApp, sid: Uuid, user_id: Uuid) {
     let mut conn = app.redis_pool.get().await.expect("redis connection");
     for key in [format!("sess:{sid}"), format!("uver:{user_id}")] {
@@ -235,6 +256,8 @@ async fn v1_register_issues_session_token_accepted_by_me() {
     let response = app
         .api_client
         .post(format!("{}/api/v1/auth/register", app.address))
+        .header("User-Agent", "v1-register-agent/1.0")
+        .header("X-Forwarded-For", "203.0.113.10")
         .json(&json!({
             "username": username,
             "email": email,
@@ -257,7 +280,145 @@ async fn v1_register_issues_session_token_accepted_by_me() {
     assert!(claims.jti.is_some());
     assert!(claims.ver.is_some());
     assert_eq!(session_row(&app, sid).await.user_id, claims.sub);
+    assert_eq!(
+        session_ip_and_agent(&app, sid).await,
+        (
+            Some("127.0.0.1".to_string()),
+            Some("v1-register-agent/1.0".to_string())
+        )
+    );
     assert_eq!(200, get_me(&app, token).await);
+}
+
+#[tokio::test]
+async fn v1_and_v4_logins_record_peer_ip_and_ignore_spoofed_headers() {
+    let app = spawn_app().await;
+    let user = create_password_user(&app, "loginip").await;
+
+    let v1_response = app
+        .api_client
+        .post(format!("{}/api/v1/auth/login", app.address))
+        .header("User-Agent", "v1-login-agent/1.0")
+        .header("X-Forwarded-For", "203.0.113.10")
+        .header("X-Real-IP", "198.51.100.5")
+        .json(&json!({"email": user.email, "password": user.password}))
+        .send()
+        .await
+        .expect("v1 login");
+    assert_eq!(200, v1_response.status().as_u16());
+    let v1_body: serde_json::Value = v1_response.json().await.expect("v1 login JSON");
+    let v1_sid = token_sid(v1_body["token"].as_str().expect("v1 token"));
+    assert_eq!(
+        session_ip_and_agent(&app, v1_sid).await,
+        (
+            Some("127.0.0.1".to_string()),
+            Some("v1-login-agent/1.0".to_string())
+        )
+    );
+
+    let v4_response = app
+        .api_client
+        .post(format!("{}/api/v4/users/login", app.address))
+        .header("User-Agent", "v4-login-agent/1.0")
+        .header("X-Forwarded-For", "203.0.113.10")
+        .json(&json!({"login_id": user.email, "password": user.password}))
+        .send()
+        .await
+        .expect("v4 login");
+    assert_eq!(200, v4_response.status().as_u16());
+    let v4_token = v4_response
+        .headers()
+        .get("Token")
+        .expect("v4 Token header")
+        .to_str()
+        .expect("ASCII token")
+        .to_string();
+    assert_eq!(
+        session_ip_and_agent(&app, token_sid(&v4_token)).await,
+        (
+            Some("127.0.0.1".to_string()),
+            Some("v4-login-agent/1.0".to_string())
+        )
+    );
+}
+
+#[tokio::test]
+async fn oauth_and_sso_exchanges_record_peer_ip() {
+    let app = spawn_app().await;
+    let user = create_password_user(&app, "exchangeip").await;
+
+    let oauth_code = create_exchange_code(
+        &app.redis_pool,
+        user.id,
+        user.email.clone(),
+        "member".to_string(),
+        None,
+    )
+    .await
+    .expect("create oauth exchange code");
+    let oauth_response = app
+        .api_client
+        .post(format!("{}/api/v1/oauth2/exchange", app.address))
+        .header("User-Agent", "oauth-exchange-agent/1.0")
+        .header("X-Forwarded-For", "203.0.113.10")
+        .json(&json!({ "code": oauth_code }))
+        .send()
+        .await
+        .expect("oauth exchange");
+    assert_eq!(200, oauth_response.status().as_u16());
+    let oauth_body: serde_json::Value = oauth_response.json().await.expect("oauth JSON");
+    let oauth_sid = token_sid(oauth_body["token"].as_str().expect("oauth token"));
+    assert_eq!(
+        session_ip_and_agent(&app, oauth_sid).await,
+        (
+            Some("127.0.0.1".to_string()),
+            Some("oauth-exchange-agent/1.0".to_string())
+        )
+    );
+
+    let verifier = format!("verifier-{}", Uuid::new_v4().simple());
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let state = format!("state-{}", Uuid::new_v4().simple());
+    let sso_code = create_exchange_code_with_sso(
+        &app.redis_pool,
+        user.id,
+        user.email.clone(),
+        "member".to_string(),
+        None,
+        Some(SsoExchangeChallenge {
+            expected_state: state.clone(),
+            code_challenge: challenge,
+            code_challenge_method: "S256".to_string(),
+        }),
+    )
+    .await
+    .expect("create sso exchange code");
+    let sso_response = app
+        .api_client
+        .post(format!(
+            "{}/api/v4/users/login/sso/code-exchange",
+            app.address
+        ))
+        .header("User-Agent", "sso-exchange-agent/1.0")
+        .header("X-Forwarded-For", "203.0.113.10")
+        .json(&json!({
+            "login_code": sso_code,
+            "code_verifier": verifier,
+            "state": state,
+        }))
+        .send()
+        .await
+        .expect("sso exchange");
+    assert_eq!(200, sso_response.status().as_u16());
+    let sso_body: serde_json::Value = sso_response.json().await.expect("sso JSON");
+    let sso_sid = token_sid(sso_body["token"].as_str().expect("sso token"));
+    assert_eq!(
+        session_ip_and_agent(&app, sso_sid).await,
+        (
+            Some("127.0.0.1".to_string()),
+            Some("sso-exchange-agent/1.0".to_string())
+        )
+    );
 }
 
 #[tokio::test]

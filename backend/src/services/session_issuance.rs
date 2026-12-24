@@ -33,7 +33,8 @@ pub struct IssuedSession {
 /// 3. derive `expires_at` from the signed `exp`;
 /// 4. insert the session row keyed by the same `sid`.
 ///
-/// The token itself is never persisted.
+/// The token itself is never persisted. `ip_address` is validated as an IP
+/// address before storage; a missing or invalid value stores NULL.
 #[allow(clippy::too_many_arguments)]
 pub async fn issue_session_token(
     state: &AppState,
@@ -70,6 +71,7 @@ pub async fn issue_session_token(
     let expires_at = DateTime::<Utc>::from_timestamp(claims.exp, 0)
         .ok_or_else(|| AppError::Internal("Failed to derive session expiry".to_string()))?;
 
+    let normalized_ip = normalize_ip_address(ip_address);
     SessionRepository::new(&state.db)
         .create_session(&NewUserSession {
             id: sid,
@@ -77,7 +79,7 @@ pub async fn issue_session_token(
             token_version: ver,
             expires_at,
             user_agent: user_agent.map(str::to_owned),
-            ip_address: ip_address.map(str::to_owned),
+            ip_address: normalized_ip,
             props: serde_json::json!({}),
         })
         .await?;
@@ -88,4 +90,50 @@ pub async fn issue_session_token(
         sid,
         ver,
     })
+}
+
+fn normalize_ip_address(ip_address: Option<&str>) -> Option<String> {
+    ip_address
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+        .map(|ip| ip.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_ip_address;
+
+    #[test]
+    fn normalize_ip_address_accepts_ipv4_and_canonicalizes_ipv6() {
+        assert_eq!(
+            normalize_ip_address(Some("203.0.113.7")).as_deref(),
+            Some("203.0.113.7")
+        );
+        assert_eq!(
+            normalize_ip_address(Some("2001:0db8::0001")).as_deref(),
+            Some("2001:db8::1")
+        );
+    }
+
+    #[test]
+    fn normalize_ip_address_trims_whitespace() {
+        assert_eq!(
+            normalize_ip_address(Some("  192.0.2.1  ")).as_deref(),
+            Some("192.0.2.1")
+        );
+    }
+
+    #[test]
+    fn normalize_ip_address_rejects_missing_or_invalid_values() {
+        for value in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("unknown"),
+            Some("garbage"),
+        ] {
+            assert_eq!(normalize_ip_address(value), None, "value: {value:?}");
+        }
+    }
 }

@@ -1,12 +1,14 @@
 use axum::{
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{header, HeaderMap, HeaderValue},
     response::{IntoResponse, Response},
     Json,
 };
+use std::net::SocketAddr;
 
 use crate::api::AppState;
 use crate::error::AppError;
+use crate::middleware::rate_limit::client_ip_from_parts;
 use crate::services::oauth_token_exchange::{exchange_code, ExchangeError};
 
 use super::utils::{clear_exchange_code_cookie, read_cookie_value};
@@ -16,6 +18,7 @@ use super::{ExchangeRequest, ExchangeResponse, OAUTH_EXCHANGE_COOKIE};
 pub async fn exchange_token(
     State(state): State<AppState>,
     headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(input): Json<ExchangeRequest>,
 ) -> Result<Response, AppError> {
     let clear_cookie =
@@ -101,13 +104,18 @@ pub async fn exchange_token(
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
+    let ip_address = client_ip_from_parts(
+        Some(addr.ip()),
+        &headers,
+        &state.config.security.trusted_proxies,
+    );
     let token = crate::services::session_issuance::issue_session_token(
         &state,
         payload.user_id,
         &payload.email,
         payload.org_id,
         user_agent,
-        None,
+        ip_address.as_deref(),
     )
     .await?
     .token;
