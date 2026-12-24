@@ -657,3 +657,123 @@ async fn channel_less_files_are_owner_and_admin_only_and_documents_download_as_a
         .unwrap();
     assert_eq!(200, admin_v1.status().as_u16());
 }
+
+#[tokio::test]
+async fn small_multipart_uploads_roundtrip_exact_bytes_v4_and_v1() {
+    let ctx = setup_user().await;
+    let (_team_id, channel_id) = setup_team_channel(&ctx).await;
+    let channel_id = channel_id.to_string();
+
+    // 24 concurrent v4 uploads mixing tiny .txt and valid PNG single-chunk payloads
+    let mut v4_tasks = tokio::task::JoinSet::new();
+    for i in 0..24u8 {
+        let (filename, mime, payload): (String, &str, Vec<u8>) = if i % 6 == 0 {
+            let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([i, 100, 50, 255]));
+            let mut buf = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+            (format!("flush-{i}.png"), "image/png", buf.into_inner())
+        } else {
+            let text = format!("payload-{i}-{}", Uuid::new_v4()).repeat(6);
+            (format!("flush-{i}.txt"), "text/plain", text.into_bytes())
+        };
+
+        let client = ctx.app.api_client.clone();
+        let address = ctx.app.address.clone();
+        let token = ctx.token.clone();
+        let channel_id = channel_id.clone();
+
+        v4_tasks.spawn(async move {
+            let part = reqwest::multipart::Part::bytes(payload.clone())
+                .file_name(filename)
+                .mime_str(mime)
+                .unwrap();
+            let form = reqwest::multipart::Form::new()
+                .text("channel_id", channel_id)
+                .part("files", part);
+            let upload_res = client
+                .post(format!("{address}/api/v4/files"))
+                .bearer_auth(&token)
+                .multipart(form)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                201,
+                upload_res.status().as_u16(),
+                "v4 upload failed: {:?}",
+                upload_res.text().await
+            );
+            let body: serde_json::Value = upload_res.json().await.unwrap();
+            let file_id = body["file_infos"][0]["id"].as_str().unwrap().to_string();
+
+            let download_res = client
+                .get(format!("{address}/api/v4/files/{file_id}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(200, download_res.status().as_u16());
+            let downloaded = download_res.bytes().await.unwrap();
+            assert!(!downloaded.is_empty(), "downloaded file must not be empty");
+            assert_eq!(
+                downloaded.as_ref(),
+                payload.as_slice(),
+                "v4 original download bytes must exactly match uploaded payload"
+            );
+        });
+    }
+    while let Some(joined) = v4_tasks.join_next().await {
+        joined.expect("v4 upload task should not panic");
+    }
+
+    // 16 concurrent v1 uploads with multipart field name "file"
+    let mut v1_tasks = tokio::task::JoinSet::new();
+    for i in 0..16 {
+        let payload = format!("v1-payload-{i}-{}", Uuid::new_v4())
+            .repeat(5)
+            .into_bytes();
+        let client = ctx.app.api_client.clone();
+        let address = ctx.app.address.clone();
+        let token = ctx.token.clone();
+        let channel_id = channel_id.clone();
+
+        v1_tasks.spawn(async move {
+            let part = reqwest::multipart::Part::bytes(payload.clone())
+                .file_name(format!("v1-flush-{i}.txt"))
+                .mime_str("text/plain")
+                .unwrap();
+            let form = reqwest::multipart::Form::new().part("file", part);
+            let upload_res = client
+                .post(format!("{address}/api/v1/files?channel_id={channel_id}"))
+                .bearer_auth(&token)
+                .multipart(form)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(200, upload_res.status().as_u16());
+            let body: serde_json::Value = upload_res.json().await.unwrap();
+            let file_id = body["id"].as_str().unwrap().to_string();
+
+            let download_res = client
+                .get(format!("{address}/api/v1/files/{file_id}/content"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(200, download_res.status().as_u16());
+            let downloaded = download_res.bytes().await.unwrap();
+            assert!(
+                !downloaded.is_empty(),
+                "v1 downloaded file must not be empty"
+            );
+            assert_eq!(
+                downloaded.as_ref(),
+                payload.as_slice(),
+                "v1 original download bytes must exactly match uploaded payload"
+            );
+        });
+    }
+    while let Some(joined) = v1_tasks.join_next().await {
+        joined.expect("v1 upload task should not panic");
+    }
+}

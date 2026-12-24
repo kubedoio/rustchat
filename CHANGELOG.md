@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.6.2] - 2026-12-23
+## [0.6.2] - 2026-12-24
 
 Release covering the production-safe work merged since `v0.6.1` (`6f9ab9f3`):
 the E6 mobile light client and Mattermost v4 mobile contract parity, P3 durable
@@ -118,6 +118,8 @@ still apply.
 - Added an explicit RI-C05 module-growth exception for the cohesive admin soft-delete/session-revocation transaction, covered by the admin revocation integration suite. (#650 later extracted search/visibility queries into `backend/src/repositories/user_repository/visibility_queries.rs` and user-bot operations into `user_bot_ops.rs` to satisfy RI-C05/RI-C04 without baseline changes.)
 
 ### Fixed
+- SSO configuration create/list/get/update and public OAuth provider lookups no longer return HTTP 500 or fail row decoding when `sso_configs.org_id` is NULL (single-tenant / NULL-org admin). `SsoConfig` and `SsoConfigResponse` now expose nullable `org_id` matching the schema, and SSO configs with NULL `org_id` provision OAuth users with NULL `org_id`. (#653)
+- Multipart uploads (v1 `POST /api/v1/files` and v4 `POST /api/v4/files`) now flush and close temporary files before S3 upload, fixing a Tokio async-write race where dropping an unflushed `tokio::fs::File` could store 0-byte or short objects under load for small single-chunk uploads (fixes the intermittent `j4_files` original-download integration failure on `main`).
 - v4 webhook credentials are returned once from designated write responses while GET/list/update never expose them: outgoing webhook create returns the token (matching Mattermost), outgoing token regeneration returns the rotated token once, and incoming webhook create returns RustChat's execution token once (a deliberate RustChat-specific contract for its `/api/v4/hooks/{token}` execution route; Mattermost 9.5's incoming webhook has no token field and uses the hook id). Creating an incoming webhook for an unknown or soft-deleted channel returns 404 instead of 500. (#530, #547, #542)
 - The composer reload E2E test now waits for the server acknowledgement before reloading, avoiding an aborted in-flight POST that intermittently failed the live-stack suite. (#527)
 - Unread and broadcast correctness: repaired unread-cache increments and mark-read refresh and removed a nested Redis pool checkout on broadcast that could stall or deadlock pool checkouts. (#604, `c00ea287`, `9262eb66`)

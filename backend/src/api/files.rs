@@ -126,6 +126,10 @@ async fn upload_file(
                     .await
                     .map_err(|e| AppError::Internal(format!("temp file write error: {}", e)))?;
             }
+            file.flush()
+                .await
+                .map_err(|e| AppError::Internal(format!("temp file flush error: {}", e)))?;
+            drop(file);
 
             file_info = Some((
                 filename,
