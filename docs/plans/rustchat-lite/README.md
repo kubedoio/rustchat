@@ -31,6 +31,7 @@ audio/video voice (post-Lite separate ADR/build profile, #584).
 | [Threat model and MASVS mapping](./threat-model-masvs.md) | Assets, trust boundaries, attackers, controls, residual risks and no-E2EE disclosure |
 | [Resource benchmark protocol](./resource-benchmark-protocol.md) | Named devices, measurement commands, provisional budgets, exception ADR process, no-polling verification |
 | [Mobile light-client contract](../production-safe-2026-12/contracts/mobile-light-client.md) | Existing J1–J10 acceptance contract reused as the compatibility reference; it states no native app is built in this repo and remains unchanged/current while ADR-011 is Proposed |
+| [G0 decision package](./g0-decision-package.md) | Proposes maintainer G0 review items (ADR-011 placement/ratification, E6 contract amendment, agent scope/review policy, CODEOWNERS/CI, G1 prerequisites); maintainer review items only — ratifies nothing itself |
 | [Production-safe program](../production-safe-2026-12/README.md) | E1–E6/P1–P6 dependency context |
 
 This proposed baseline does not amend the E6 mobile-light-client contract. A
@@ -67,6 +68,7 @@ native client is supported.
 
 - Completed for T01: docs-only ADR-011 (Proposed), this index, compatibility
   baseline, threat model/MASVS mapping and benchmark protocol.
+- G0 decision package prepared for maintainer review ([g0-decision-package.md](./g0-decision-package.md)); ADR-011 remains `Proposed` and G0 remains unapproved.
 - Not started/not claimed: #574 prototype and measurements, #575+ code, budgets
   validation, maintainer approvals, governance path updates, security review,
   real-device qualification.

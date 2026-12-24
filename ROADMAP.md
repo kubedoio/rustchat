@@ -50,8 +50,9 @@ Priorities:
       in #572–#584) — only E7-T01 docs baseline is merged; ADR-011 remains
       Proposed, and G0 governance/path-ownership approval is pending, so #574+
       production code is blocked. Follow-on program separate from
-      Production-safe E1–E6; does not block #419/P4 or #259. #351 remains an
+      Production-safe E1–E6; does not block #419/P4 (#259 closed 2026-12-24). #351 remains an
       unplanned Feature request needing an ADR.
+      G0 decision package for maintainer review: `docs/plans/rustchat-lite/g0-decision-package.md` (unratified).
 - [~] **Repository integrity hardening** — Implement
       [ADR-006](docs/adr/ADR-006-repository-integrity-and-maintainability.md):
       P001–P005 (green-main gates, verified protection, persistence-boundary
