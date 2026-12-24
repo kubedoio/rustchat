@@ -60,8 +60,10 @@ Priorities:
       (including the release DB+object restore drill); P007 (Buzz deterministic
       compatibility) remains planned and not enforced, and P008 (final
       convergence report) is not recorded.
-- [ ] **Manual release validation (#259)** — release-tag P006 DB+object restore passed on `v0.6.2` and isolated staging gates passed on post-#650 images;
-      full manual clean-release-image #259 suite (clean Compose install, smoke, OIDC/Keycloak, WebSocket reconnect/resync and backup/restore smoke) remains open on #259.
+- [ ] **Manual release validation (#259)** — manual clean-release-image suite executed on published `v0.6.2` images on 2026-12-24 (P006 restore also passed on tag);
+      report at `docs/plans/production-safe-2026-12/releases/v0.6.2-manual-gates-evidence.md`. Positive private-HTTP Keycloak login ran in non-production mode with `oidc_allow_private_endpoints=true`
+      (production SSRF/override guards verified), and default `REALTIME_REPLAY_ENABLED=false` WS reload semantics matched Known limitations;
+      #259 remains open for maintainer closeout/acceptance of these caveats.
 - [x] **v0.6.x releases** — `v0.6.0` and `v0.6.1` published 2026-12-14 with signed tags;
       `v0.6.2` published 2026-12-24 (**latest**, commit `9c818eb9`; multi-arch images, digest record, SPDX SBOMs, cosign-signed images; annotated tag object `eacdb714` for `v0.6.2` is unsigned — [disclosure](https://github.com/kubedoio/rustchat/issues/259#issuecomment-8036720354)).
       See [v0.6.2 evidence](docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md).
