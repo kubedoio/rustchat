@@ -1,22 +1,15 @@
 # E3 / P3 Closure Plan
 
-**Status:** in progress; Slice A observability code and singleton ownership
-for upload cleanup, replay retention, and generic retention are merged.
-Post-#650 (`1a68fcd8`) isolated staging evidence now covers natural `for:` alert
-firing/routing, 6/6 replay matrix, P2 revocation, worker lock contention/takeover,
-and outage recovery ([evidence](../releases/v0.6.2-post-650-staging-evidence.md)),
-while human P3 dispositions, operator Alertmanager route match confirmation,
-fresh-install admin SSO setup finding disposition (code fix merged in #653;
-verified live on `a39b99e8` image digest
-`sha256:671a8b27d05287d43b31beaf357557c447e5dd564ec93fa2f0d7cbae7bd1a3db` in
-[delta evidence](../releases/v0.6.2-a39b99e8-qualification-evidence.md);
-maintainer closeout on #416 still open), and final release-digest burn-in disposition and release acceptance remain open.
+**Status:** **Closed on 2026-12-24 per maintainer disposition** ([#416](https://github.com/kubedoio/rustchat/issues/416) closed `completed` at `14:45:05Z`,
+[closeout summary](https://github.com/kubedoio/rustchat/issues/416#issuecomment-8036692673)); Slice A observability and Slice B singleton locks merged.
+Staging/closeout evidence is recorded in [v0.6.2-evidence.md](../releases/v0.6.2-evidence.md) (`1a68fcd8` matrix/alerts/locks (predating #653/#654) and `a39b99e8` delta evidence for #653 SSO/#654 upload — only `a39b99e8` app code is identical to published `v0.6.2` tag commit `9c818eb9` — with pre-#650 `3edbe924` 12h burn-in accepted by maintainer disposition).
+`REALTIME_REPLAY_ENABLED` default remains `false` for `v0.6.2`; lock residuals and operator Alertmanager config caveat were accepted/assigned at closeout.
 **Depends on:** E3-T1–T7 merged; the v0.6.1 two-node failure matrix and
 user-approved 12h59m soak are recorded in the
 [continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md).
 **Scope:** observability contract implementation, shared worker ownership, and
-operational evidence. Replay remains disabled by default until the exit
-conditions pass.
+operational evidence. Replay remains disabled by default (`REALTIME_REPLAY_ENABLED`
+default `false` in `v0.6.2`).
 
 ## Current progress
 
@@ -27,8 +20,7 @@ in PR #619 CI. Isolated staging Prometheus/Alertmanager load-and-route evidence
 (including natural `for:` firing and `firing`/`resolved` webhook delivery) is now
 recorded on `1a68fcd8` ([evidence](../releases/v0.6.2-post-650-staging-evidence.md));
 these deploy-only assets are still not activated on the deployed QA or production
-stacks, and maintainer confirmation of production Alertmanager routes plus human
-exit-condition acceptance remain open.
+stacks; operator Alertmanager route config remains an operator responsibility (accepted at closeout).
 
 The first Slice B implementation covers upload-session cleanup: each bounded
 pass holds a PostgreSQL transaction advisory lock in the same transaction as
@@ -39,7 +31,7 @@ Upload cleanup tests exercise explicit rollback and abrupt connection loss
 after an uncommitted delete. A competing pass must skip while the lock is held
 and a retry must commit the delete within five seconds of release in the test.
 This measures lock availability under active retries. Scheduled workers still
-retry on their hourly tick. Other jobs and deployed failover remain open.
+retry on their hourly tick. Advisory locks now also guard the other Slice B singleton-candidate passes (session locks on six, transaction lock on `upload-session-cleanup`; see [worker inventory](../../../../backend/src/bootstrap/worker-ownership.md)); residual lock-overlap, unfenced side-effect and hourly-tick semantics were accepted at closeout (see 2026-12-24 closeout note below), and deployment activation remains an operator step.
 
 Replay retention now guards each bounded pass with a session advisory lock on
 one checked-out PostgreSQL connection. Its delete and trim statements remain
@@ -91,8 +83,10 @@ Method boundaries: synthetic counter/gauge series from a metric stub on isolated
 Prometheus (not user traffic) and a test `alertmanager.yml` (`group_wait: 5s`,
 separate warning sink) differing from the documented example in
 `deploy/observability/README.md` (`group_wait: 30s`, warnings to default receiver;
-the repo ships no canonical production `alertmanager.yml` in `deploy/`). Operator
-route-config matching and human exit-condition acceptance therefore stay open.
+the repo ships no canonical production `alertmanager.yml` in `deploy/`).
+At that date, operator route-config matching and human exit-condition acceptance remained open (resolved at 2026-12-24 closeout; see next note).
+
+2026-12-24 closeout note: the maintainer explicitly confirmed closeout and accepted the condition-4 lock overlap/unfenced side-effect/hourly-tick residuals, the operator Alertmanager route-config caveat above (operator applies its own config per `deploy/observability/README.md`) and condition 6 human acceptance ([closeout summary](https://github.com/kubedoio/rustchat/issues/416#issuecomment-8036692673)). Issue #416 closed `completed` at `2026-12-24T14:45:05Z`; `REALTIME_REPLAY_ENABLED` default remains `false` in `v0.6.2`.
 
 ## Slice A — make §6 alert semantics measurable
 

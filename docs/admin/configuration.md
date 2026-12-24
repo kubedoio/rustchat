@@ -92,9 +92,9 @@ out of `.env` and lets an operator change the provider without a restart.
 
 ### Legacy JWT migration window
 
-`AUTH_SESSION_ENFORCEMENT` remains `false` by default while the E2 program
-(#415) completes its staging enforcement evidence. Do not flip the default
-without that evidence and maintainer approval.
+`AUTH_SESSION_ENFORCEMENT` remains `false` by default in `v0.6.2` even though P2
+staging evidence passed and #415 closed ([closeout](https://github.com/kubedoio/rustchat/issues/415)). Do not flip
+the default without your own migration review.
 
 Even with the flag off, legacy JWTs without a `sid` are rejected for
 privileged/admin operations: `SYSTEM_MANAGE`/`ADMIN_FULL` permission checks,
@@ -113,8 +113,8 @@ Legacy acceptance and privileged denials are observable:
 - acceptance also emits a rate-limited warning log.
 
 Operators should watch the acceptance counter trend to zero before enabling
-strict enforcement. Staging enablement and P2 evidence are tracked in #415 and
-are still pending; this document does not claim they passed.
+strict enforcement. P2 staging revocation evidence passed and #415 closed `completed` on 2026-12-24
+([issue #415](https://github.com/kubedoio/rustchat/issues/415)); the default remains `false` for `v0.6.2`.
 
 ### Database pool
 
@@ -151,8 +151,8 @@ Both spellings are accepted; the prefixed name wins when both are set.
 
 ### Realtime replay
 
-Durable replay is opt-in (ADR-009). Off by default; enable it in staging for
-the burn-in before changing the default.
+Durable replay is opt-in (ADR-009). Off by default (`v0.6.2` P3 closeout kept the
+default `false`); enable it deliberately per deployment after validation.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|

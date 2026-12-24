@@ -10,16 +10,9 @@ be updated as priorities evolve.
 
 ## Current Phase — Production-safe (2026-12) and v0.6.x
 
-**Theme**: Make RustChat safe to run as a real team's communication system and
-make the production-safe gates demonstrable on the published `v0.6.1` baseline
-(latest release, 2026-12-14). `main` @ `2df65da9` (2026-12-18) includes the
-complete automated E6 mobile light-client implementation plus #605 runtime
-image migration; the `v0.6.2` release remains pending. Manual full-stack
-release gates tracked in
-[#259](https://github.com/kubedoio/rustchat/issues/259) remain unevidenced;
-post-#605 `Docker Publish` succeeded for amd64 on `2df65da9` (run 50320859303);
-promotion/arm64 scan confirmation and moving-alias registry evidence are
-tracked separately.
+**Theme**: Make RustChat safe to run as a real team's communication system on the published `v0.6.2` baseline
+(latest release, 2026-12-24, commit `9c818eb9`, [release evidence](docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md)). `v0.6.2`
+shipped multi-arch images, digest record, SPDX SBOMs, P006 restore pass and cosign-signed images; #415/#416 closed with flag defaults off.
 
 Priorities:
 
@@ -37,21 +30,13 @@ Priorities:
       Compose image hardening, scan/sign/attest release pipeline,
       metrics/traces/alerts/SLOs, upgrade/rollback rehearsal, DB+object DR
       drill, and runbook/executable-docs checker; P6 shipped in `v0.6.0`.
-- [~] **E2 — Revocable identity and sessions** (issue #415 open) — T1–T7
-      merged (durable sessions, personal tokens, WebSocket revocation and
-      force-close, admin/session revocation). T8's enforcement flag is
-      documented, but staging enablement and P2 evidence remain pending.
-      Documented residuals: no `user_sessions` cleanup worker and no IP capture
-      at issuance. Post-close fixes merged for soft-delete revocation, derived
-      tombstone TTL, close-before-eviction retries, v4 password-policy
-      enforcement, and role/team/group/OIDC-sync revocation including
-      WebSocket unsubscribe.
-- [~] **E3 — Durable realtime delivery** (issue #416 open) — T1–T7 merged
-      behind `REALTIME_REPLAY_ENABLED` (default `false`): replay schema,
-      writer/resume, `resync_required`, compaction, fan-out scoping and
-      failure-injection suite. The user-approved 12-hour minimum was met by a
-      12h59m v0.6.1 soak. P3 remains open for current-candidate worker
-      qualification, two-node evidence, alert delivery, and the agreed burn-in.
+- [x] **E2 — Revocable identity and sessions** (issue #415 closed 2026-12-24) — T1–T8 and revocation hardening merged; two-node P2 verified on post-#650 images.
+      `AUTH_SESSION_ENFORCEMENT` default stays `false` ([closeout](https://github.com/kubedoio/rustchat/issues/415#issuecomment-8036693589)).
+      Residuals: no `user_sessions` cleanup worker; `user_sessions.ip_address` login fix merged on `main` after tag commit `9c818eb9` (#656, merge `045f2543`), NOT in `v0.6.2` images.
+      Post-close revocation hardening (soft-delete, derived tombstone TTL, close-before-eviction retries, v4 password policy, role/team/group/OIDC sync) merged.
+- [x] **E3 — Durable realtime delivery** (issue #416 closed 2026-12-24) — T1–T7 and singleton worker locks merged behind
+      `REALTIME_REPLAY_ENABLED` (default `false`). P3 closed per maintainer disposition ([closeout](https://github.com/kubedoio/rustchat/issues/416#issuecomment-8036692673))
+      on `1a68fcd8`/`a39b99e8` evidence and accepted 12h burn-in on pre-#650 `3edbe924`; no 12h burn-in ran on release image.
 - [~] **E6 — Mobile light client** (issue #419 open) — automated implementation
       complete on `main` @ `2df65da9`: T1–T5, T7–T9 merged, including #603
       (T1c J5–J8 contract journeys) and #604 (T9 live CI/quarantine wiring
@@ -60,8 +45,7 @@ Priorities:
       fixes). 29 `backend/tests/mobile/` contract tests are present and the
       live E2E suite has 67 tests wired. T6 push/deep-link code is integrated,
       but the real Android/iOS manual checklist remains open. Remaining
-      external gates: E2/P2 and E3/P3 staging evidence, P4 exit evidence, and
-      the pending `v0.6.2` release.
+      external gates: P4 exit evidence and physical Android/iOS T6 device checklist (#419).
 - [ ] **E7 — RustChat Lite (native Android/iOS)** (proposed, tracked separately
       in #572–#584) — only E7-T01 docs baseline is merged; ADR-011 remains
       Proposed, and G0 governance/path-ownership approval is pending, so #574+
@@ -76,20 +60,11 @@ Priorities:
       (including the release DB+object restore drill); P007 (Buzz deterministic
       compatibility) remains planned and not enforced, and P008 (final
       convergence report) is not recorded.
-- [ ] **Manual release validation (#259)** — clean Docker Compose install, smoke
-      flow (user, team, channel, message, file, thread, reaction), OIDC/Keycloak
-      login, WebSocket reconnect/resync, and backup/restore smoke remain
-      unevidenced for `v0.6.1` (and pending `v0.6.2`); post-#605 promotion/
-      arm64 scan confirmation and moving-alias registry evidence are checked
-      separately.
-- [x] **v0.6.x releases** — `v0.6.0` and `v0.6.1` published 2026-12-14 with
-      signed tags, digest records, and SPDX SBOMs (`v0.6.1` is latest).
-      `main` @ `2df65da9` includes the complete automated E6 implementation and
-      #605 runtime image migration; `v0.6.2` is pending. Post-#605
-      `Docker Publish` succeeded for amd64 on `2df65da9` (run 50320859303);
-      arm64/promotion scan confirmation via `Promote Moving Aliases` and manual
-      evidence remain outstanding. See
-      `docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md`.
+- [ ] **Manual release validation (#259)** — release-tag P006 DB+object restore passed on `v0.6.2` and isolated staging gates passed on post-#650 images;
+      full manual clean-release-image #259 suite (clean Compose install, smoke, OIDC/Keycloak, WebSocket reconnect/resync and backup/restore smoke) remains open on #259.
+- [x] **v0.6.x releases** — `v0.6.0` and `v0.6.1` published 2026-12-14 with signed tags;
+      `v0.6.2` published 2026-12-24 (**latest**, commit `9c818eb9`; multi-arch images, digest record, SPDX SBOMs, cosign-signed images; annotated tag object `eacdb714` for `v0.6.2` is unsigned — [disclosure](https://github.com/kubedoio/rustchat/issues/259#issuecomment-8036720354)).
+      See [v0.6.2 evidence](docs/plans/production-safe-2026-12/releases/v0.6.2-evidence.md).
 - [x] **Rate limiting coverage** — File upload and search endpoints (wired: `upload_ip_rate_limit` and `websocket_ip_rate_limit` in `backend/src/api/v4/mod.rs`, `search_ip_rate_limit` in `backend/src/api/search.rs`; the Redis-backed service tests in `backend/tests/test_rate_limiting.rs` cover the limiting service — endpoint-level middleware tests are not yet present).
 - [x] **Defects** — Resolve the open compliance-export and audit-dashboard
       bugs honestly (working behavior or explicitly unsupported).
@@ -118,7 +93,7 @@ Priorities:
       and live-backend E2E checks merge-required; E6 automated mobile coverage
       is complete and merged (E6 automated work via #603/#604; 29 contract
       tests present; live E2E suite at 67 tests total wired via #604), with
-      external manual/P2/P3/P4 gates remaining.
+      external manual P4/device gates remaining.
 - [x] **Migration upgrade matrix** — CI proves empty→HEAD and
       latest-published-stable→HEAD convergence with readiness checks
       (`Migration Matrix` / `scripts/migration-matrix.sh`); release
@@ -195,6 +170,7 @@ explicitly changed by a future ADR.
 |------|-----------|
 | 2026-12 | Production-safe E1/E4/E5 — capability manifest, honest compatibility surface, verification gates, operability and signed supply chain |
 | 2026-12 | v0.6.0 and v0.6.1 releases — revocable sessions, feature-flagged durable replay, signed/attested images, digest records and SPDX SBOMs |
+| 2026-12-24 | v0.6.2 release — multi-arch images, digest record, SPDX SBOMs, release-tag P006 restore pass and cosign-signed images; E2 (#415) and E3 (#416) closed |
 | 2026-09 | Runtime/bootstrap architecture cleanup — single AppState, supervised workers, typed runtime composition |
 | 2026-09 | Buzz phase-1 external integration — optional outbound bridge with durable outbox and isolated failure semantics |
 | 2026-06 | AI Agents & Ecosystem — agent runtime, RAG with pgvector, Tavily tools, analytics and feedback |
