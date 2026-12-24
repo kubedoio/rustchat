@@ -191,7 +191,9 @@ async fn j4_upload_image_and_attach_preview_metadata() {
     );
     assert!(
         original_bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
-        "original download carries PNG signature bytes"
+        "original download carries PNG signature bytes (len={}, first bytes={:?})",
+        original_bytes.len(),
+        original_bytes.iter().take(16).copied().collect::<Vec<_>>()
     );
 
     // Link endpoint returns a relative, unsigned v4 file path.

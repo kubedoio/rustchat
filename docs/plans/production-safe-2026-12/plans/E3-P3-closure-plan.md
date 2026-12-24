@@ -6,8 +6,9 @@ Post-#650 (`1a68fcd8`) isolated staging evidence now covers natural `for:` alert
 firing/routing, 6/6 replay matrix, P2 revocation, worker lock contention/takeover,
 and outage recovery ([evidence](../releases/v0.6.2-post-650-staging-evidence.md)),
 while human P3 dispositions, operator Alertmanager route match confirmation,
-fresh-install admin SSO setup finding disposition, and final burn-in/release
-acceptance remain open.
+fresh-install admin SSO setup finding disposition (code fix merged in #653;
+staging verification on post-#653 image and maintainer closeout pending; issue
+#416 stays open), and final burn-in/release acceptance remain open.
 **Depends on:** E3-T1–T7 merged; the v0.6.1 two-node failure matrix and
 user-approved 12h59m soak are recorded in the
 [continuation analysis](../../../audits/2026-12-20-production-safe-e6-continuation-analysis.md).

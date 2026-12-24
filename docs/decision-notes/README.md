@@ -40,6 +40,7 @@ and leave detailed review context in the PR body.
 ## Index
 
 - [2026-12-16 — v0.6.2 integration branch and follow-up combination](./2026-12-16-v062-integration.md)
+- [2026-12-24 — Flush upload temp files before S3 upload](./2026-12-24-upload-temp-file-flush.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a
