@@ -31,11 +31,26 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {
     }
 }
 
+fn find_cdylib(exe: &Path) -> Option<PathBuf> {
+    let mut dir = exe.parent()?;
+    loop {
+        let adjacent = dir.join(DYLIB);
+        if adjacent.is_file() {
+            return Some(adjacent);
+        }
+        let deps = dir.join("deps").join(DYLIB);
+        if deps.is_file() {
+            return Some(deps);
+        }
+        dir = dir.parent()?;
+    }
+}
+
 #[test]
 fn swift_and_kotlin_bindings_are_reproducible_and_complete() {
     let exe = std::env::current_exe().unwrap();
-    let lib = exe.parent().unwrap().join(DYLIB);
-    assert!(lib.is_file(), "built cdylib missing at {lib:?}");
+    let lib = find_cdylib(&exe)
+        .unwrap_or_else(|| panic!("built cdylib {DYLIB} not found near test executable {exe:?}"));
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let base = std::env::temp_dir().join(format!("rc-lite-g1a-bind-{}-{n}", std::process::id()));
