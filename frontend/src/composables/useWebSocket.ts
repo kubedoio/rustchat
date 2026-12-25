@@ -1025,24 +1025,23 @@ export function useWebSocket() {
 
       case 'message_updated':
       case 'post_edited': // Fallback
-      case 'thread_reply_updated':
-        if (envelope.data && typeof envelope.data === 'object' && 'id' in envelope.data) {
-          // Partial update or full post?
-          // Backend sends { id, reply_count_inc, last_reply_at } for thread updates
-          // Or full post for edits.
-          // Store needs to handle both.
-          messageStore.handleMessageUpdate(envelope.data)
+      case 'thread_reply_updated': {
+        const rawPost = extractWsPostPayload(envelope.data)
+        if (rawPost && typeof rawPost.id === 'string') {
+          // Store needs to handle both partial updates and full posts.
+          messageStore.handleMessageUpdate(normalizeIdsDeep(rawPost) as Record<string, unknown>)
         }
         break
+      }
 
       case 'message_deleted':
       case 'post_deleted': // Fallback
       case 'thread_reply_deleted':
         if (envelope.data && typeof envelope.data === 'object') {
           const dataObj = envelope.data as Record<string, unknown>
-          const postId = dataObj.post_id ?? dataObj.id
-          if (postId) {
-            messageStore.handleMessageDelete(String(postId))
+          const rawId = dataObj.post_id ?? extractWsPostPayload(dataObj)?.id
+          if (rawId) {
+            messageStore.handleMessageDelete(normalizeEntityId(String(rawId)) ?? String(rawId))
           }
         }
         break
