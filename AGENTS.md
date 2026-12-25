@@ -85,7 +85,7 @@ E2E tests require a running full stack; see `docs/development/testing.md`.
 
 ### Mobile Android Prototype
 
-Requires JDK 21, Gradle 9.6.0, Android SDK platform/build tools 37, NDK 29.0.14206865, Rust stable with Android targets, and `cargo-ndk` 4.1.2. Run the connected test with an Android emulator or device available. From the repo root:
+Requires JDK 21, Gradle 9.6.0, Android SDK platform/build tools 36, NDK 29.0.14206865, Rust stable with Android targets, and `cargo-ndk` 4.1.2. Run the connected test with an Android emulator or device available. From the repo root:
 
 ```bash
 cd mobile
