@@ -26,8 +26,14 @@ fn main() {
         std::process::exit(2);
     }
     let exe = std::env::current_exe().unwrap();
-    let lib = exe.parent().unwrap().join("../deps").join(DYLIB);
-    assert!(lib.is_file(), "cdylib missing (cargo build first): {lib:?}");
+    let profile_dir = exe.parent().unwrap().parent().unwrap();
+    let lib = [
+        profile_dir.join(DYLIB),
+        profile_dir.join("deps").join(DYLIB),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+    .unwrap_or_else(|| panic!("cdylib {DYLIB} missing (cargo build first) near {profile_dir:?}"));
     let out = Utf8PathBuf::from(args[1].clone());
     generate(GenerateOptions {
         languages: vec![TargetLanguage::Swift, TargetLanguage::Kotlin],

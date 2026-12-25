@@ -19,6 +19,10 @@ rustchat/
 │   ├── src/          # core, features, api, components, composables
 │   └── e2e/          # Playwright tests
 ├── push-proxy/       # Rust service for FCM/APNS mobile push notifications
+├── mobile/           # Native Lite prototype (Rust core/UniFFI, Android shell)
+│   ├── core/          # Backend-independent protocol core
+│   ├── ffi/           # UniFFI boundary and generated bindings
+│   └── android/       # Kotlin/Compose prototype app
 ├── docs/             # Architecture, development, and operational docs
 ├── scripts/          # Utility and smoke-test scripts
 └── tools/mm-compat/  # Offline Mattermost compatibility analysis tooling
@@ -78,6 +82,27 @@ npm run test:unit
 ```
 
 E2E tests require a running full stack; see `docs/development/testing.md`.
+
+### Mobile Android Prototype
+
+Requires JDK 21, Gradle 9.6.0, Android SDK platform/build tools 36, NDK 29.0.14206865, Rust stable with Android targets, and `cargo-ndk` 4.1.2. Run the connected test with an Android emulator or device available. From the repo root:
+
+```bash
+cd mobile
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --locked
+cargo deny check
+cargo audit
+cargo install cargo-ndk --version 4.1.2 --locked
+cargo ndk --platform 29 --target arm64-v8a --target x86_64 \
+  --output-dir android/app/src/main/jniLibs build --release --locked -p rustchat-lite-ffi
+./scripts/generate-bindings.sh "$PWD/android/app/build/generated/uniffi"
+cd android
+gradle :app:testDebugUnitTest :app:connectedDebugAndroidTest :app:assembleRelease :app:bundleRelease
+```
+
+The Android app is a G1 feasibility shell. It exercises local ID normalization through UniFFI and does not connect to a backend.
 
 ## AI Agent Boundaries
 

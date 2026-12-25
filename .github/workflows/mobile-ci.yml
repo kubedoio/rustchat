@@ -1,0 +1,107 @@
+name: Mobile Android CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "AGENTS.md"
+      - ".github/workflows/mobile-ci.yml"
+      - "mobile/**"
+  push:
+    branches: [main]
+    paths:
+      - "AGENTS.md"
+      - ".github/workflows/mobile-ci.yml"
+      - "mobile/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android shell and Rust FFI
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install pinned Android SDK and NDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+
+      - name: Set up Rust Android targets
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "9.6.0"
+
+      - name: Install Android Rust and dependency tools
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          cargo install cargo-deny --version 0.19.6 --locked
+          cargo install cargo-audit --version 0.22.1 --locked
+
+      - name: Check mobile Rust workspace
+        working-directory: mobile
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo build --locked -p rustchat-lite-ffi
+          cargo test --workspace --locked
+          cargo deny check
+          cargo audit
+
+      - name: Generate Kotlin UniFFI bindings
+        working-directory: mobile
+        run: ./scripts/generate-bindings.sh "$GITHUB_WORKSPACE/mobile/android/app/build/generated/uniffi"
+
+      - name: Build native libraries for Android ABIs
+        working-directory: mobile
+        run: >-
+          cargo ndk --platform 29 --target arm64-v8a --target x86_64
+          --output-dir android/app/src/main/jniLibs
+          build --release --locked -p rustchat-lite-ffi
+
+      - name: Android emulator smoke test and release builds
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
+        with:
+          api-level: 29
+          target: google_apis
+          arch: arm64-v8a
+          profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel off
+          working-directory: mobile/android
+          script: >-
+            gradle --no-daemon :app:connectedDebugAndroidTest
+            :app:assembleRelease
+            :app:bundleRelease
+
+      - name: Show Android instrumentation test results
+        if: failure()
+        working-directory: mobile/android
+        run: |
+          if [ -d app/build/outputs/androidTest-results/connected/debug ]; then
+            find app/build/outputs/androidTest-results/connected/debug -type f -name '*.xml' -print -exec cat {} \;
+          else
+            echo "No connected Android test XML results were produced."
+          fi
