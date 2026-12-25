@@ -28,7 +28,7 @@ function handleJump(messageId: string) {
 
 <template>
   <aside
-    class="w-[400px] bg-surface border-l border-border-dim flex flex-col shadow-2xl z-20 shrink-0 transition-all duration-300 ease-out"
+    class="bg-surface border-l border-border-dim flex flex-col shadow-2xl z-20 shrink-0 transition-all duration-300 ease-out"
     :class="{ 'translate-x-0': ui.isRhsOpen, 'translate-x-full': !ui.isRhsOpen }"
   >
     <!-- Header -->
