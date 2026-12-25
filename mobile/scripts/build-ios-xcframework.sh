@@ -17,7 +17,7 @@ cargo build --locked --release --target aarch64-apple-ios-sim -p rustchat-lite-f
 cargo build --locked --release --target x86_64-apple-ios -p rustchat-lite-ffi
 
 cp "$GENERATED_DIR/rustchat_lite_ffiFFI.h" "$HEADERS_DIR/"
-cp "$GENERATED_DIR/rustchat_lite_ffiFFI.modulemap" "$HEADERS_DIR/"
+cp "$GENERATED_DIR/rustchat_lite_ffiFFI.modulemap" "$HEADERS_DIR/module.modulemap"
 SIMULATOR_LIBRARY="$BUILD_DIR/librustchat_lite_ffi-ios-simulator.a"
 lipo -create \
   "$ROOT/target/aarch64-apple-ios-sim/release/librustchat_lite_ffi.a" \
