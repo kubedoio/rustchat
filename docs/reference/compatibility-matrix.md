@@ -41,11 +41,12 @@ they disagree.
 `/api/v4/config/client` derives its capability booleans from the manifest for
 the features that have a client config field (`CLIENT_CONFIG_FIELDS`).
 `post_search` is intentionally absent: it is search behaviour, not a client
-feature flag. Routes
-already converted to the unsupported contract return the standard `501` body
-plus `x-mm-compat: unsupported`, while routes still marked `"enforced": false`
-in the manifest may still return a success-shaped response until E1-T2
-completes. The per-route `enforced` flag is authoritative. See the
+feature flag. All
+`unsupported` route overrides have `"enforced": true` and return the standard
+`501` body plus `x-mm-compat: unsupported` (no success-shaped stubs), while
+routes marked `"enforced": false` in `route_overrides` are `partial` routes
+with real handler implementations and route-level `contract_test` entries.
+The per-route `status` and `enforced` flags in the manifest are authoritative. See the
 [compatibility scope](../compatibility-scope.md) for the unsupported feature
 list and the capability-manifest contract at
 `docs/plans/production-safe-2026-12/contracts/capability-manifest.md`.
@@ -57,7 +58,7 @@ list and the capability-manifest contract at
 | `POST /api/v4/emoji` | Implemented | Custom emoji upload available | ✅ Shipped |
 | `POST /api/v4/posts/search` | Implemented | Basic post search available; advanced Mattermost search semantics remain limited | Improve later |
 | `GET /api/v4/users/ids` | Implemented | Batch user fetch for DM surfaces | ✅ Shipped |
-| Advanced post actions: move, restore, reveal, burn, rewrite, interactive actions | Explicit `501` for routes marked `"enforced": true`; routes still marked `"enforced": false` may be success-shaped until E1-T2 completes | Avoids false success for unsupported mutations | Implement selectively when product behavior exists |
+| Advanced post actions: move, restore, reveal, burn, rewrite, interactive actions | Explicit `501` for all `unsupported` routes (`"enforced": true`); `"enforced": false` overrides are `partial` routes with real handler implementations | Avoids false success for unsupported mutations | Implement selectively when product behavior exists |
 
 ## Notes
 
