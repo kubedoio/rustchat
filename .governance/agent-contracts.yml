@@ -67,3 +67,22 @@ agents:
       - .governance/**
     cannot_approve_prs: true
     cannot_write_production_code: true
+
+  - name: mobile-agent
+    mode: bounded-write
+    description: "Implements bounded native RustChat Lite workspace and mobile docs"
+    notes: "Follow risk-tiers.yml policy tiers (human-review enforced today). Elevated and architectural PRs need maintainer sponsorship and decision notes; architectural also needs ADR and design review. Use any non-compat skill from .agents/skills/ as applicable. Gated v4 and compat paths stay prohibited"
+    allowed_paths:
+      - mobile/**
+      - docs/decision-notes/**
+    prohibited_paths:
+      - .governance/**
+      - backend/**
+      - push-proxy/**
+      - frontend/**
+      - .github/**
+      - docs/adr/**
+    max_files_changed: 10
+    max_lines_changed: 300
+    requires_tests: true
+    requires_human_review: true

@@ -1,6 +1,6 @@
 # Ownership Map
 
-**Last updated:** 2026-09-26  
+**Last updated:** 2026-12-25<br>
 **Sources of truth:** [`.github/CODEOWNERS`](https://github.com/kubedoio/rustchat/blob/main/.github/CODEOWNERS),
 [`.governance/risk-tiers.yml`](https://github.com/kubedoio/rustchat/blob/main/.governance/risk-tiers.yml), and
 [`.governance/protected-paths.yml`](https://github.com/kubedoio/rustchat/blob/main/.governance/protected-paths.yml)
@@ -45,6 +45,8 @@ listed user must approve. The repository review policy is defined by
 | `backend/compat/**` | `@senolcolak` + `@zoorpha` | `compat-agent` (read) | elevated |
 | `push-proxy/**` | `@senolcolak` | `backend-agent` | standard |
 | `frontend/**` | `@senolcolak` | `frontend-agent` | standard |
+| `mobile/**` | `@senolcolak` + `@zoorpha` | `mobile-agent` | standard |
+| `docs/decision-notes/` | `@senolcolak` + `@zoorpha` | `mobile-agent` (own PR notes; others per scope) | standard |
 | `tools/mm-compat/**` | `@senolcolak` + `@zoorpha` | `compat-agent` (read) | elevated |
 | `.github/**` | `@senolcolak` | none | standard unless protected below |
 | `.github/CODEOWNERS` | `@senolcolak` + `@zoorpha` | none | elevated |
@@ -103,6 +105,7 @@ See `.governance/protected-paths.yml` for the complete list.
 | `backend-agent` | `backend/src/`, `backend/tests/`, `backend/migrations/`, `push-proxy/` | `frontend/`, `.governance/`, and protected sub-paths without required approval |
 | `frontend-agent` | `frontend/src/`, `frontend/e2e/` | `backend/`, `.governance/` |
 | `compat-agent` | Read compat surface; write only configured analysis-output paths | All production code paths |
+| `mobile-agent` | `mobile/`, `docs/decision-notes/` (notes + index) | `backend/` (incl. v4/compat), `push-proxy/`, `frontend/`, `.governance/`, `.github/`, `docs/adr/` |
 
 For exact machine-readable boundaries see
 [`.governance/agent-contracts.yml`](https://github.com/kubedoio/rustchat/blob/main/.governance/agent-contracts.yml).

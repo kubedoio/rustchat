@@ -13,10 +13,10 @@ maintainer-approved, in-flight plans; completed designs are archived under
   honesty/correctness, revocable sessions (ADR-008), durable realtime (ADR-009),
   capability manifest (ADR-010), verification gates, operability, and a mobile
   light client. Epics E1–E6 under `production-safe-2026-12/epics/`.
-- **[RustChat Lite (proposed, 2026-12)](rustchat-lite/README.md)** — proposed
-  security-first native Android/iOS messaging client baseline for E7 (#572),
-  with ADR-011, compatibility baseline, threat model/MASVS mapping and resource
-  benchmark protocol. Docs/planning only; no implementation or approval claimed.
+- **[RustChat Lite (G0 ratified, 2026-12)](rustchat-lite/README.md)** — security-first
+  native Android/iOS messaging client baseline for E7 (#572), with ADR-011
+  (Accepted), compatibility baseline, threat model/MASVS mapping and resource
+  benchmark protocol. G0 ratified via PR #660; native code remains gated by #574.
 - **[Repository Integrity Hardening](repository-integrity-hardening/README.md)**
   — execution prompts for
   [ADR-006](../adr/ADR-006-repository-integrity-and-maintainability.md) and the

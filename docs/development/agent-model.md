@@ -1,6 +1,6 @@
 # Agent Operating Model
 
-**Last updated:** 2026-03-22
+**Last updated:** 2026-12-25
 **Canonical agent guide:** [`AGENTS.md`](https://github.com/kubedoio/rustchat/blob/main/AGENTS.md) (repository root) — read that first for full workflow details
 
 ---
@@ -15,13 +15,14 @@ The machine-readable contracts live in `.governance/agent-contracts.yml`. This d
 
 ## 1. Agent Roles
 
-Three agents are defined for rustchat:
+Four agents are defined for rustchat:
 
 | Agent | Mode | Role |
 |---|---|---|
 | `backend-agent` | bounded-write | Implements backend features and fixes |
 | `frontend-agent` | bounded-write | Implements frontend features and fixes |
 | `compat-agent` | read-only | Performs Mattermost compatibility analysis, produces design artifacts |
+| `mobile-agent` | bounded-write | Implements bounded native RustChat Lite workspace and mobile docs |
 
 ### backend-agent
 
@@ -45,6 +46,16 @@ Three agents are defined for rustchat:
 
 **Limits:** ≤10 files, ≤300 lines per PR. Human review required.
 **Tests:** Not required (explicitly set to `false` in contract).
+
+### mobile-agent
+
+**Allowed paths:** `mobile/**`, `docs/decision-notes/**` (decision notes and Index)
+
+**Prohibited:** `backend/**` (incl. v4/compat), `push-proxy/**`, `frontend/**`, `.governance/**`, `.github/**`, `docs/adr/**`
+
+**Limits:** policy bound ≤10 files / ≤300 lines (human-review enforced today). Tests required (`true`). Human review required (`true`).
+
+**Tier / skills:** per `risk-tiers.yml` (sponsorship and note on elevated; plus ADR/design review on architectural). Any non-compat skill as applicable.
 
 ### compat-agent
 
@@ -77,7 +88,7 @@ Skills:
 
 **Relationship to agent contracts:** Skills define *how* (capability, method, output format). Contracts define *where* (allowed paths, scope boundaries). A skill tells the agent what to do; the contract tells it where it is allowed to do it.
 
-For compat-agent: only the 4 compat skills apply. For backend-agent and frontend-agent: any non-compat skill.
+For compat-agent: only the 4 compat skills apply. For backend-agent, frontend-agent and mobile-agent: any non-compat skill.
 
 ---
 
@@ -111,20 +122,22 @@ When in doubt whether a change touches the compat surface, treat it as if it doe
 
 ## 5. Boundaries Summary
 
-| Area | backend-agent | frontend-agent | compat-agent |
-|---|---|---|---|
-| `backend/src/` (non-protected) | ✅ write | ❌ | ✅ read |
-| `backend/src/api/v4/` | ⚠️ co-approval | ❌ | ✅ read |
-| `backend/src/auth/` | ⚠️ explicit approval | ❌ | ❌ |
-| `backend/src/mattermost_compat/` | ⚠️ co-approval | ❌ | ✅ read |
-| `backend/migrations/` | ✅ write | ❌ | ❌ |
-| `backend/tests/` | ✅ write | ❌ | ❌ |
-| `backend/compat/` | ❌ | ❌ | ✅ read |
-| `frontend/src/` | ❌ | ✅ write | ❌ |
-| `frontend/e2e/` | ❌ | ✅ write | ❌ |
-| `.governance/` | ❌ | ❌ | ❌ |
-| `docs/superpowers/specs/` | ❌ | ❌ | ✅ write |
-| `docs/superpowers/plans/` | ❌ | ❌ | ✅ write |
+| Area | backend-agent | frontend-agent | compat-agent | mobile-agent |
+|---|---|---|---|---|
+| `backend/src/` (non-protected) | ✅ write | ❌ | ✅ read | ❌ |
+| `backend/src/api/v4/` | ⚠️ co-approval | ❌ | ✅ read | ❌ |
+| `backend/src/auth/` | ⚠️ explicit approval | ❌ | ❌ | ❌ |
+| `backend/src/mattermost_compat/` | ⚠️ co-approval | ❌ | ✅ read | ❌ |
+| `backend/migrations/` | ✅ write | ❌ | ❌ | ❌ |
+| `backend/tests/` | ✅ write | ❌ | ❌ | ❌ |
+| `backend/compat/` | ❌ | ❌ | ✅ read | ❌ |
+| `frontend/src/` | ❌ | ✅ write | ❌ | ❌ |
+| `frontend/e2e/` | ❌ | ✅ write | ❌ | ❌ |
+| `.governance/` | ❌ | ❌ | ❌ | ❌ |
+| `docs/superpowers/specs/` | ❌ | ❌ | ✅ write | ❌ |
+| `docs/superpowers/plans/` | ❌ | ❌ | ✅ write | ❌ |
+| `mobile/` | ❌ | ❌ | ❌ | ✅ write |
+| `docs/decision-notes/` | ❌ | ❌ | ❌ | ✅ write |
 
 ---
 
