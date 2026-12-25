@@ -85,10 +85,11 @@ jobs:
         env:
           ANDROID_I_WANT_MY_TCG: "yes"
         with:
-          api-level: 35
+          api-level: 29
           target: google_apis
           arch: arm64-v8a
           profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel off
           working-directory: mobile/android
           script: >-
             gradle --no-daemon :app:connectedDebugAndroidTest
