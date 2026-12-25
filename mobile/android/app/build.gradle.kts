@@ -24,7 +24,7 @@ android {
         compose = true
     }
 
-    sourceSets.getByName("main").java.srcDir("build/generated/uniffi")
+    sourceSets.getByName("main").kotlin.directories += "build/generated/uniffi"
 
     testOptions {
         animationsDisabled = true
