@@ -17,6 +17,7 @@ export interface UploadConfig {
   headers?: Record<string, string>
   signal?: AbortSignal
   onUploadProgress?: (progress: UploadProgress) => void
+  timeout?: number
 }
 
 /**
@@ -29,7 +30,14 @@ export function uploadWithProgress<T>(
   config: UploadConfig = {}
 ): Promise<HttpResponse<T>> {
   return new Promise((resolve, reject) => {
+    if (config.signal?.aborted) {
+      reject(new AbortError('Upload aborted'))
+      return
+    }
+
     const xhr = new XMLHttpRequest()
+    const cleanup = () => config.signal?.removeEventListener('abort', onAbort)
+    const onAbort = () => xhr.abort()
 
     // Set up progress tracking
     if (config.onUploadProgress) {
@@ -46,6 +54,7 @@ export function uploadWithProgress<T>(
 
     // Handle completion
     xhr.addEventListener('load', () => {
+      cleanup()
       const headers = parseHeaders(xhr.getAllResponseHeaders())
 
       if (xhr.status >= 200 && xhr.status < 300) {
@@ -75,28 +84,33 @@ export function uploadWithProgress<T>(
 
     // Handle network errors
     xhr.addEventListener('error', () => {
+      cleanup()
       reject(new NetworkError('Network error during upload'))
     })
 
     // Handle abort
     xhr.addEventListener('abort', () => {
+      cleanup()
       reject(new AbortError('Upload aborted'))
     })
 
     // Handle timeout
     xhr.addEventListener('timeout', () => {
+      cleanup()
       reject(new NetworkError('Upload timed out'))
     })
 
     // Set up abort signal
     if (config.signal) {
-      config.signal.addEventListener('abort', () => {
-        xhr.abort()
-      })
+      config.signal.addEventListener('abort', onAbort, { once: true })
     }
 
     // Open and configure request
     xhr.open('POST', url)
+
+    if (config.timeout && config.timeout > 0) {
+      xhr.timeout = config.timeout
+    }
 
     // Set headers
     if (config.headers) {
