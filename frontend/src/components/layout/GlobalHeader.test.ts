@@ -3,6 +3,7 @@
 import { reactive, ref } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import SearchModal from '../modals/SearchModal.vue'
 
 const authStore = reactive({
   user: {
@@ -266,6 +267,34 @@ describe('GlobalHeader', () => {
     await flushPromises()
 
     expect(wrapper.vm.showSearch).toBe(true)
+  })
+
+  it('navigates to the selected search result and closes search modal', async () => {
+    const GlobalHeader = (await import('./GlobalHeader.vue')).default
+
+    const wrapper = mount(GlobalHeader, {
+      global: {
+        stubs: {
+          SearchModal: true,
+          QuickSwitcherModal: true,
+          SetStatusModal: true,
+          RcAvatar: true,
+          NotificationsDropdown: true,
+          ActivityFeed: true,
+        },
+      },
+    })
+
+    await wrapper.find('button[aria-label="Search"]').trigger('click')
+    expect(wrapper.vm.showSearch).toBe(true)
+
+    const searchModal = wrapper.findComponent(SearchModal)
+    await searchModal.vm.$emit('navigate', 'channel-2', 'post-9')
+    await searchModal.vm.$emit('close')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledWith('/channels/channel-2?post=post-9')
+    expect(wrapper.vm.showSearch).toBe(false)
   })
 
   it('shows admin console for admin users', async () => {
