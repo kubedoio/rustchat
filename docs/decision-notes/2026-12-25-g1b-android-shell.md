@@ -1,7 +1,7 @@
 # Decision Note: G1b Android shell and CI prototype
 
 **Date:** 2026-12-25
-**PR:** #TBD
+**PR:** #669
 **Risk tier:** architectural
 
 ## What was decided
