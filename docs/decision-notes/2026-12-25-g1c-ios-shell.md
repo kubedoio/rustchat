@@ -1,7 +1,7 @@
 # Decision Note: G1c iOS SwiftUI shell and CI prototype
 
 **Date:** 2026-12-25
-**PR:** G1c follow-up
+**PR:** #670
 **Risk tier:** architectural
 
 ## What was decided
