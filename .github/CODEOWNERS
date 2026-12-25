@@ -18,6 +18,8 @@
 
 # Frontend (Vue 3 SPA)
 /frontend/                       @senolcolak @zoorpha
+# Mobile native client (ADR-011)
+/mobile/                       @senolcolak @zoorpha
 
 # Mattermost Compatibility (specific overrides after broad backend ownership)
 /backend/compat/                 @senolcolak @zoorpha

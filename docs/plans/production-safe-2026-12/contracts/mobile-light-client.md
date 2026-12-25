@@ -6,7 +6,8 @@ app.
 
 ## 1. Client assumption
 
-- No native mobile application is built in this repository.
+- Native E6 client scope excludes native Lite: E6 delivers no native app;
+  native Lite under `mobile/**` follows ADR-011 only, outside E6 and #419.
 - The supported clients are (a) the existing responsive web SPA at a mobile
   viewport / installed PWA, and (b) Mattermost-compatible mobile clients on the
   v4 API.
@@ -151,7 +152,7 @@ Endpoints: `/users/{id}/preferences`,
 
 ## 3. Non-goals
 
-- Native iOS/Android code.
+- Native iOS/Android E6 client code (native Lite `mobile/**` is ADR-011 scope).
 - Video capture, screen share on mobile, call recording.
 - Advanced search operators, plugin UI, OAuth app management, admin console.
 - Offline write queue beyond optimistic send + retry.

@@ -46,13 +46,10 @@ Priorities:
       live E2E suite has 67 tests wired. T6 push/deep-link code is integrated,
       but the real Android/iOS manual checklist remains open. Remaining
       external gates: P4 exit evidence and physical Android/iOS T6 device checklist (#419).
-- [ ] **E7 — RustChat Lite (native Android/iOS)** (proposed, tracked separately
-      in #572–#584) — only E7-T01 docs baseline is merged; ADR-011 remains
-      Proposed, and G0 governance/path-ownership approval is pending, so #574+
-      production code is blocked. Follow-on program separate from
-      Production-safe E1–E6; does not block #419/P4 (#259 closed 2026-12-24). #351 remains an
-      unplanned Feature request needing an ADR.
-      G0 decision package for maintainer review: `docs/plans/rustchat-lite/g0-decision-package.md` (unratified).
+- [ ] **E7 — RustChat Lite (native Android/iOS)** (baseline ratified, tracked separately
+      in #572–#584) — E7-T01 baseline ratified: ADR-011 is Accepted and G0 approved via PR #660 (2026-12-25).
+      Native code needs G1 scope/review (#574) and #574+ is unstarted. Follow-on program separate from Production-safe E1–E6;
+      does not block #419/P4 (#259 closed 2026-12-24). #351 remains an unplanned Feature request needing an ADR.
 - [~] **Repository integrity hardening** — Implement
       [ADR-006](docs/adr/ADR-006-repository-integrity-and-maintainability.md):
       P001–P005 (green-main gates, verified protection, persistence-boundary

@@ -1,23 +1,15 @@
 # ADR-011: RustChat Lite Native Client
 
 **Date:** 2026-12-16
-**Status:** Proposed
+**Status:** Accepted
 **Risk tier:** architectural (new runtime/platform, security model, repository ownership)
 **Related:** [#572](https://github.com/kubedoio/rustchat/issues/572),
 [#573](https://github.com/kubedoio/rustchat/issues/573)–#584; ADR-008, ADR-009,
 ADR-010; `docs/plans/rustchat-lite/**`
 **Baseline:** `fa17c4b5` (2026-12-16)
 
-> Proposed baseline only. This ADR records a design proposal, not an approval or
-> a completed prototype. Production code must not start until maintainers accept
-> this ADR and update `.governance/agent-contracts.yml` plus matching ownership
-> and CI policy for the new mobile paths. This proposal does not modify
-> `.governance/**`.
-
-> The existing E6 contract `docs/plans/production-safe-2026-12/contracts/mobile-light-client.md`
-> states that no native app is built in this repository; it remains unchanged
-> and current while ADR-011 is Proposed. Any native client support requires a
-> maintainer-approved contract amendment or successor contract first.
+> Accepted at G0 in PR #660 on 2026-12-25 (recorded on #573). `mobile/` workspace and `mobile-agent` scope approved; G1 code follows #574 approval gates.
+> E6 contract docs/plans/production-safe-2026-12/contracts/mobile-light-client.md amended at G0 for the in-repo placement scope.
 
 ## Context
 
@@ -34,7 +26,7 @@ keeping the compatibility and resource claims honest.
 
 | Option | Trade-offs | Verdict |
 |---|---|---|
-| Rust/UniFFI protocol core + thin Kotlin/Compose and SwiftUI shells | Shared, testable, backend-independent protocol/sync core; native storage, accessibility and lifecycle; small runtime surface. Cost: two thin UI shells and UniFFI build/CI work; transport adapter choice must be benchmarked. | Proposed |
+| Rust/UniFFI protocol core + thin Kotlin/Compose and SwiftUI shells | Shared, testable, backend-independent protocol/sync core; native storage, accessibility and lifecycle; small runtime surface. Cost: two thin UI shells and UniFFI build/CI work; transport adapter choice must be benchmarked. | Accepted |
 | Kotlin Multiplatform / Compose Multiplatform | Less UI duplication in Kotlin, but larger Kotlin/runtime dependency surface, iOS interop and SwiftUI/accessibility friction, binary size and startup risk, and a heavier Gradle toolchain. | Rejected for first release |
 | Tauri | Reuses web UI via a WebView/HTML/JS runtime, violating the no-WebView/no-JS-engine constraint; larger native runtime and attack surface; poor fit for minimal permissions and predictable size. | Rejected |
 | Flutter | Shared Dart UI is productive, but ships a rendering engine/runtime, grows download and memory footprint, and adds a large plugin/toolchain supply chain against the strict budgets. | Rejected |
@@ -81,19 +73,11 @@ fixed.
 - Voice is not a Lite feature. It is a separate post-Lite ADR and build profile
   (#584), not an exit gate.
 
-### Proposed workspace and repository placement
+### Ratified workspace and repository placement
 
-Propose an in-repository, independent Cargo workspace under `mobile/`
-(`mobile/core`, `mobile/ffi`, `mobile/android`, `mobile/ios`), with its own
-locked dependency files, independent of `backend/Cargo.toml`. Keep it in the
-main repository for provenance, shared release/CI policy and compat review,
-while avoiding any backend crate path dependency. A separate repository remains
-a maintainer option but complicates cross-repo contract pinning and review.
-
-This is a proposal only: before #574/#575 production code, maintainers must
-approve the exact paths and update `.governance/agent-contracts.yml` (for
-example a bounded `mobile-agent`/path scope), CODEOWNERS and CI triggers. Until
-then only docs/planning and explicitly approved disposable spikes are allowed.
+Adopted at G0: in-repository independent Cargo workspace at `mobile/` (`mobile/core`, `mobile/ffi`, `mobile/android`, `mobile/ios`) with own `Cargo.lock`, independent of `backend/Cargo.toml`, with no backend crate path dependencies.
+Agent path scope, CODEOWNERS and ownership docs are updated in this G0 ratification change; mobile CI lands in G1.
+Before #574 code starts, maintainer records G0 (or explicit G1 spike) approval on #573/#574.
 
 ### Supported OS/device matrix (proposed)
 

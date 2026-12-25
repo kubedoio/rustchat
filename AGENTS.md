@@ -88,6 +88,7 @@ Boundaries are enforced by path scope. When in doubt, ask for human review rathe
 | `backend-agent` | `backend/src/**`, `backend/tests/**`, `backend/migrations/**`, `push-proxy/**` | `backend/src/auth/**` (explicit approval); `backend/src/api/v4/**` (compat-reviewer co-approval); `backend/src/mattermost_compat/**` (compat-reviewer co-approval); `.governance/**`; `frontend/**` |
 | `frontend-agent` | `frontend/src/**`, `frontend/e2e/**` | `backend/**`; `.governance/**` |
 | `compat-agent` | Read-only: `backend/compat/**`, `backend/src/api/v4/**`, `backend/src/mattermost_compat/**`, `tools/mm-compat/**` | Writes only to `previous-analyses/**`, `docs/superpowers/specs/**`, `docs/superpowers/plans/**`; cannot approve PRs or write production code |
+| `mobile-agent` | `mobile/**`, `docs/decision-notes/**` (human review required; decision notes + index) | `backend/**` (incl. v4/compat — compat flow only), `push-proxy/**`, `frontend/**`, `.governance/**`, `.github/**`, `docs/adr/**`; `elevated`/`architectural` need maintainer sponsorship (human-review policy today) |
 
 **General rule:** changes to auth, permissions, protocol/storage model, API contract, or migrations require human review.
 
@@ -137,7 +138,7 @@ Treat planning and execution as separate context phases. A planning agent may in
 
 Before editing, identify:
 
-- runtime area: `backend`, `push-proxy`, `frontend`, or offline compatibility tooling;
+- runtime area: `backend`, `push-proxy`, `frontend`, `mobile` (native Lite workspace once created), or offline compatibility tooling;
 - gated paths or required human review from `.governance/agent-contracts.yml`;
 - files/symbols expected to change;
 - smallest test set that proves the behavior;
