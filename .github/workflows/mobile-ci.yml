@@ -64,6 +64,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo build --locked -p rustchat-lite-ffi
           cargo test --workspace --locked
           cargo deny check
           cargo audit
