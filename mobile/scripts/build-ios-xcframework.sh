@@ -18,11 +18,14 @@ cargo build --locked --release --target x86_64-apple-ios -p rustchat-lite-ffi
 
 cp "$GENERATED_DIR/rustchat_lite_ffiFFI.h" "$HEADERS_DIR/"
 cp "$GENERATED_DIR/rustchat_lite_ffiFFI.modulemap" "$HEADERS_DIR/"
+SIMULATOR_LIBRARY="$BUILD_DIR/librustchat_lite_ffi-ios-simulator.a"
+lipo -create \
+  "$ROOT/target/aarch64-apple-ios-sim/release/librustchat_lite_ffi.a" \
+  "$ROOT/target/x86_64-apple-ios/release/librustchat_lite_ffi.a" \
+  -output "$SIMULATOR_LIBRARY"
 xcodebuild -create-xcframework \
   -library "$ROOT/target/aarch64-apple-ios/release/librustchat_lite_ffi.a" \
   -headers "$HEADERS_DIR" \
-  -library "$ROOT/target/aarch64-apple-ios-sim/release/librustchat_lite_ffi.a" \
-  -headers "$HEADERS_DIR" \
-  -library "$ROOT/target/x86_64-apple-ios/release/librustchat_lite_ffi.a" \
+  -library "$SIMULATOR_LIBRARY" \
   -headers "$HEADERS_DIR" \
   -output "$FRAMEWORK_DIR"
