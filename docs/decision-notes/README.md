@@ -43,6 +43,7 @@ and leave detailed review context in the PR body.
 - [2026-12-24 — Flush upload temp files before S3 upload](./2026-12-24-upload-temp-file-flush.md)
 - [2026-12-24 — Record client IP on session login rows](./2026-12-24-session-login-ip-address.md)
 - [2026-12-25 — E7 G0 ratification (P1)](./2026-12-25-g0-ratification-p1.md)
+- [2026-12-25 — G1a mobile core/UniFFI disposable prototype](./2026-12-25-g1a-mobile-prototype.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a

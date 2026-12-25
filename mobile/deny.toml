@@ -1,0 +1,26 @@
+# cargo-deny config (run `cargo deny check` in mobile/)
+[advisories]
+yanked = "deny"
+ignore = [
+    # RUSTSEC-2026-0374: basic-toml unmaintained. Only in dev-only uniffi_bindgen
+    # (askama tree); absent from normal runtime graph (`cargo tree -i basic-toml -e normal`).
+    "RUSTSEC-2026-0374",
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

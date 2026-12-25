@@ -912,6 +912,70 @@ describe('useWebSocket', () => {
     })
   })
 
+  it('updates messages from v4 post_edited JSON-string and object post payloads', async () => {
+    const sock = await connectSocket()
+    const mmPostId = 'nretnretnfytdyetnretnretnr'
+    const mmChannelId = 'retnretnrjbnfytnretnretnre'
+    const post = {
+      id: mmPostId,
+      channel_id: mmChannelId,
+      message: 'edited!',
+      edit_at: 1700000005000,
+      is_pinned: true,
+    }
+
+    emitEvent(sock, 'post_edited', { post: JSON.stringify(post) })
+
+    expect(mocks.messageStore.handleMessageUpdate).toHaveBeenCalledTimes(1)
+    expect(mocks.messageStore.handleMessageUpdate).toHaveBeenLastCalledWith({
+      ...post,
+      id: '11111111-1111-4111-8111-111111111111',
+      channel_id: '22222222-2222-4222-8222-222222222222',
+    })
+
+    emitEvent(sock, 'post_edited', { post })
+
+    expect(mocks.messageStore.handleMessageUpdate).toHaveBeenCalledTimes(2)
+    expect(mocks.messageStore.handleMessageUpdate).toHaveBeenLastCalledWith({
+      ...post,
+      id: '11111111-1111-4111-8111-111111111111',
+      channel_id: '22222222-2222-4222-8222-222222222222',
+    })
+  })
+
+  it('still applies legacy unwrapped partial post_edited updates with normalized ids', async () => {
+    const sock = await connectSocket()
+
+    emitEvent(sock, 'post_edited', {
+      id: 'nretnretnfytdyetnretnretnr',
+      reply_count_inc: 1,
+    })
+
+    expect(mocks.messageStore.handleMessageUpdate).toHaveBeenCalledWith({
+      id: '11111111-1111-4111-8111-111111111111',
+      reply_count_inc: 1,
+    })
+  })
+
+  it('deletes messages from v4 post_deleted JSON-string, object, and legacy payloads', async () => {
+    const sock = await connectSocket()
+    const mmPostId = 'nretnretnfytdyetnretnretnr'
+    const normalizedId = '11111111-1111-4111-8111-111111111111'
+
+    emitEvent(sock, 'post_deleted', {
+      post: JSON.stringify({ id: mmPostId, channel_id: 'retnretnrjbnfytnretnretnre' }),
+    })
+    expect(mocks.messageStore.handleMessageDelete).toHaveBeenNthCalledWith(1, normalizedId)
+
+    emitEvent(sock, 'post_deleted', { post: { id: mmPostId } })
+    expect(mocks.messageStore.handleMessageDelete).toHaveBeenNthCalledWith(2, normalizedId)
+
+    emitEvent(sock, 'post_deleted', { post_id: mmPostId })
+    expect(mocks.messageStore.handleMessageDelete).toHaveBeenNthCalledWith(3, normalizedId)
+
+    expect(mocks.messageStore.handleMessageDelete).toHaveBeenCalledTimes(3)
+  })
+
   it('sends messages optimistically and reconciles them with the REST response', async () => {
     const ws = await useFreshWebSocket()
     mocks.postsApiCreate.mockResolvedValue({

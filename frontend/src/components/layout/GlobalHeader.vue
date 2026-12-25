@@ -31,6 +31,7 @@ import { useBreakpoints } from '../../composables/useBreakpoints'
 import { activityService } from '../../features/activity/services/activityService'
 import { useActivityStore } from '../../features/activity/stores/activityStore'
 import { useWebSocket } from '../../composables/useWebSocket'
+import { buildNotificationTargetUrl } from '@/features/notifications/notificationRuntime'
 
 const auth = useAuthStore()
 const ui = useUIStore()
@@ -151,6 +152,11 @@ function openProfile() {
 function openAdminConsole() {
   router.push('/admin')
   showUserMenu.value = false
+}
+
+function handleSearchNavigate(channelId: string, postId: string) {
+  router.push(buildNotificationTargetUrl({ channelId, postId }))
+  showSearch.value = false
 }
 
 function handleLogout() {
@@ -487,7 +493,7 @@ function openActivityFeed() {
     </div>
 
     <!-- Search Modal -->
-    <SearchModal :show="showSearch" @close="showSearch = false" />
+    <SearchModal :show="showSearch" @close="showSearch = false" @navigate="handleSearchNavigate" />
 
     <!-- Set Status Modal -->
     <SetStatusModal :show="showSetStatus" @close="showSetStatus = false" />

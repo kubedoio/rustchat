@@ -129,20 +129,27 @@ export class HttpClient {
         headers: Object.fromEntries(headers.entries()),
         signal: finalConfig.signal,
         onUploadProgress: finalConfig.onUploadProgress,
+        timeout,
       })
     }
 
     // Set up AbortController for timeout
     const controller = new AbortController()
+    let timedOut = false
     const timeoutId = setTimeout(() => {
-      controller.abort(new Error('TIMEOUT'))
+      timedOut = true
+      controller.abort()
     }, timeout)
 
     // Connect external signal if provided
-    if (finalConfig.signal) {
-      finalConfig.signal.addEventListener('abort', () => {
+    const externalSignal = finalConfig.signal
+    const onExternalAbort = () => controller.abort()
+    if (externalSignal) {
+      if (externalSignal.aborted) {
         controller.abort()
-      })
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+      }
     }
 
     try {
@@ -168,9 +175,6 @@ export class HttpClient {
 
       // Execute fetch
       const response = await fetch(fullURL, init)
-
-      // Clear timeout on success
-      clearTimeout(timeoutId)
 
       // Parse response body based on responseType or content-type
       let responseData: T
@@ -213,25 +217,24 @@ export class HttpClient {
 
       return interceptedResponse
     } catch (error) {
-      clearTimeout(timeoutId)
-
       // Handle different error types
       if (error instanceof HttpError) {
         throw error
       }
 
-      if (error instanceof Error) {
-        if (error.name === 'AbortError') {
-          // Distinguish timeout from user abort
-          if (error.message === 'TIMEOUT') {
-            throw new TimeoutError()
-          }
-          throw new AbortError()
-        }
+      if (timedOut) {
+        throw new TimeoutError()
+      }
+
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new AbortError()
       }
 
       // Network errors or other fetch failures
       throw new HttpError(0, null, error instanceof Error ? error.message : 'Network error')
+    } finally {
+      clearTimeout(timeoutId)
+      externalSignal?.removeEventListener('abort', onExternalAbort)
     }
   }
 

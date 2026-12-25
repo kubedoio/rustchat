@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { HttpClient } from '../HttpClient'
 import { TimeoutError, AbortError, HttpError } from '../errors'
+
+const nativeFetch = globalThis.fetch
 
 describe('HttpClient', () => {
   let client: HttpClient
@@ -284,13 +288,9 @@ describe('HttpClient', () => {
     })
 
     it('throws TimeoutError on timeout', async () => {
-      fetchMock.mockImplementationOnce(() => {
+      fetchMock.mockImplementationOnce((_input: unknown, init?: RequestInit) => {
         return new Promise((_, reject) => {
-          setTimeout(() => {
-            const error = new Error('TIMEOUT')
-            error.name = 'AbortError'
-            reject(error)
-          }, 10)
+          init?.signal?.addEventListener('abort', () => reject(init.signal!.reason))
         })
       })
 
@@ -368,6 +368,80 @@ describe('HttpClient', () => {
 
       expect(responseInterceptor).toHaveBeenCalled()
       expect(response.data).toEqual({ intercepted: true })
+    })
+  })
+
+  describe('timeouts and aborts with native fetch', () => {
+    let server: http.Server
+    let sockets: Set<import('node:net').Socket>
+
+    beforeEach(() => {
+      global.fetch = nativeFetch
+      sockets = new Set()
+    })
+
+    afterEach(async () => {
+      for (const socket of sockets) socket.destroy()
+      if (server?.listening) {
+        await new Promise<void>(resolve => server.close(() => resolve()))
+      }
+      global.fetch = nativeFetch
+    })
+
+    async function listen(handler: http.RequestListener): Promise<string> {
+      server = http.createServer(handler)
+      server.on('connection', socket => {
+        sockets.add(socket)
+        socket.on('close', () => sockets.delete(socket))
+      })
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+      const { port } = server.address() as AddressInfo
+      return `http://127.0.0.1:${port}`
+    }
+
+    it('rejects header-wait timeout with recoverable TimeoutError', async () => {
+      const baseURL = await listen(() => {})
+      const timeoutClient = new HttpClient({ baseURL })
+
+      const error = await timeoutClient.get('/hang', { timeout: 50 }).catch(e => e)
+
+      expect(error).toBeInstanceOf(TimeoutError)
+      expect(error.recoverable).toBe(true)
+    })
+
+    it('does not send request when external signal is already aborted', async () => {
+      let requestCount = 0
+      const baseURL = await listen((_req, res) => {
+        requestCount++
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{}')
+      })
+      const timeoutClient = new HttpClient({ baseURL })
+      const controller = new AbortController()
+      controller.abort()
+
+      const error = await timeoutClient
+        .get('/cancelled', { signal: controller.signal, timeout: 1000 })
+        .catch(e => e)
+      await new Promise(resolve => setTimeout(resolve, 50))
+
+      expect(error).toBeInstanceOf(AbortError)
+      expect(requestCount).toBe(0)
+    })
+
+    it('rejects stalled response body with TimeoutError', async () => {
+      const baseURL = await listen((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.write('{')
+      })
+      const timeoutClient = new HttpClient({ baseURL })
+
+      const result = await Promise.race([
+        timeoutClient.get('/slow-body', { timeout: 100 }).catch(e => e),
+        new Promise(resolve => setTimeout(() => resolve('STILL_PENDING'), 600)),
+      ])
+
+      expect(result).toBeInstanceOf(TimeoutError)
     })
   })
 })

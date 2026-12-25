@@ -177,6 +177,37 @@ describe('uploadWithProgress', () => {
     expect(mockInstance.abort).toHaveBeenCalled()
   })
 
+  it('sets xhr.timeout when timeout configured and rejects on timeout event', async () => {
+    const promise = uploadWithProgress('https://api.example.com/upload', new FormData(), {
+      timeout: 5000,
+    })
+
+    expect(mockInstance.open.mock.instances[0].timeout).toBe(5000)
+
+    const timeoutHandler = mockInstance.addEventListener.mock.calls.find(
+      (call: any[]) => call[0] === 'timeout'
+    )?.[1]
+    timeoutHandler?.()
+
+    await expect(promise).rejects.toBeInstanceOf(NetworkError)
+  })
+
+  it('rejects with AbortError without sending when signal is already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    const promise = uploadWithProgress('https://api.example.com/upload', new FormData(), {
+      signal: controller.signal,
+    })
+    const result = await Promise.race([
+      promise.catch(e => e),
+      new Promise(resolve => setTimeout(() => resolve('STILL_PENDING'), 100)),
+    ])
+
+    expect(result).toBeInstanceOf(AbortError)
+    expect(mockInstance.send).not.toHaveBeenCalled()
+  })
+
   it('parses response headers correctly', async () => {
     const formData = new FormData()
     mockInstance.getAllResponseHeaders = vi.fn(
