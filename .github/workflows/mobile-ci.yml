@@ -94,3 +94,13 @@ jobs:
             gradle --no-daemon :app:connectedDebugAndroidTest
             :app:assembleRelease
             :app:bundleRelease
+
+      - name: Show Android instrumentation test results
+        if: failure()
+        working-directory: mobile/android
+        run: |
+          if [ -d app/build/outputs/androidTest-results/connected/debug ]; then
+            find app/build/outputs/androidTest-results/connected/debug -type f -name '*.xml' -print -exec cat {} \;
+          else
+            echo "No connected Android test XML results were produced."
+          fi
