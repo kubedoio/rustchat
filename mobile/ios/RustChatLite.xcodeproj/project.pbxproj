@@ -90,6 +90,7 @@
 /* Begin XCBuildConfiguration section */
 		A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
 			CODE_SIGNING_ALLOWED = NO;
+			ENABLE_TESTABILITY = YES;
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = Info.plist;
 			IPHONEOS_DEPLOYMENT_TARGET = 16.0;

@@ -69,6 +69,10 @@ jobs:
           cargo deny check
           cargo audit
 
+      - name: Check startup marker analyzer
+        working-directory: mobile
+        run: python3 scripts/analyze_startup_markers.py --self-test
+
       - name: Generate Kotlin UniFFI bindings
         working-directory: mobile
         run: ./scripts/generate-bindings.sh "$GITHUB_WORKSPACE/mobile/android/app/build/generated/uniffi"

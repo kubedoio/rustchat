@@ -2,6 +2,23 @@ import XCTest
 @testable import RustChatLite
 
 final class NormalizeIdFfiTests: XCTestCase {
+    @MainActor
+    func testColdStartAndFirstInteractiveMarkersBelongToOneLaunch() async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !LiteStartupLog.records.contains(where: { $0.marker == "LITE_FIRST_INTERACTIVE" }),
+              Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let records = LiteStartupLog.records
+        let coldStart = try XCTUnwrap(records.first { $0.marker == "LITE_COLD_START_BEGIN" })
+        let firstInteractive = try XCTUnwrap(
+            records.first { $0.marker == "LITE_FIRST_INTERACTIVE" }
+        )
+        XCTAssertEqual(coldStart.launchId, firstInteractive.launchId)
+        XCTAssertGreaterThan(firstInteractive.uptimeSeconds, coldStart.uptimeSeconds)
+    }
+
     func testNormalizesIdThroughRustFfi() throws {
         XCTAssertEqual(
             try normalizeId(id: "123e4567-e89b-12d3-a456-426614174000"),
