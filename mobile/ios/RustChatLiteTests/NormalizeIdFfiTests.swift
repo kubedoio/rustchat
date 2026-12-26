@@ -15,8 +15,22 @@ final class NormalizeIdFfiTests: XCTestCase {
         let firstInteractive = try XCTUnwrap(
             records.first { $0.marker == "LITE_FIRST_INTERACTIVE" }
         )
+        LiteStartupLog.firstInteractive(
+            monotonicNanoseconds: firstInteractive.monotonicNanoseconds
+        )
+        XCTAssertEqual(
+            LiteStartupLog.records.filter { $0.marker == "LITE_COLD_START_BEGIN" }.count,
+            1
+        )
+        XCTAssertEqual(
+            LiteStartupLog.records.filter { $0.marker == "LITE_FIRST_INTERACTIVE" }.count,
+            1
+        )
         XCTAssertEqual(coldStart.launchId, firstInteractive.launchId)
-        XCTAssertGreaterThan(firstInteractive.uptimeSeconds, coldStart.uptimeSeconds)
+        XCTAssertGreaterThan(
+            firstInteractive.monotonicNanoseconds,
+            coldStart.monotonicNanoseconds
+        )
     }
 
     func testNormalizesIdThroughRustFfi() throws {
