@@ -44,6 +44,8 @@ class MainActivity : ComponentActivity() {
 internal fun LiteHomeScreen() {
     val view = LocalView.current
     LaunchedEffect(view) {
+        // This records submission to Android's render pipeline, not guaranteed panel visibility.
+        // Android exposes no display timestamp here; compare startup budgets per platform.
         view.viewTreeObserver.registerFrameCommitCallback {
             LiteStartupMarkers.firstInteractive()
         }

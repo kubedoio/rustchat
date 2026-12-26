@@ -1,3 +1,5 @@
+import Dispatch
+import Foundation
 import SwiftUI
 import os
 import UIKit
@@ -5,7 +7,7 @@ import UIKit
 struct LiteStartupMarkerRecord {
     let marker: String
     let launchId: String
-    let uptimeSeconds: TimeInterval
+    let monotonicNanoseconds: UInt64
 }
 
 @MainActor
@@ -16,27 +18,33 @@ enum LiteStartupLog {
     )
     private(set) static var launchId: String?
     private(set) static var records: [LiteStartupMarkerRecord] = []
+    private static var didEmitFirstInteractive = false
 
     static func coldStart() {
+        let processStartNanoseconds = DispatchTime.now().uptimeNanoseconds
         launchId = UUID().uuidString.lowercased()
         records = []
-        emit("LITE_COLD_START_BEGIN")
+        didEmitFirstInteractive = false
+        emit("LITE_COLD_START_BEGIN", monotonicNanoseconds: processStartNanoseconds)
     }
 
-    static func firstInteractive() {
-        guard records.allSatisfy({ $0.marker != "LITE_FIRST_INTERACTIVE" }) else { return }
-        emit("LITE_FIRST_INTERACTIVE")
+    static func firstInteractive(monotonicNanoseconds: UInt64) {
+        guard !didEmitFirstInteractive else { return }
+        didEmitFirstInteractive = true
+        emit("LITE_FIRST_INTERACTIVE", monotonicNanoseconds: monotonicNanoseconds)
     }
 
-    private static func emit(_ marker: String) {
+    private static func emit(_ marker: String, monotonicNanoseconds: UInt64) {
         guard let launchId else { return }
-        let uptime = ProcessInfo.processInfo.systemUptime
         records.append(
-            LiteStartupMarkerRecord(marker: marker, launchId: launchId, uptimeSeconds: uptime)
+            LiteStartupMarkerRecord(
+                marker: marker,
+                launchId: launchId,
+                monotonicNanoseconds: monotonicNanoseconds
+            )
         )
-        logger.info(
-            "\(marker, privacy: .public) launch_id=\(launchId, privacy: .public) uptime_s=\(uptime, format: .fixed(precision: 9))"
-        )
+        let message = "\(marker) launch_id=\(launchId) monotonic_ns=\(monotonicNanoseconds)"
+        logger.info("\(message, privacy: .public)")
     }
 }
 
@@ -115,24 +123,33 @@ private struct FirstInteractiveFrameMarker: UIViewRepresentable {
 
 @MainActor
 private final class MarkerView: UIView {
-    private var didScheduleMarker = false
+    private var displayLink: CADisplayLink?
+    private var displayTicks = 0
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { setNeedsDisplay() }
+        guard window != nil else {
+            displayLink?.invalidate()
+            displayLink = nil
+            displayTicks = 0
+            return
+        }
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(displayLinkDidFire))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
     }
 
-    override func draw(_ rect: CGRect) {
-        super.draw(rect)
-        guard !didScheduleMarker else { return }
-        didScheduleMarker = true
-
-        CATransaction.begin()
-        CATransaction.setCompletionBlock {
-            DispatchQueue.main.async {
-                LiteStartupLog.firstInteractive()
-            }
-        }
-        CATransaction.commit()
+    @objc private func displayLinkDidFire() {
+        // CADisplayLink fires before its target refresh. Wait one additional refresh
+        // after attachment, then use the last displayed frame timestamp. Android's
+        // frame-commit callback marks render submission, so compare budgets per platform.
+        displayTicks += 1
+        guard displayTicks >= 2 else { return }
+        guard let displayLink else { return }
+        let lastDisplayedFrameNanoseconds = UInt64(displayLink.timestamp * 1_000_000_000)
+        displayLink.invalidate()
+        self.displayLink = nil
+        LiteStartupLog.firstInteractive(monotonicNanoseconds: lastDisplayedFrameNanoseconds)
     }
 }
