@@ -1,6 +1,3 @@
-// Existing route tests are kept beside their parsing helper in this module.
-#![allow(clippy::items_after_test_module)]
-
 use super::{encode_mm_id, mm, parse_mm_or_uuid, ApiResult, AppState, MmAuthUser};
 use crate::models::post::PostResponse;
 use crate::repositories::PostRepository;
