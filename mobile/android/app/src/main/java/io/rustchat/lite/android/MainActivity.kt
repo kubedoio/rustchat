@@ -15,11 +15,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import uniffi.rustchat_lite_ffi.FfiException
@@ -40,6 +42,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 internal fun LiteHomeScreen() {
+    val view = LocalView.current
+    LaunchedEffect(view) {
+        view.viewTreeObserver.registerFrameCommitCallback {
+            LiteStartupMarkers.firstInteractive()
+        }
+    }
+
     var input by rememberSaveable { mutableStateOf("NE9RK39EUCJP8JNSEJUBEF4YYY") }
     var normalizedId by rememberSaveable { mutableStateOf<String?>(null) }
     var hasError by rememberSaveable { mutableStateOf(false) }
