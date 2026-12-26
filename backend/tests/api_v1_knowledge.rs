@@ -617,6 +617,19 @@ async fn api_v1_knowledge_sync_sources_block_internal_base_urls() {
         .expect("update sync source request should complete");
     assert_eq!(StatusCode::BAD_REQUEST, response.status());
 
+    let response = app
+        .api_client
+        .put(format!(
+            "{}/api/v1/knowledge/sync-sources/{}",
+            app.address, source_id
+        ))
+        .bearer_auth(&admin.token)
+        .json(&json!({ "config": { "folder_id": "a" } }))
+        .send()
+        .await
+        .expect("update without a RustShare base URL should complete");
+    assert_eq!(StatusCode::BAD_REQUEST, response.status());
+
     // A source stored before validation existed is still refused at sync time.
     let legacy = rustchat::crypto::encrypt(&config(&internal).to_string(), "test-encryption-key")
         .expect("encrypt legacy config");
