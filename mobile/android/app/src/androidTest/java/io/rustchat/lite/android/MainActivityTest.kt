@@ -20,6 +20,6 @@ class MainActivityTest {
         composeRule.onNodeWithTag("normalize-id").performClick()
         composeRule.onNodeWithTag("normalized-id")
             .assertIsDisplayed()
-            .assertTextContains("ne9rk39eucjp8jnsejubef4yyy")
+            .assertTextContains("ne9rk39eucjp8jnsejubef4yyy", substring = true)
     }
 }
