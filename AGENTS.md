@@ -19,10 +19,11 @@ rustchat/
 │   ├── src/          # core, features, api, components, composables
 │   └── e2e/          # Playwright tests
 ├── push-proxy/       # Rust service for FCM/APNS mobile push notifications
-├── mobile/           # Native Lite prototype (Rust core/UniFFI, Android shell)
+├── mobile/           # Native Lite prototype (Rust core/UniFFI, Android + iOS shells)
 │   ├── core/          # Backend-independent protocol core
 │   ├── ffi/           # UniFFI boundary and generated bindings
-│   └── android/       # Kotlin/Compose prototype app
+│   ├── android/       # Kotlin/Compose prototype app
+│   └── ios/           # SwiftUI prototype app
 ├── docs/             # Architecture, development, and operational docs
 ├── scripts/          # Utility and smoke-test scripts
 └── tools/mm-compat/  # Offline Mattermost compatibility analysis tooling
@@ -103,6 +104,25 @@ gradle :app:testDebugUnitTest :app:connectedDebugAndroidTest :app:assembleReleas
 ```
 
 The Android app is a G1 feasibility shell. It exercises local ID normalization through UniFFI and does not connect to a backend.
+
+### Mobile iOS Prototype
+
+Requires Xcode with iOS SDKs and Rust stable. From the repo root on macOS:
+
+```bash
+cd mobile
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+./scripts/build-ios-xcframework.sh
+cd ios
+xcodebuild -project RustChatLite.xcodeproj -scheme RustChatLite \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project RustChatLite.xcodeproj -scheme RustChatLite \
+  -sdk iphoneos -destination 'generic/platform=iOS' \
+  -configuration Release CODE_SIGNING_ALLOWED=NO build
+```
+
+The iOS app is a G1 feasibility shell. It exercises local ID normalization through UniFFI and does not connect to a backend. Device installation requires a separately provisioned signing identity.
 
 ## AI Agent Boundaries
 

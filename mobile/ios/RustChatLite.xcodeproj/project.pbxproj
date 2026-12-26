@@ -1,0 +1,111 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000001 /* RustChatLiteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* RustChatLiteApp.swift */; };
+		A10000000000000000000002 /* rustchat_lite_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* rustchat_lite_ffi.swift */; };
+		A10000000000000000000003 /* RustChatLiteFFI.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* RustChatLiteFFI.xcframework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A20000000000000000000001 /* RustChatLiteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustChatLiteApp.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* rustchat_lite_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = build/generated/rustchat_lite_ffi.swift; sourceTree = "<group>"; };
+		A20000000000000000000003 /* RustChatLiteFFI.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = build/RustChatLiteFFI.xcframework; sourceTree = "<group>"; };
+		A20000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000005 /* RustChatLite.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RustChatLite.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
+			A10000000000000000000003 /* RustChatLiteFFI.xcframework in Frameworks */,
+		); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A40000000000000000000001 = {isa = PBXGroup; children = (
+			A40000000000000000000002 /* RustChatLite */,
+			A40000000000000000000003 /* Frameworks */,
+			A40000000000000000000004 /* Products */,
+		); sourceTree = "<group>"; };
+		A40000000000000000000002 /* RustChatLite */ = {isa = PBXGroup; children = (
+			A20000000000000000000001 /* RustChatLiteApp.swift */,
+			A20000000000000000000002 /* rustchat_lite_ffi.swift */,
+			A20000000000000000000004 /* Info.plist */,
+		); path = .; sourceTree = "<group>"; };
+		A40000000000000000000003 /* Frameworks */ = {isa = PBXGroup; children = (
+			A20000000000000000000003 /* RustChatLiteFFI.xcframework */,
+		); name = Frameworks; sourceTree = "<group>"; };
+		A40000000000000000000004 /* Products */ = {isa = PBXGroup; children = (
+			A20000000000000000000005 /* RustChatLite.app */,
+		); name = Products; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A50000000000000000000001 /* RustChatLite */ = {isa = PBXNativeTarget; buildConfigurationList = A60000000000000000000001 /* Build configuration list for PBXNativeTarget "RustChatLite" */; buildPhases = (
+			A30000000000000000000002 /* Sources */,
+			A30000000000000000000001 /* Frameworks */,
+			A30000000000000000000003 /* Resources */,
+		); buildRules = (); dependencies = (); name = RustChatLite; productName = RustChatLite; productReference = A20000000000000000000005 /* RustChatLite.app */; productType = "com.apple.product-type.application"; };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A70000000000000000000001 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1600; TargetAttributes = {A50000000000000000000001 = {CreatedOnToolsVersion = 16.0; }; }; }; buildConfigurationList = A60000000000000000000002 /* Build configuration list for PBXProject "RustChatLite" */; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = A40000000000000000000001; productRefGroup = A40000000000000000000004 /* Products */; projectDirPath = ""; projectRoot = ""; targets = (A50000000000000000000001 /* RustChatLite */, ); };
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A30000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+			A10000000000000000000001 /* RustChatLiteApp.swift in Sources */,
+			A10000000000000000000002 /* rustchat_lite_ffi.swift in Sources */,
+		); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+			CODE_SIGNING_ALLOWED = NO;
+			GENERATE_INFOPLIST_FILE = NO;
+			INFOPLIST_FILE = Info.plist;
+			IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+			PRODUCT_BUNDLE_IDENTIFIER = io.rustchat.lite.ios;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			SDKROOT = iphoneos;
+			SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			TARGETED_DEVICE_FAMILY = 1;
+			SWIFT_VERSION = 5.0;
+		}; name = Debug; };
+		A80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			CODE_SIGNING_ALLOWED = NO;
+			GENERATE_INFOPLIST_FILE = NO;
+			INFOPLIST_FILE = Info.plist;
+			IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+			PRODUCT_BUNDLE_IDENTIFIER = io.rustchat.lite.ios;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			SDKROOT = iphoneos;
+			SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			TARGETED_DEVICE_FAMILY = 1;
+			SWIFT_VERSION = 5.0;
+		}; name = Release; };
+		A80000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = { }; name = Debug; };
+		A80000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = { }; name = Release; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A60000000000000000000001 /* Build configuration list for PBXNativeTarget "RustChatLite" */ = {isa = XCConfigurationList; buildConfigurations = (
+			A80000000000000000000001 /* Debug */,
+			A80000000000000000000002 /* Release */,
+		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A60000000000000000000002 /* Build configuration list for PBXProject "RustChatLite" */ = {isa = XCConfigurationList; buildConfigurations = (
+			A80000000000000000000003 /* Debug */,
+			A80000000000000000000004 /* Release */,
+		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+	};
+	rootObject = A70000000000000000000001 /* Project object */;
+}

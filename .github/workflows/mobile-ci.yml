@@ -1,4 +1,4 @@
-name: Mobile Android CI
+name: Mobile Native CI
 
 on:
   pull_request:
@@ -19,13 +19,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: mobile-android-${{ github.workflow }}-${{ github.ref }}
+  group: mobile-native-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   android:
     name: Android shell and Rust FFI
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - name: Check out repository
@@ -82,14 +82,12 @@ jobs:
 
       - name: Android emulator smoke test and release builds
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        env:
-          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 29
           target: google_apis
-          arch: arm64-v8a
+          arch: x86_64
           profile: pixel_2
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel off
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           working-directory: mobile/android
           script: >-
             gradle --no-daemon :app:connectedDebugAndroidTest
@@ -105,3 +103,34 @@ jobs:
           else
             echo "No connected Android test XML results were produced."
           fi
+
+  ios:
+    name: iOS SwiftUI shell and Rust FFI
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust iOS targets
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Build Rust FFI and iOS XCFramework
+        working-directory: mobile
+        run: ./scripts/build-ios-xcframework.sh
+
+      - name: Build iOS Simulator app
+        working-directory: mobile/ios
+        run: >-
+          xcodebuild -project RustChatLite.xcodeproj -scheme RustChatLite
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build iOS device Release app
+        working-directory: mobile/ios
+        run: >-
+          xcodebuild -project RustChatLite.xcodeproj -scheme RustChatLite
+          -sdk iphoneos -destination 'generic/platform=iOS'
+          -configuration Release CODE_SIGNING_ALLOWED=NO build
