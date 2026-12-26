@@ -1,6 +1,5 @@
 package io.rustchat.lite.android
 
-import android.os.Process
 import android.os.SystemClock
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -30,39 +29,58 @@ class MainActivityTest {
     @Test
     fun emitsColdStartAndFirstInteractiveMarkers() {
         composeRule.waitForIdle()
-        val launchId = LiteStartupMarkers.launchId
-            ?: throw AssertionError("current process has no launch ID")
-        val expectedLaunch = "launch_id=$launchId"
-        val pid = Process.myPid()
         val deadline = SystemClock.elapsedRealtime() + 5_000
         var launchLog = ""
 
         while (SystemClock.elapsedRealtime() < deadline) {
             val descriptor = InstrumentationRegistry.getInstrumentation()
                 .uiAutomation
-                .executeShellCommand("logcat -d --pid=$pid -s $LITE_LOG_TAG:I")
+                .executeShellCommand("logcat -d -s $LITE_LOG_TAG:I")
             launchLog = android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor)
                 .bufferedReader()
                 .use { it.readText() }
                 .lineSequence()
-                .filter { expectedLaunch in it }
                 .joinToString("\n")
 
-            if ("LITE_FIRST_INTERACTIVE" in launchLog) break
+            val coldStart = launchLog.lineSequence()
+                .lastOrNull { "LITE_COLD_START_BEGIN" in it }
+            val launchId = Regex("launch_id=([0-9a-f-]{36})")
+                .find(coldStart.orEmpty())
+                ?.groupValues
+                ?.get(1)
+            if (launchId != null) {
+                val launchMarkers = launchLog.lineSequence()
+                    .filter { "launch_id=$launchId" in it }
+                    .toList()
+                val coldStarts = launchMarkers.count { "LITE_COLD_START_BEGIN" in it }
+                val firstInteractive = launchMarkers.count { "LITE_FIRST_INTERACTIVE" in it }
+                if (coldStarts > 0 && firstInteractive > 0) break
+            }
             SystemClock.sleep(50)
         }
 
-        val coldStart = launchLog.lineSequence().firstOrNull { "LITE_COLD_START_BEGIN" in it }
-        val firstInteractive = launchLog.lineSequence().firstOrNull { "LITE_FIRST_INTERACTIVE" in it }
-        assertTrue("current process cold-start marker is missing", coldStart != null)
-        assertTrue("current process first-frame marker is missing", firstInteractive != null)
-
-        val uptimePattern = Regex("uptime_s=([0-9]+(?:\\.[0-9]+)?)")
-        val coldUptime = uptimePattern.find(coldStart.orEmpty())?.groupValues?.get(1)?.toDoubleOrNull()
-        val interactiveUptime = uptimePattern.find(firstInteractive.orEmpty())
+        val coldStart = launchLog.lineSequence().lastOrNull { "LITE_COLD_START_BEGIN" in it }
+        val launchId = Regex("launch_id=([0-9a-f-]{36})")
+            .find(coldStart.orEmpty())
             ?.groupValues
             ?.get(1)
-            ?.toDoubleOrNull()
+        val launchMarkers = launchLog.lineSequence()
+            .filter { launchId != null && "launch_id=$launchId" in it }
+            .toList()
+        val coldStarts = launchMarkers.filter { "LITE_COLD_START_BEGIN" in it }
+        val firstInteractiveMarkers = launchMarkers.filter { "LITE_FIRST_INTERACTIVE" in it }
+        val firstInteractive = firstInteractiveMarkers.firstOrNull()
+        assertTrue("current process cold-start marker is missing", coldStart != null)
+        assertTrue("current process first-frame marker is missing", firstInteractive != null)
+        assertTrue("current process has duplicate cold-start markers", coldStarts.size == 1)
+        assertTrue("current process has duplicate first-frame markers", firstInteractiveMarkers.size == 1)
+
+        val timestampPattern = Regex("monotonic_ns=([0-9]+)")
+        val coldUptime = timestampPattern.find(coldStart.orEmpty())?.groupValues?.get(1)?.toLongOrNull()
+        val interactiveUptime = timestampPattern.find(firstInteractive.orEmpty())
+            ?.groupValues
+            ?.get(1)
+            ?.toLongOrNull()
         assertTrue("cold-start marker has no monotonic timestamp", coldUptime != null)
         assertTrue("first-frame marker has no monotonic timestamp", interactiveUptime != null)
         assertTrue("first-frame timestamp does not follow cold start", interactiveUptime!! > coldUptime!!)
