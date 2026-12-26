@@ -15,3 +15,5 @@ G1a established the Rust core and FFI contract, and G1b proved the Android packa
 ## Scope and removal condition
 
 This remains a disposable G1 feasibility shell under accepted ADR-011. It ends at G1 exit and does not start #575 production work; network transport, authenticated backend smoke, signing, device measurements, and product release remain separately gated steps.
+
+**Follow-up:** The G1 iOS CI job now runs XCTest calls through the generated Swift/UniFFI binding on an iPhone Simulator. This validates FFI runtime loading only; physical-device installation, backend transport, signing, and #574 budget evidence remain open.

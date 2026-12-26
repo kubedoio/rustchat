@@ -128,6 +128,18 @@ jobs:
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
           CODE_SIGNING_ALLOWED=NO build
 
+      - name: Run iOS Simulator UniFFI smoke tests
+        working-directory: mobile/ios
+        run: |
+          simulator_id="$(xcrun simctl list devices available -j | python3 -c 'import json, sys; devices = json.load(sys.stdin)["devices"]; print(next((device["udid"] for runtime_devices in devices.values() for device in runtime_devices if device["name"].startswith("iPhone")), ""))')"
+          if [ -z "$simulator_id" ]; then
+            echo "No available iPhone Simulator runtime was found."
+            exit 1
+          fi
+          xcodebuild -project RustChatLite.xcodeproj -scheme RustChatLite \
+            -destination "platform=iOS Simulator,id=$simulator_id" \
+            CODE_SIGNING_ALLOWED=NO test
+
       - name: Build iOS device Release app
         working-directory: mobile/ios
         run: >-
