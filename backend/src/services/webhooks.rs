@@ -277,6 +277,10 @@ pub(crate) async fn hardened_http_client(
         .port_or_known_default()
         .ok_or(HardenedUrlError::InvalidUrl)?;
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "URL and DNS answers were validated above and pinned below"
+    )]
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(policy.timeout)
@@ -335,7 +339,7 @@ pub(crate) async fn callback_http_client(url: &str) -> Option<(reqwest::Client, 
 
 /// Returns true only when every resolved address is safe and at least one address exists.
 /// An empty resolution list is rejected because `Iterator::all` vacuously returns true.
-fn callback_addresses_are_safe(addrs: &[SocketAddr]) -> bool {
+pub(crate) fn callback_addresses_are_safe(addrs: &[SocketAddr]) -> bool {
     if addrs.is_empty() {
         return false;
     }

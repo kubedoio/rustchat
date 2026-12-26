@@ -931,14 +931,18 @@ fn validate_sync_source_config(
 
 /// Map a sync failure to a response without echoing upstream content.
 ///
-/// Upstream error bodies and transport errors can contain data from whatever
-/// the sync source points at, so they are logged, never returned.
+/// Upstream error bodies and transport details can contain private data, so
+/// they are discarded; logs contain only the source ID and upstream status.
 fn sync_error_response(
     sync_source_id: Uuid,
     error: crate::services::sync::rustshare::orchestrator::SyncError,
 ) -> AppError {
     use crate::services::sync::rustshare::{client::RustShareError, orchestrator::SyncError};
-    tracing::error!(error = %error, %sync_source_id, "RustShare sync failed");
+    let upstream_status = match &error {
+        SyncError::RustShare(RustShareError::ApiError { status, .. }) => Some(*status),
+        _ => None,
+    };
+    tracing::error!(%sync_source_id, upstream_status = ?upstream_status, "RustShare sync failed");
     match error {
         SyncError::RustShare(RustShareError::Outbound(_)) => AppError::BadRequest(
             "Sync source base_url is not allowed by the outbound request policy".to_string(),
@@ -1029,17 +1033,13 @@ mod tests {
     }
 
     #[test]
-    fn sync_errors_do_not_echo_upstream_bodies() {
+    fn sync_errors_report_only_upstream_status() {
         use crate::services::sync::rustshare::{client::RustShareError, orchestrator::SyncError};
         let err = super::sync_error_response(
             uuid::Uuid::nil(),
-            SyncError::RustShare(RustShareError::ApiError {
-                status: 404,
-                body: "ami-id\ninstance-id\niam/".to_string(),
-            }),
+            SyncError::RustShare(RustShareError::ApiError { status: 404 }),
         );
         let msg = err.to_string();
         assert!(msg.contains("404"));
-        assert!(!msg.contains("instance-id"), "body leaked: {msg}");
     }
 }

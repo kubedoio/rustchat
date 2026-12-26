@@ -85,6 +85,10 @@ pub(crate) async fn exchange_github_token(
     redirect_uri: &str,
     config: &SsoConfig,
 ) -> Result<(String, UserInfo), AppError> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "fixed GitHub OAuth endpoint; credentials are sent only to this vendor URL"
+    )]
     let client = reqwest::Client::new();
 
     // Exchange code for token

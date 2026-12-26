@@ -15,9 +15,6 @@ use crate::services::outbound_http::{self, OutboundPolicy, OutboundUrlError};
 /// backend. The orchestrator skips larger files with a logged warning.
 pub const MAX_DOWNLOAD_BYTES: i64 = 100 * 1024 * 1024;
 
-/// Upper bound on how much of an upstream error body is read (for logs).
-const MAX_ERROR_BODY_BYTES: usize = 1024;
-
 /// Upper bound on a single file listing page.
 const MAX_LIST_BYTES: usize = 10 * 1024 * 1024;
 
@@ -104,13 +101,9 @@ impl RustShareClient {
         }
         // Redirects are not followed, so a 3xx lands here too.
         let status = response.status().as_u16();
-        let body = match read_capped(response, MAX_ERROR_BODY_BYTES).await {
-            Ok(Capped::Complete(bytes)) | Ok(Capped::Truncated(bytes)) => {
-                String::from_utf8_lossy(&bytes).into_owned()
-            }
-            Err(_) => String::new(),
-        };
-        Err(RustShareError::ApiError { status, body })
+        // Never retain an upstream error body. It may contain private service
+        // responses or metadata, and errors can be logged by the orchestrator.
+        Err(RustShareError::ApiError { status })
     }
 
     /// List files in a folder, optionally filtered by modification time.
@@ -137,7 +130,7 @@ impl RustShareClient {
         let response = self.get(url, LIST_TIMEOUT).await?;
         match read_capped(response, MAX_LIST_BYTES).await? {
             Capped::Complete(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Capped::Truncated(_) => Err(RustShareError::ResponseTooLarge {
+            Capped::Truncated => Err(RustShareError::ResponseTooLarge {
                 limit: MAX_LIST_BYTES,
             }),
         }
@@ -165,7 +158,7 @@ impl RustShareClient {
 
         match read_capped(response, MAX_DOWNLOAD_BYTES as usize).await? {
             Capped::Complete(data) => Ok(data),
-            Capped::Truncated(_) => Err(RustShareError::FileTooLarge {
+            Capped::Truncated => Err(RustShareError::FileTooLarge {
                 declared: -1, // unknown; exceeded while streaming
                 limit: MAX_DOWNLOAD_BYTES,
             }),
@@ -175,8 +168,8 @@ impl RustShareClient {
 
 enum Capped {
     Complete(Vec<u8>),
-    /// The body exceeded the limit; holds the first `limit` bytes.
-    Truncated(Vec<u8>),
+    /// The body exceeded the limit; excess bytes are discarded.
+    Truncated,
 }
 
 /// Read at most `limit` bytes of a response body, never buffering more.
@@ -188,8 +181,7 @@ async fn read_capped(
     while let Some(chunk) = response.chunk().await? {
         let room = limit - data.len();
         if chunk.len() > room {
-            data.extend_from_slice(&chunk[..room]);
-            return Ok(Capped::Truncated(data));
+            return Ok(Capped::Truncated);
         }
         data.extend_from_slice(&chunk);
     }
@@ -198,10 +190,10 @@ async fn read_capped(
 
 #[derive(Debug, thiserror::Error)]
 pub enum RustShareError {
-    #[error("HTTP error: {0}")]
+    #[error("HTTP request failed")]
     Http(#[from] reqwest::Error),
-    #[error("API error {status}: {body}")]
-    ApiError { status: u16, body: String },
+    #[error("RustShare API returned HTTP {status}")]
+    ApiError { status: u16 },
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
     #[error("file too large: declared {declared} bytes, limit {limit}")]
@@ -341,18 +333,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn error_bodies_are_truncated() {
-        let big = "x".repeat(10 * MAX_ERROR_BODY_BYTES);
+    async fn upstream_error_bodies_are_not_retained_or_displayed() {
+        let body = "SECRET-UPSTREAM-BODY";
         let host = serve(Router::new().route(
             "/{*rest}",
-            get(move || async move { (StatusCode::INTERNAL_SERVER_ERROR, big) }),
+            get(move || async move { (StatusCode::INTERNAL_SERVER_ERROR, body) }),
         ))
         .await;
         let policy = OutboundPolicy::with_trusted_hosts(&[host.as_str()]).unwrap();
         let client = RustShareClient::new(&format!("http://{host}"), "tok".into(), policy).unwrap();
         match client.list_files("f", None, None).await {
-            Err(RustShareError::ApiError { status: 500, body }) => {
-                assert_eq!(body.len(), MAX_ERROR_BODY_BYTES)
+            Err(error @ RustShareError::ApiError { status: 500 }) => {
+                assert!(!error.to_string().contains("SECRET-UPSTREAM-BODY"));
             }
             other => panic!("expected ApiError, got {other:?}"),
         }
