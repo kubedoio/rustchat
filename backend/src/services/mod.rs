@@ -18,6 +18,7 @@ pub mod membership_policies;
 pub mod membership_reconciliation;
 pub mod oauth_token_exchange;
 pub mod oidc_discovery;
+pub mod outbound_http;
 pub mod password_reset;
 pub mod posts;
 pub mod presence;

@@ -6,6 +6,7 @@
 pub mod agents;
 pub mod entities;
 pub mod knowledge;
+pub mod knowledge_sync;
 
 use axum::Router;
 

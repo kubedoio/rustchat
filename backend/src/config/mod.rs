@@ -11,8 +11,10 @@ pub use security::SecurityConfig;
 pub mod pool;
 
 mod realtime_replay;
+mod rustshare;
 
 pub use realtime_replay::RealtimeReplayConfig;
+pub use rustshare::RustShareIntegrationConfig;
 
 /// Application configuration
 #[derive(Debug, Clone, Deserialize)]
@@ -178,6 +180,10 @@ pub struct IntegrationsConfig {
     /// Buzz relay bridge (optional, external).
     #[serde(default)]
     pub buzz: BuzzIntegrationConfig,
+
+    /// RustShare knowledge-base sync.
+    #[serde(default)]
+    pub rustshare: RustShareIntegrationConfig,
 }
 
 /// Buzz bridge configuration.
@@ -821,6 +827,7 @@ impl Config {
             self.integrations.buzz.run_dispatcher =
                 parse_bool_env("RUSTCHAT_INTEGRATIONS_BUZZ_RUN_DISPATCHER", &raw)?;
         }
+        self.integrations.rustshare.apply_env()?;
         Ok(())
     }
 

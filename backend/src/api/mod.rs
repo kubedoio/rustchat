@@ -41,6 +41,7 @@ mod unreads;
 mod users;
 // Public for integration tests - contains submodules needed for test harness
 pub mod v1;
+#[allow(clippy::items_after_test_module, reason = "legacy v4 test placement")]
 pub mod v4;
 mod websocket_core;
 mod ws;

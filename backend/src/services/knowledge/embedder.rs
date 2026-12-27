@@ -27,6 +27,7 @@ pub struct OpenAiEmbedder {
 }
 
 impl OpenAiEmbedder {
+    #[allow(clippy::disallowed_methods, reason = "fixed OpenAI API URL")]
     pub fn new(api_key: String, model: Option<String>, dimensions: Option<usize>) -> Self {
         let model = model.unwrap_or_else(|| "text-embedding-3-small".to_string());
         let dimensions = dimensions.unwrap_or(1536);

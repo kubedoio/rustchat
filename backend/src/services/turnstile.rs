@@ -79,6 +79,7 @@ pub async fn verify_token(
         return Err(TurnstileError::InvalidToken);
     }
 
+    #[allow(clippy::disallowed_methods, reason = "fixed Cloudflare Turnstile URL")]
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()

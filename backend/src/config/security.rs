@@ -2,6 +2,9 @@
 //!
 //! Enforces security policies for secrets, tokens, and deployment settings.
 
+// Keep environment override helpers after the security validation tests.
+#![allow(clippy::items_after_test_module)]
+
 use crate::config::Config;
 use serde::Deserialize;
 

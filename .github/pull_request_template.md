@@ -22,6 +22,11 @@
 - [ ] elevated — auth, permissions, API behavior, schema, compat paths
 - [ ] architectural — architecture redesign, storage, protocol, security/governance model
 
+## Outbound requests
+
+- [ ] This PR adds no new outbound HTTP destinations
+- [ ] New outbound URLs that users, tenant admins or remote servers can influence go through `services::outbound_http::guarded_client`; any new `#[allow(clippy::disallowed_methods)]` states why its URL is trusted
+
 ## Tests / evidence
 
 - [ ] Added

@@ -19,6 +19,30 @@ use uuid::Uuid;
 /// callback URLs are configured.
 const MAX_CONCURRENT_OUTGOING_WEBHOOKS: usize = 10;
 
+/// IPv4 address embedded in an IPv6 address by a transition mechanism.
+///
+/// Covers IPv4-mapped (`::ffff:a.b.c.d`), IPv4-translated (`::ffff:0:a.b.c.d`),
+/// deprecated IPv4-compatible (`::a.b.c.d`), NAT64 (`64:ff9b::/96`) and 6to4
+/// (`2002::/16`). Without this, `[64:ff9b::a9fe:a9fe]` reaches 169.254.169.254
+/// through a NAT64 gateway.
+pub(crate) fn embedded_ipv4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let s = v6.segments();
+    let from = |hi: u16, lo: u16| {
+        std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+    };
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return Some(v4);
+    }
+    match s {
+        [0, 0, 0, 0, 0xffff, 0, hi, lo] => Some(from(hi, lo)),
+        // ::/96 except :: and ::1, which are handled as IPv6.
+        [0, 0, 0, 0, 0, 0, hi, lo] if (hi, lo) > (0, 1) => Some(from(hi, lo)),
+        [0x0064, 0xff9b, 0, 0, 0, 0, hi, lo] => Some(from(hi, lo)),
+        [0x2002, hi, lo, ..] => Some(from(hi, lo)),
+        _ => None,
+    }
+}
+
 /// Comprehensive check for private, reserved, or otherwise unsafe IP addresses.
 pub(crate) fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
     match ip {
@@ -31,26 +55,25 @@ pub(crate) fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
                 || v4.is_broadcast()
                 || v4.is_documentation()
                 || v4.is_unspecified()
-                // 0.0.0.0/8 ("this host on this network"; some stacks route
-                // these addresses to local services).
+                // 0.0.0.0/8 ("this network"; 0.x.y.z reaches loopback on Linux)
                 || octets[0] == 0
                 // 100.64.0.0/10 (shared/CGNAT address space)
                 || (octets[0] == 100 && (octets[1] & 0b11000000) == 0b01000000)
+                // 192.0.0.0/24 (IETF protocol assignments; e.g. Oracle Cloud metadata 192.0.0.192)
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
                 // 198.18.0.0/15 (benchmarking range)
                 || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
-                // 192.0.0.0/24 (IETF protocol assignments)
-                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
                 // 192.88.99.0/24 (deprecated 6to4 relay anycast)
                 || (octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
                 // 240.0.0.0/4 (reserved, includes broadcast)
                 || octets[0] >= 240
         }
         IpAddr::V6(v6) => {
-            // Handle IPv4-mapped IPv6 addresses such as ::ffff:127.0.0.1 by
-            // delegating to the IPv4 checks. This prevents SSRF bypasses where
-            // an attacker uses IPv6 literal syntax to reach IPv4-internal hosts.
-            if let Some(mapped_v4) = v6.to_ipv4_mapped() {
-                return is_private_or_reserved_ip(IpAddr::V4(mapped_v4));
+            // Judge transition addresses by the IPv4 address they reach. This
+            // prevents SSRF bypasses where IPv6 literal syntax (mapped, NAT64,
+            // 6to4, ...) is used to reach IPv4-internal hosts.
+            if let Some(v4) = embedded_ipv4(v6) {
+                return is_private_or_reserved_ip(IpAddr::V4(v4));
             }
 
             let segments = v6.segments();
@@ -62,6 +85,14 @@ pub(crate) fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
             }
 
             if v6.is_unspecified() || v6.is_loopback() || v6.is_multicast() {
+                return true;
+            }
+            // 64:ff9b:1::/48 (local-use NAT64; embedded address is operator-defined)
+            if segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001 {
+                return true;
+            }
+            // 2001::/32 (Teredo; the embedded client address is obfuscated)
+            if segments[0] == 0x2001 && segments[1] == 0 {
                 return true;
             }
             // fe80::/10 (link-local)
@@ -246,6 +277,10 @@ pub(crate) async fn hardened_http_client(
         .port_or_known_default()
         .ok_or(HardenedUrlError::InvalidUrl)?;
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "URL and DNS answers were validated above and pinned below"
+    )]
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(policy.timeout)
@@ -304,7 +339,7 @@ pub(crate) async fn callback_http_client(url: &str) -> Option<(reqwest::Client, 
 
 /// Returns true only when every resolved address is safe and at least one address exists.
 /// An empty resolution list is rejected because `Iterator::all` vacuously returns true.
-fn callback_addresses_are_safe(addrs: &[SocketAddr]) -> bool {
+pub(crate) fn callback_addresses_are_safe(addrs: &[SocketAddr]) -> bool {
     if addrs.is_empty() {
         return false;
     }
@@ -544,6 +579,34 @@ mod tests {
             "192.168.1.1:443".parse::<SocketAddr>().unwrap(),
         ];
         assert!(!callback_addresses_are_safe(&addrs));
+    }
+
+    #[test]
+    fn transition_and_reserved_addresses_in_dns_results_are_rejected() {
+        for addr in [
+            "[64:ff9b::a9fe:a9fe]:443",  // NAT64 -> 169.254.169.254
+            "[2002:7f00:1::]:443",       // 6to4 -> 127.0.0.1
+            "[::7f00:1]:443",            // IPv4-compatible -> 127.0.0.1
+            "[::ffff:0:a00:1]:443",      // IPv4-translated -> 10.0.0.1
+            "[2001:0:4136:e378::1]:443", // Teredo
+            "0.1.2.3:443",
+            "192.0.0.192:443",
+            "240.0.0.1:443",
+        ] {
+            let addrs = vec![addr.parse::<SocketAddr>().unwrap()];
+            assert!(
+                !callback_addresses_are_safe(&addrs),
+                "{addr} must be rejected"
+            );
+        }
+        // Public addresses reached through NAT64/6to4 stay allowed.
+        for addr in ["[64:ff9b::101:101]:443", "[2002:101:101::]:443"] {
+            let addrs = vec![addr.parse::<SocketAddr>().unwrap()];
+            assert!(
+                callback_addresses_are_safe(&addrs),
+                "{addr} should be allowed"
+            );
+        }
     }
 
     #[test]

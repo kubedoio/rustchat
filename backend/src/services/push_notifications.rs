@@ -284,6 +284,10 @@ async fn send_via_push_proxy(
 
     let sig_input = format!("{}:{}:{}", timestamp, nonce, body_hash);
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "push proxy URL is operator-configured via env"
+    )]
     let client = reqwest::Client::new();
     let mut request = client
         .post(&url)
@@ -873,6 +877,7 @@ async fn send_fcm_message(
         config.project_id
     );
 
+    #[allow(clippy::disallowed_methods, reason = "fixed FCM API URL")]
     let client = reqwest::Client::new();
     let retry_config = outbound_retry_config();
     let response = send_reqwest_with_retry(

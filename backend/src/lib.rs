@@ -3,6 +3,10 @@
 //! This crate provides the core functionality for rustchat,
 //! a messaging platform built in Rust.
 
+// SSRF guardrail: bare reqwest clients are denied (see clippy.toml). Use
+// `services::outbound_http::guarded_client` for user-influenced URLs.
+#![deny(clippy::disallowed_methods)]
+
 pub mod api;
 pub mod auth;
 pub mod bootstrap;

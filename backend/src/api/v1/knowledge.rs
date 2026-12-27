@@ -701,6 +701,11 @@ async fn create_sync_source(
     Json(req): Json<CreateSyncSourceRequest>,
 ) -> ApiResult<(StatusCode, Json<KnowledgeSyncSource>)> {
     require_admin(&auth)?;
+    super::knowledge_sync::validate_sync_source_config(
+        Some(&req.source_type),
+        &req.config,
+        &super::knowledge_sync::rustshare_outbound_policy(&state)?,
+    )?;
     let team_id = resolve_user_team_id(&state.db, auth.user_id).await?;
 
     let repo = KnowledgeRepository::new(&state.db);
@@ -765,8 +770,18 @@ async fn update_sync_source(
     let team_id = resolve_user_team_id(&state.db, auth.user_id).await?;
 
     let repo = KnowledgeRepository::new(&state.db);
+    let existing = repo
+        .get_sync_source(id, team_id)
+        .await
+        .map_err(AppError::Database)?
+        .ok_or_else(|| AppError::NotFound("Sync source not found".to_string()))?;
 
     let config_encrypted = if let Some(config) = req.config {
+        super::knowledge_sync::validate_sync_source_config(
+            Some(&existing.source_type),
+            &config,
+            &super::knowledge_sync::rustshare_outbound_policy(&state)?,
+        )?;
         Some(encrypt_sync_config(&config, &state.config.encryption_key)?)
     } else {
         None
@@ -836,11 +851,12 @@ async fn trigger_sync(
         state.s3_client.clone(),
         state.config.s3_bucket.clone(),
         state.config.encryption_key.clone(),
+        super::knowledge_sync::rustshare_outbound_policy(&state)?,
     );
     let report = orchestrator
         .full_sync(&source, kb_id, auth.user_id)
         .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+        .map_err(|e| super::knowledge_sync::sync_error_response(id, e))?;
 
     Ok(Json(report))
 }

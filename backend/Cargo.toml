@@ -111,6 +111,12 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "coo
 tokio-test = "0.4"
 tokio-tungstenite = "0.24"
 
+# The outbound HTTP guardrail (clippy.toml `disallowed-methods`) is denied in
+# the library crate via `#![deny]` in src/lib.rs. Integration tests talk to a
+# local test server and build their own clients, so it is off elsewhere.
+[lints.clippy]
+disallowed_methods = "allow"
+
 [[bin]]
 name = "rustchat"
 path = "src/main.rs"

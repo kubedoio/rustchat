@@ -296,6 +296,10 @@ mod tests {
         }
     }
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test-only client for a local mock server"
+    )]
     fn local_connector(base_url: &str) -> HttpBuzzConnector {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())

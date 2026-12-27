@@ -333,3 +333,40 @@ fn test_buzz_integration_env_overrides() {
         std::env::remove_var(var);
     }
 }
+
+#[test]
+fn test_rustshare_trusted_hosts_env_override() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let var = "RUSTCHAT_INTEGRATIONS_RUSTSHARE_TRUSTED_HOSTS";
+    let base = || -> crate::config::Config {
+        serde_json::from_str(
+            r#"{"database_url":"postgres://x:x@localhost/x","jwt_secret":"s","encryption_key":"k"}"#,
+        )
+        .expect("minimal config")
+    };
+
+    std::env::remove_var(var);
+    let mut cfg = base();
+    cfg.apply_integrations_env_overrides().unwrap();
+    assert!(
+        cfg.integrations.rustshare.trusted_hosts.is_empty(),
+        "no internal hosts are trusted by default"
+    );
+
+    std::env::set_var(var, "rustshare:8080, files.internal");
+    let mut cfg = base();
+    cfg.apply_integrations_env_overrides().unwrap();
+    assert_eq!(
+        cfg.integrations.rustshare.trusted_hosts,
+        vec!["rustshare:8080".to_string(), "files.internal".to_string()]
+    );
+
+    std::env::set_var(var, "http://rustshare:8080");
+    let mut cfg = base();
+    assert!(
+        cfg.apply_integrations_env_overrides().is_err(),
+        "malformed trusted host entries fail at startup"
+    );
+
+    std::env::remove_var(var);
+}
