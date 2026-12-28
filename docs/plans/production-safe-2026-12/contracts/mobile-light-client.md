@@ -12,6 +12,12 @@ app.
   viewport / installed PWA, and (b) Mattermost-compatible mobile clients on the
   v4 API.
 - Both consume the same v4 endpoints and WebSocket events.
+- J7 push behavior in this contract remains the current E6/Mattermost-compatible
+  contract. The proposed native Lite push contract
+  ([`push-notification-contract.md`](../../rustchat-lite/push-notification-contract.md),
+  [ADR-012](../../../adr/ADR-012-native-mobile-push-notification-contract.md))
+  is outside E6 and not in force; #580/#581 must separately review and preserve
+  existing behavior before any migration.
 
 ## 2. Required journeys
 
