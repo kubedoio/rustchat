@@ -136,6 +136,7 @@ class PlatformTransportProbeTest {
         server.enqueue(
             MockResponse.Builder()
                 .webSocketUpgrade(object : WebSocketListener() {
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         webSocket.send("{\"event\":\"hello\"}")
                     }
