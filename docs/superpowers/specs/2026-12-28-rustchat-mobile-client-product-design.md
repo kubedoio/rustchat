@@ -58,10 +58,9 @@ The active server/account should remain visible without taking space from the co
 
 - Default displayed text to generic notification text such as “New RustChat activity”; expose message previews only through an explicit privacy setting.
 - Proposed push payload behavior: exclude message bodies by default and never put tokens, credentials, or authorization decisions in push payloads. The current [push guide](../../admin/push-notifications.md) documents message notifications with a preview of up to 100 characters plus sender/channel metadata. Changing that contract requires the #581 implementation and compatibility review; this proposal does not claim that the existing push proxy already provides the proposed behavior. Any opt-in preview mode needs a separately reviewed content-delivery path and updated contract/tests.
-- Use APNs/FCM for notification delivery only. Do not rely on silent push for guaranteed execution or use it to authorize access.
+- Use APNs/FCM for notification delivery only. Do not rely on silent push for guaranteed execution, use it to authorize access, or run periodic polling.
 - Resolve an opaque target only after authenticated app launch, against the configured server/account, and re-check current server authorization.
 - If a target is stale, revoked, malformed, or belongs to a different account/server, return safely to the inbox and explain why.
-- Do not depend on silent push for guaranteed execution and do not run periodic polling.
 
 ## 4. Architecture and trust boundaries
 
