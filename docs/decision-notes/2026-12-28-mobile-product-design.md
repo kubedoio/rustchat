@@ -7,10 +7,10 @@
 ## What was decided
 
 PR #681's proposed mobile client design is placed in the canonical Lite plan as
-[`docs/plans/rustchat-lite/product-design.md`](../plans/rustchat-lite/product-design.md)
+[`docs/plans/rustchat-lite/product-design.md`](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/product-design.md)
 rather than under `docs/superpowers/**` (RI-C06 analysis output). The review
 adds proposed [ADR-012](../adr/ADR-012-native-mobile-push-notification-contract.md)
-and [`push-notification-contract.md`](../plans/rustchat-lite/push-notification-contract.md)
+and [`push-notification-contract.md`](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/push-notification-contract.md)
 for the #580/#581 generic default, opaque non-authorizing notification target,
 and exclusion of message/sender/channel content and session credentials from
 native provider payloads/logs, while preserving existing E6/Mattermost push

@@ -4,10 +4,10 @@
 **Status:** Proposed
 **Risk tier:** architectural (protocol/security contract for native mobile notifications)
 **Related:** [ADR-011](./ADR-011-rustchat-lite-native-client.md),
-[product design](../plans/rustchat-lite/product-design.md),
-[proposed native push contract](../plans/rustchat-lite/push-notification-contract.md),
-[compatibility baseline](../plans/rustchat-lite/compatibility-baseline.md),
-[threat model](../plans/rustchat-lite/threat-model-masvs.md),
+[product design](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/product-design.md),
+[proposed native push contract](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/push-notification-contract.md),
+[compatibility baseline](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/compatibility-baseline.md),
+[threat model](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/threat-model-masvs.md),
 [existing push guide](../admin/push-notifications.md);
 [#580](https://github.com/kubedoio/rustchat/issues/580),
 [#581](https://github.com/kubedoio/rustchat/issues/581),
@@ -27,7 +27,7 @@ characters, and channel/post/sender/server metadata through the
 HMAC-authenticated push proxy to APNs/FCM. That behavior is useful for previews,
 but it exposes message content and social metadata to Apple/Google and lock
 screens. The current backend send path also logs a `token_prefix` (first 20
-characters of a device token), which the [threat model](../plans/rustchat-lite/threat-model-masvs.md)
+characters of a device token), which the [threat model](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/threat-model-masvs.md)
 records as a gap to remove/redact under #580/#582.
 
 RustChat Lite is a separate native client under ADR-011. Issue #580 calls for a
@@ -50,7 +50,7 @@ Mattermost-compatible notifications or deep links.
 ## Decision
 
 Propose a versioned native push contract on the existing push proxy, detailed in
-[`docs/plans/rustchat-lite/push-notification-contract.md`](../plans/rustchat-lite/push-notification-contract.md),
+[`docs/plans/rustchat-lite/push-notification-contract.md`](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/push-notification-contract.md),
 subject to #580 review:
 
 1. **Generic default.** Native Lite notifications default to generic displayed
