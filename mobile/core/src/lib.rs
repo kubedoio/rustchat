@@ -1,5 +1,7 @@
 //! Disposable G1 prototype types/validation (issue #574), not the #575 DTO set.
 //! Pure Rust, backend-independent. Pin: backend `v0.6.2` `9c818eb9621c9eff9f95ab01d9aaf511d9c4fecc`.
+#[cfg(feature = "transport-probe")]
+pub mod transport_probe;
 use serde::Deserialize;
 use serde_json::from_slice;
 
