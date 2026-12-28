@@ -3,6 +3,9 @@
 **Status:** Proposed (2026-12-16)
 **Backend baseline:** `fa17c4b5` (2026-12-16)
 **Related:** [ADR-011](../../adr/ADR-011-rustchat-lite-native-client.md),
+[product design](./product-design.md),
+[proposed native push contract](./push-notification-contract.md),
+[ADR-012](../../adr/ADR-012-native-mobile-push-notification-contract.md),
 [compatibility baseline](./compatibility-baseline.md),
 [benchmark protocol](./resource-benchmark-protocol.md)
 
@@ -29,9 +32,15 @@ switching.
 RustChat Lite provides TLS transport encryption and server-side session
 revocation, not end-to-end encryption. The RustChat server (and database,
 backups and search index), the operator, and push infrastructure can observe
-message content, attachment metadata and notification previews. Push payloads
-include title/body plus channel/post/server/sender fields. The UI/docs must not
-claim E2EE, secrecy from the server, or encrypted push.
+message content, attachment metadata and notification previews. **Current push
+behavior** includes title/body previews plus channel/post/server/sender fields;
+the [proposed native push contract](./push-notification-contract.md) (#580/#581,
+[ADR-012](../../adr/ADR-012-native-mobile-push-notification-contract.md))
+proposes a generic default with an opaque non-authorizing routing target and
+no message/sender/channel content or credentials in client-visible/provider
+payloads, while preserving existing E6/Mattermost-compatible clients until a
+reviewed migration. That proposed contract is not implemented yet. The UI/docs
+must not claim E2EE, secrecy from the server, or encrypted push.
 
 ## Threat actors and misuse cases
 
@@ -43,7 +52,7 @@ claim E2EE, secrecy from the server, or encrypted push.
 | Lost or stolen device | Device offline before revocation, local data readable, push preview visible on lock screen | Non-exportable/OS-protected secure storage keys; logout/logout-all and server session revoke; bounded in-memory history default, no persistent history/outbox; app data/attachment temp cleanup; push preview privacy option/generic mode where feasible; document limits until revocation reaches server |
 | Supply chain / update compromise | Malicious Rust crate, UniFFI/codegen, Gradle/Maven, SwiftPM/CocoaPods, Xcode toolchain, or remote update | Locked dependencies and toolchains, license/advisory scan, SBOM, minimal dependency count, pinned/reproducible binding generation, no dynamic code/plugins/remote updates, review of generated unsafe FFI boundary, signed release builds/provenance (#574/#575/#582) |
 | Diagnostics, logs, clipboard, screenshots, temp files | Crash/log token or message body, analytics leak, clipboard read, screenshot leakage, orphaned attachment cache | No analytics/telemetry SDK by default; structured logs exclude tokens/codes/message bodies; opt-in minimal diagnostics only; clipboard actions user-initiated; OS screenshot controls documented; temp attachment cache bounded and purged on logout/background expiry (#582) |
-| Push privacy / spoofing | Push proxy/APNs/FCM sees content; notification content on lock screen; forged notification deep link | HMAC-authenticated backend→proxy; session-bound device registration/detach on logout; device registration avoids token logs, but existing server push-send `token_prefix` (first 20 chars) logging (`backend/src/services/push_notifications.rs:128,401,468,478`) is a gap to remove/redact under #580/#582; no push secret logging; minimal payload fields; validate payload/deep link and fetch authoritative post from server; privacy disclosure and generic-preview option (#580/#581) |
+| Push privacy / spoofing | Push proxy/APNs/FCM sees content; notification content on lock screen; forged notification deep link | HMAC-authenticated backend→proxy; session-bound device registration/detach on logout; device registration avoids token logs, but existing server push-send `token_prefix` (first 20 chars) logging (`backend/src/services/push_notifications.rs:128,401,468,478`) is a gap to remove/redact under #580/#582; no push secret logging; implement the proposed [native push contract](./push-notification-contract.md) (generic text default, opaque non-authorizing target, no message/sender/channel content or session credentials in client-visible/APNs/FCM payloads; device token only as redacted backend→proxy infrastructure metadata) while preserving existing clients until reviewed migration; validate payload/deep link and fetch authoritative post from server; privacy disclosure (#580/#581) |
 
 ## MASVS v2 control mapping (proposed)
 
@@ -80,9 +89,12 @@ review evidence; #583 must record residual risks before beta.
   capture, or a user ignoring lock-screen preview settings can expose content.
 - Revocation depends on server reachability/cache timing from ADR-008; a device
   lost offline may retain local state until connectivity/revocation.
-- Push delivery traverses APNs/FCM and displays server-provided title/body
-  unless preview is restricted; notification deep links are validated but rely
-  on OS link routing.
+- Push delivery traverses APNs/FCM. Current/existing notifications display
+  server-provided title/body previews unless preview is restricted; the
+  proposed native contract defaults to generic text with an opaque routing
+  target once implemented (#580/#581), but provider-visible metadata still
+  traverses APNs/FCM and already-queued delivery cannot be recalled.
+  Notification deep links are validated but rely on OS link routing.
 - Third-party libraries/OS toolchains may have undisclosed vulnerabilities;
   mitigations are dependency minimization, locks, SBOM, advisory scans and
   independent review, not zero risk.

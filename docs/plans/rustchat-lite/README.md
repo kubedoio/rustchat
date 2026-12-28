@@ -25,6 +25,8 @@ audio/video voice (post-Lite separate ADR/build profile, #584).
 
 | Document | Purpose |
 |---|---|
+| [Product design (proposed)](./product-design.md) | Proposed native mobile product shape, UX, trust boundaries, scope by phase and design acceptance criteria; supplements ADR-011 and ratifies no architecture/API/push change |
+| [Proposed native push contract](./push-notification-contract.md) | Proposed versioned native notification payload/privacy contract for #580/#581; preserves existing E6/Mattermost push behavior and claims no current implementation |
 | [Compatibility baseline](./compatibility-baseline.md) | Pinned backend revision, J1–J10 route/event matrix, supported/partial/unsupported status, E6 gaps |
 | [Threat model and MASVS mapping](./threat-model-masvs.md) | Assets, trust boundaries, attackers, controls, residual risks and no-E2EE disclosure |
 | [Resource benchmark protocol](./resource-benchmark-protocol.md) | Named devices, measurement commands, provisional budgets, exception ADR process, no-polling verification |
@@ -65,6 +67,11 @@ G0 ratification amended E6 contract for the in-repo placement; E6/P4 and #419 sc
 - Completed for T01: docs-only ADR-011 (Accepted), this index, compatibility
   baseline, threat model/MASVS mapping and benchmark protocol.
 - G0 decision package prepared for maintainer review ([g0-decision-package.md](./g0-decision-package.md)); ADR-011 `Accepted` and G0 approved via ratification PR #660 on 2026-12-25.
-- Not started/not claimed: #574 prototype and measurements, #575+ code, budgets
-  validation, security review and
+- Proposed for maintainer review: [product design](./product-design.md) and
+  [ADR-012 native push notification contract](../../adr/ADR-012-native-mobile-push-notification-contract.md)
+  plus its [proposed contract](./push-notification-contract.md); these do not
+  ratify architecture/API/push changes or close G1+ gates.
+- Not started/not claimed: #574 prototype and measurements (beyond merged
+  disposable G1a–G1c shells, startup-marker tooling and the test-only Android
+  transport probe), #575+ code, budgets validation, security review and
   real-device qualification.
