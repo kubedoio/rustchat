@@ -13,6 +13,8 @@ allow = [
     "MIT",
     "MPL-2.0",
     "Unicode-3.0",
+    "ISC",
+    "BSD-3-Clause",
 ]
 confidence-threshold = 0.8
 
