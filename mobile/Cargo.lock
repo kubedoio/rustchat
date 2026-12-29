@@ -375,6 +375,7 @@ name = "rustchat-lite-core"
 version = "0.1.0"
 dependencies = [
  "rcgen",
+ "ring",
  "rustchat-lite-core",
  "rustls",
  "serde",
