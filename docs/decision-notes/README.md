@@ -49,6 +49,7 @@ and leave detailed review context in the PR body.
 - [2026-12-26 — G1 startup timing marker interpretation](./2026-12-26-g1-startup-markers.md)
 - [2026-12-28 — RustChat Lite product design and proposed push contract](./2026-12-28-mobile-product-design.md)
 - [2026-12-28 — G1 Rust HTTPS transport probe and WS frame codec](./2026-12-28-g1-rust-transport-probe.md)
+- [2026-12-29 — G1 Rust WSS transport probe](./2026-12-29-g1-rust-wss-probe.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a

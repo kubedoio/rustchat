@@ -133,3 +133,121 @@ pub fn fetch_me(t: Target<'_>, tok: &str, to: Duration) -> Result<LiteUser, Prob
     }
     LiteUser::from_json(&body).map_err(|_| BAD)
 }
+fn b64(data: &[u8]) -> String {
+    const A: &[u8; 65] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+    let enc = |c: &[u8]| {
+        let n = u32::from_be_bytes([0, c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)]);
+        let (p, a) = (c.len() * 6, [18, 12, 6, 0]);
+        a.map(|sh| A[[((n >> sh) & 63) as usize, 64][usize::from(p < 18 - sh)]] as char)
+    };
+    data.chunks(3).flat_map(enc).collect()
+}
+fn send_frame(tls: &mut TlsStream, op: u8, data: &[u8], d: Instant) -> Result<(), ProbeError> {
+    let mut mask = [0u8; 4];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut mask).map_err(|_| TR)?;
+    let (n, e) = (data.len(), (1 - usize::from(data.len() >= 126)) * 2);
+    let mut head = vec![0x80 | op, 0x80 | n.min(126) as u8];
+    head.extend_from_slice(&(n as u16).to_be_bytes()[e..]);
+    head.extend_from_slice(&mask);
+    head.extend((0..data.len()).map(|i| data[i] ^ mask[i % 4]));
+    tls.sock.set_write_timeout(Some(remain(d)?))?;
+    tls.write_all(&head)
+        .and(tls.flush())
+        .map_err(ProbeError::from)
+}
+type R<T> = Result<T, ProbeError>;
+fn read_frame(tls: &mut TlsStream, d: Instant) -> R<(u8, Vec<u8>)> {
+    let mut read = |buf: &mut [u8]| -> Result<(), ProbeError> {
+        for chunk in buf.chunks_mut(4096) {
+            tls.sock.set_read_timeout(Some(remain(d)?))?;
+            tls.read_exact(chunk)?;
+        }
+        Ok(())
+    };
+    let mut h = [0u8; 2];
+    read(&mut h)?;
+    let (op, b1) = (h[0] & 0x0F, h[1]);
+    ensure!(h[0] & 0xF0 == 0x80 && b1 & 0x80 == 0, BAD);
+    ensure!(matches!(op, 0x1 | 0x8 | 0x9 | 0xA), BAD);
+    let n7 = b1 & 0x7F;
+    ensure!(op == 0x1 || n7 <= 125, BAD);
+    let ext = usize::from(n7 == 126) * 2 + usize::from(n7 == 127) * 8;
+    let mut lbuf = [0u8; 8];
+    read(&mut lbuf[8 - ext..])?;
+    let n = u64::from_be_bytes(lbuf) | (u64::from(n7) * u64::from(ext == 0));
+    ensure!(n <= MAX_JSON_BYTES as u64, BAD);
+    ensure!((n7 != 126 || n >= 126) && (n7 != 127 || n >= 65536), BAD);
+    let mut body = vec![0u8; n as usize];
+    read(&mut body)?;
+    Ok((op, body))
+}
+pub fn probe_ws(t: Target<'_>, tok: &str, challenge: bool, to: Duration) -> R<WsEvent> {
+    let d = Instant::now().checked_add(to).ok_or(TO)?;
+    let mut tls = tls_connect(t, tok, d)?;
+    let mut nonce = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| TR)?;
+    let key = b64(&nonce);
+    let auth = format!("Authorization: Bearer {tok}\r\n").repeat(usize::from(!challenge));
+    let req = format!(
+        "GET /api/v4/websocket HTTP/1.1\r\nHost: {}:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n{auth}\r\n",
+        t.0, t.1
+    );
+    tls.sock.set_write_timeout(Some(remain(d)?))?;
+    tls.write_all(req.as_bytes())?;
+    tls.flush()?;
+    let (mut head, mut b) = (Vec::new(), [0u8; 1]);
+    while !head.ends_with(b"\r\n\r\n") {
+        ensure!(head.len() < 8192, BAD);
+        tls.sock.set_read_timeout(Some(remain(d)?))?;
+        tls.read_exact(&mut b)?;
+        head.push(b[0]);
+    }
+    let mut lines = std::str::from_utf8(&head).map_err(|_| BAD)?.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let (p, r) = first.split_once(' ').unwrap_or(("", ""));
+    let ok101 = r == "101" || r.starts_with("101 ");
+    ensure!(matches!(p, "HTTP/1.1" | "HTTP/1.0") && ok101, BAD);
+    let (mut up, mut conn, mut accept) = (None, false, None);
+    for l in lines.take_while(|l| !l.is_empty()) {
+        let (k, v) = l.split_once(':').ok_or(BAD)?;
+        ensure!(!k.eq_ignore_ascii_case("transfer-encoding"), BAD);
+        if k.eq_ignore_ascii_case("upgrade") {
+            ensure!(up.is_none(), BAD);
+            up = Some(v.trim().eq_ignore_ascii_case("websocket"));
+        } else if k.eq_ignore_ascii_case("connection") {
+            let mut parts = v.split(',');
+            conn |= parts.any(|s| s.trim().eq_ignore_ascii_case("upgrade"));
+        } else if k.eq_ignore_ascii_case("sec-websocket-accept") {
+            ensure!(accept.is_none(), BAD);
+            accept = Some(v.trim());
+        }
+    }
+    let digest_in = [key.as_bytes(), b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"].concat();
+    let dg = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &digest_in);
+    let expect = b64(dg.as_ref());
+    ensure!(
+        up == Some(true) && conn && accept == Some(expect.as_str()),
+        BAD
+    );
+    if challenge {
+        send_frame(&mut tls, 0x1, challenge_frame(tok, 7).as_bytes(), d)?;
+    }
+    loop {
+        remain(d)?;
+        let (op, body) = read_frame(&mut tls, d)?;
+        match op {
+            0x9 => send_frame(&mut tls, 0xA, &body, d)?,
+            0xA => {}
+            0x8 => {
+                let _ = send_frame(&mut tls, 0x8, &[], d);
+                return Err(BAD);
+            }
+            _ => {
+                let ev = classify_frame(std::str::from_utf8(&body).map_err(|_| BAD)?);
+                if matches!(ev, WsEvent::Hello | WsEvent::AuthFail) {
+                    return Ok(ev);
+                }
+            }
+        }
+    }
+}
