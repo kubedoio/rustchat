@@ -190,7 +190,9 @@ fn rej_job(code: u8, tail: Vec<u8>) -> Job {
             _ => b,
         };
         tls.write_all(&[r.as_bytes(), &tail].concat()).ok();
-        if code == 6 {
+        if code == 0 {
+            cli_read(tls); // drain client challenge so close sends FIN, not RST on unread bytes
+        } else if code == 6 {
             cli_read(tls);
             assert_eq!(cli_read(tls).0, 0x8);
         }
