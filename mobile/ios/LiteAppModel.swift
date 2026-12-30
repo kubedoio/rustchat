@@ -98,10 +98,12 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
     }
     private func handleWsEvents(_ events: [WsEventRecord]) async {
         guard let m = msg else { return }
+        let gen = workspaceGen
         for ev in events { if let p = ev.post { m.applyIncomingPost(p) } }
         // Backend buffers hub events only on connected sockets; `initial_load` after hello/replay is the
         // reconnect snapshot hint (ADR-009), so reload channels/unread/open page authoritatively over HTTP.
-        if events.contains(where: { $0.eventName == "initial_load" }) { try? await refreshSnapshotOnMain(expectedGen: workspaceGen) }
+        if events.contains(where: { $0.eventName == "initial_load" }) { try? await refreshSnapshotOnMain(expectedGen: gen) }
+        guard gen == workspaceGen, msg === m else { return }
         if let ch = activeChannelId { messages = m.snapshotMessages(channelId: ch) }
     }
     private func refreshSnapshotOnMain(expectedGen: Int) async throws {
