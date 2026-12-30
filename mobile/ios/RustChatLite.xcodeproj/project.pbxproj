@@ -18,6 +18,8 @@
 		B10000000000000000000021 /* LiteHTTPClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000021 /* LiteHTTPClientTests.swift */; };
 		A10000000000000000000031 /* SessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000031 /* SessionController.swift */; };
 		B10000000000000000000031 /* SessionControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000031 /* SessionControllerTests.swift */; };
+		A10000000000000000000033 /* PkceSessionClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033 /* PkceSessionClient.swift */; };
+		B10000000000000000000033 /* PkceSessionClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000033 /* PkceSessionClientTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +38,8 @@
 		B20000000000000000000021 /* LiteHTTPClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteHTTPClientTests.swift; sourceTree = "<group>"; };
 		A20000000000000000000031 /* SessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionController.swift; sourceTree = "<group>"; };
 		B20000000000000000000031 /* SessionControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionControllerTests.swift; sourceTree = "<group>"; };
+		A20000000000000000000033 /* PkceSessionClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PkceSessionClient.swift; sourceTree = "<group>"; };
+		B20000000000000000000033 /* PkceSessionClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PkceSessionClientTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -59,6 +63,7 @@
 			A20000000000000000000002 /* rustchat_lite_ffi.swift */,
 			A20000000000000000000004 /* Info.plist */,
 			A20000000000000000000031 /* SessionController.swift */,
+			A20000000000000000000033 /* PkceSessionClient.swift */,
 		); path = .; sourceTree = "<group>"; };
 		B40000000000000000000001 /* RustChatLiteTests */ = {isa = PBXGroup; children = (
 			B20000000000000000000001 /* NormalizeIdFfiTests.swift */,
@@ -67,6 +72,7 @@
 			B20000000000000000000003 /* BackendTransportProbeTests.swift */,
 			B20000000000000000000004 /* ProtocolFfiSmokeTests.swift */,
 			B20000000000000000000031 /* SessionControllerTests.swift */,
+			B20000000000000000000033 /* PkceSessionClientTests.swift */,
 		); path = RustChatLiteTests; sourceTree = "<group>"; };
 		A40000000000000000000003 /* Frameworks */ = {isa = PBXGroup; children = (
 			A20000000000000000000003 /* RustChatLiteFFI.xcframework */,
@@ -108,6 +114,7 @@
 					A10000000000000000000011 /* SessionKeychainStore.swift in Sources */,
 			A10000000000000000000002 /* rustchat_lite_ffi.swift in Sources */,
 			A10000000000000000000031 /* SessionController.swift in Sources */,
+			A10000000000000000000033 /* PkceSessionClient.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		B30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			B10000000000000000000001 /* NormalizeIdFfiTests.swift in Sources */,
@@ -116,6 +123,7 @@
 			B10000000000000000000002 /* BackendTransportProbeTests.swift in Sources */,
 			B10000000000000000000004 /* ProtocolFfiSmokeTests.swift in Sources */,
 			B10000000000000000000031 /* SessionControllerTests.swift in Sources */,
+			B10000000000000000000033 /* PkceSessionClientTests.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
