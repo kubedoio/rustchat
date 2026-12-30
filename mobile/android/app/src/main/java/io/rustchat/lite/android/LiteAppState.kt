@@ -13,6 +13,31 @@ import uniffi.rustchat_lite_ffi.FfiSessionMachine
 import uniffi.rustchat_lite_ffi.FfiSyncEngine
 import uniffi.rustchat_lite_ffi.WsEventRecord
 import uniffi.rustchat_lite_ffi.canonicalServerOrigin
+import uniffi.rustchat_lite_ffi.normalizeId
+
+internal fun dmPeerUserId(ch: ChannelRecord, selfUserId: String): String? {
+    if (ch.channelType != "D") return null
+    val self = runCatching { normalizeId(selfUserId) }.getOrNull()
+    val raw = ch.name.trim()
+    val parts = when {
+        raw.contains("__") -> raw.split("__")
+        raw.startsWith("dm_") -> raw.removePrefix("dm_").split("_")
+        else -> listOf(raw)
+    }
+    if (parts.any { it.isBlank() }) return null
+    val ids = parts.map { runCatching { normalizeId(it) }.getOrNull() ?: return null }
+    return ids.firstOrNull { it != self } ?: (if (self == null && ids.size == 1) ids[0] else null)
+}
+
+internal fun presenceLabel(status: String): String = when (status) {
+    "online" -> "Online"
+    "away" -> "Away"
+    "dnd" -> "Do not disturb"
+    "offline" -> "Offline"
+    else -> displayText(status).replace('\n', ' ').replace('\t', ' ').trim().take(32).ifBlank { "Unknown" }
+}
+
+internal fun presenceDescription(status: String): String = "Presence: ${displayText(status).take(32)}"
 // Synchronous HTTP methods block (callers use Dispatchers.IO); callbacks/snapshot loads check `!closed && msg === m`.
 internal class LiteAppState(
     appContext: Context,
@@ -28,6 +53,8 @@ internal class LiteAppState(
     var offlineNotice by mutableStateOf<String?>(null); var offline by mutableStateOf(false); var hasOfflineSavedSession by mutableStateOf(false)
     var ssoInFlight by mutableStateOf(false); var activeChannelName by mutableStateOf(""); var hasMore by mutableStateOf(false)
     var channels by mutableStateOf<List<ChannelRecord>>(emptyList()); var unreadByChannel by mutableStateOf<Map<String, Int>>(emptyMap()); var messages by mutableStateOf<List<MessageItem>>(emptyList())
+    var presenceByUser by mutableStateOf<Map<String, String>>(emptyMap()); var mentionsByChannel by mutableStateOf<Map<String, Int>>(emptyMap())
+    var teamMentionsByTeam by mutableStateOf<Map<String, Long>>(emptyMap()); var teamMentionTotal by mutableStateOf(0); var activeDmPeerId by mutableStateOf<String?>(null)
     @Volatile var activeChannelId: String? = null
     private val lock = Any()
     @Volatile internal var msg: MessagingController? = null; private set
@@ -60,7 +87,12 @@ internal class LiteAppState(
                 for (e in events) {
                     if (e.kind == "posted" || e.kind == "post_edited" || e.kind == "post_deleted") e.post?.let { p -> if (!closed && msg === m) { m.applyIncomingPost(p); if (activeChannelId == p.channelId) messages = m.snapshotMessages(p.channelId) } }
                     if (e.kind == "posted") e.post?.let { p -> if (!closed && msg === m && p.channelId != activeChannelId && p.userId != currentUserId) synchronized(lock) { unreadByChannel = unreadByChannel + (p.channelId to ((unreadByChannel[p.channelId] ?: 0) + 1)) } }
-                    if (e.kind == "channel_viewed") e.channelId?.let { cid -> if (!closed && msg === m && (e.userId == null || e.userId == currentUserId)) synchronized(lock) { unreadByChannel = unreadByChannel - cid } }
+                    if (e.kind == "channel_viewed") e.channelId?.let { cid -> if (!closed && msg === m && (e.userId == null || e.userId == currentUserId)) { m.clearChannelMention(cid); synchronized(lock) { if (!closed && msg === m) { unreadByChannel = unreadByChannel - cid; mentionsByChannel = mentionsByChannel - cid } } } }
+                    if (e.kind == "status_change") e.userId?.let { uid -> e.status?.let { s -> if (!closed && msg === m && m.applyStatusUpdate(uid, s)) synchronized(lock) { if (!closed && msg === m) presenceByUser = m.snapshotPresence() } } }
+                    if (e.kind == "post_unread") e.channelId?.let { cid ->
+                        val counts = if (!closed && msg === m) m.applyPostUnread(cid, e.msgCount, e.mentionCount) else null
+                        if (counts != null) synchronized(lock) { if (!closed && msg === m) { mentionsByChannel = m.snapshotMentions(); unreadByChannel = (unreadByChannel - cid) + (if (counts.first > 0) mapOf(cid to counts.first) else emptyMap()) } }
+                    }
                 }
             }
             override fun onAuthRequired() = handleRemoteSessionEnded(m)
@@ -72,7 +104,7 @@ internal class LiteAppState(
             val list = try { if (!closed && msg === m) m.listChannels() else null } catch (_: Exception) { null }
             if (!closed && msg === m) {
                 if (ch != null && page != null && activeChannelId == ch) { messages = m.snapshotMessages(ch); hasMore = m.hasMore(ch) }
-                if (list != null) channels = list
+                if (list != null) { channels = list; refreshUnreadAndPresence(m, list) }
             }
         }, allowInsecureLocal)
         val prev: ForegroundWsSync?
@@ -80,6 +112,7 @@ internal class LiteAppState(
             if (closed) prev = b else {
                 prev = bridge; bridge = b; msg = m; activeChannelId = null; currentUserId = userId
                 username = name; serverInput = origin; channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap()
+                presenceByUser = emptyMap(); mentionsByChannel = emptyMap(); teamMentionsByTeam = emptyMap(); teamMentionTotal = 0; activeDmPeerId = null
                 offline = false; offlineNotice = null; statusBanner = null; hasOfflineSavedSession = false; ssoInFlight = false; screen = "channels"
             }
         }
@@ -88,15 +121,48 @@ internal class LiteAppState(
         if (fg == false) b.setForeground(false) else if (fg == true) b.startForeground(); if (fg != null) loadChannels()
     }
     fun loadChannels() { val m = msg ?: return
-        try { val list = m.listChannels(); if (!closed && msg === m) { channels = list; offline = false; statusBanner = null } }
+        try { val list = m.listChannels(); if (!closed && msg === m) { channels = list; offline = false; statusBanner = null; refreshUnreadAndPresence(m, list) } }
         catch (e: MessagingException) { msgFailure(m, e, "Channels load failed: ${e.kind}") }
         catch (_: Exception) { if (!closed && msg === m) statusBanner = "Channels load failed" } }
+    // Best-effort status/mention fetch: failures leave prior values and never fail channel loads. Caller runs on Dispatchers.IO.
+    private fun refreshUnreadAndPresence(m: MessagingController, list: List<ChannelRecord>) {
+        try {
+            val tm = m.fetchTeamUnreads()
+            val cm = m.fetchChannelMentions(list.map { it.teamId })
+            if (!closed && msg === m) {
+                teamMentionsByTeam = tm; teamMentionTotal = tm.values.fold(0L) { acc, v -> (acc + v).coerceAtMost(MessagingController.MAX_COUNT.toLong()) }.toInt()
+                mentionsByChannel = cm.filterValues { it.mentionCount > 0 }.mapValues { it.value.mentionCount }
+                if (cm.isNotEmpty()) unreadByChannel = (unreadByChannel + cm.mapValues { it.value.msgCount }).filterValues { it > 0 }.entries.take(MessagingController.MAX_TRACKED_CHANNELS).associate { it.key to it.value }
+            }
+        } catch (e: MessagingException) { if (e.kind == "unauthorized") { msgFailure(m, e, ""); return } }
+          catch (_: Exception) {}
+        try {
+            val senders = activeChannelId?.let { m.snapshotMessages(it).map { p -> p.senderId } }.orEmpty()
+            val ids = (list.mapNotNull { dmPeerUserId(it, currentUserId) } + senders).distinct().take(MessagingController.MAX_STATUS_BATCH)
+            m.fetchStatuses(ids)
+            if (!closed && msg === m) presenceByUser = m.snapshotPresence()
+        } catch (e: MessagingException) { if (e.kind == "unauthorized") msgFailure(m, e, "") }
+          catch (_: Exception) {}
+    }
     fun openChannel(ch: ChannelRecord) {
-        val m = msg ?: return; activeChannelId = ch.id; activeChannelName = ch.displayName.ifBlank { ch.name }
+        val m = msg ?: return; activeChannelId = ch.id; activeChannelName = displayText(ch.displayName.ifBlank { ch.name }); activeDmPeerId = dmPeerUserId(ch, currentUserId)
         try {
             val page = m.loadChannelPage(ch.id, null, 60)
-            if (!closed && msg === m && activeChannelId == ch.id) { messages = page; hasMore = m.hasMore(ch.id); screen = "messages"; offline = false; statusBanner = null; synchronized(lock) { unreadByChannel = unreadByChannel - ch.id } }
+            if (!closed && msg === m && activeChannelId == ch.id) {
+                messages = page; hasMore = m.hasMore(ch.id); screen = "messages"; offline = false; statusBanner = null
+                m.clearChannelMention(ch.id)
+                synchronized(lock) { unreadByChannel = unreadByChannel - ch.id; mentionsByChannel = mentionsByChannel - ch.id }
+            }
             try { m.markViewed(ch.id, ch.teamId) } catch (_: Exception) {}
+            if (ch.teamId.isNotBlank()) try {
+                val tm = m.fetchTeamUnreads()
+                if (!closed && msg === m) { teamMentionsByTeam = tm; teamMentionTotal = tm.values.fold(0L) { acc, v -> (acc + v).coerceAtMost(MessagingController.MAX_COUNT.toLong()) }.toInt() }
+            } catch (_: Exception) {}
+            try {
+                val ids = (listOfNotNull(activeDmPeerId) + page.map { it.senderId }).distinct().take(MessagingController.MAX_STATUS_BATCH)
+                m.fetchStatuses(ids)
+                if (!closed && msg === m && activeChannelId == ch.id) presenceByUser = m.snapshotPresence()
+            } catch (e: MessagingException) { if (e.kind == "unauthorized") msgFailure(m, e, "") } catch (_: Exception) {}
         } catch (e: MessagingException) { msgFailure(m, e, "Messages load failed: ${e.kind}") }
           catch (_: Exception) { if (!closed && msg === m && activeChannelId == ch.id) statusBanner = "Messages load failed" }
     }
@@ -117,7 +183,7 @@ internal class LiteAppState(
         if (!item.id.startsWith("pending:")) try { m.editMessage(item.id, newText) } catch (e: Exception) { msgFailure(m, e, "Edit failed") }; if (!closed && msg === m && activeChannelId == item.channelId) messages = m.snapshotMessages(item.channelId) }
     fun delete(item: MessageItem) { val m = msg ?: return
         if (!item.id.startsWith("pending:")) try { m.deleteMessage(item.id) } catch (e: Exception) { msgFailure(m, e, "Delete failed") }; if (!closed && msg === m && activeChannelId == item.channelId) messages = m.snapshotMessages(item.channelId) }
-    fun backToChannels() { if (!closed) { screen = "channels"; loadChannels() } }
+    fun backToChannels() { if (!closed) { screen = "channels"; activeDmPeerId = null; loadChannels() } }
     fun logout() {
         synchronized(lock) { if (busy || closed) return; busy = true }
         try {
@@ -127,7 +193,9 @@ internal class LiteAppState(
             synchronized(lock) {
                 if (closed) return
                 activeChannelId = null; hasOfflineSavedSession = false; ssoInFlight = false; offline = false; currentUserId = ""
-                channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap(); screen = "login"; statusBanner = null; offlineNotice =
+                channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap()
+                presenceByUser = emptyMap(); mentionsByChannel = emptyMap(); teamMentionsByTeam = emptyMap(); teamMentionTotal = 0; activeDmPeerId = null
+                screen = "login"; statusBanner = null; offlineNotice =
                     if (res.serverRevocationConfirmed) null else "Signed out locally — server session could not be revoked (offline or unreachable)."
             }
         } finally { busy = false }
@@ -136,7 +204,9 @@ internal class LiteAppState(
         val b: ForegroundWsSync?; synchronized(lock) {
             if (screen == "login" || closed || (expected != null && msg !== expected)) return
             b = bridge; bridge = null; msg = null; activeChannelId = null; currentUserId = ""; hasOfflineSavedSession = false
-            channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap(); offline = false; offlineNotice = null; ssoInFlight = false
+            channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap()
+            presenceByUser = emptyMap(); mentionsByChannel = emptyMap(); teamMentionsByTeam = emptyMap(); teamMentionTotal = 0; activeDmPeerId = null
+            offline = false; offlineNotice = null; ssoInFlight = false
             screen = "login"; statusBanner = "Session ended or revoked — please sign in again."
         }
         try { auth.onHttpUnauthorized() } catch (_: Exception) {}

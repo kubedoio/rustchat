@@ -32,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -83,17 +85,29 @@ internal fun LiteRootApp(state: LiteAppState) {
             state.statusBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Channels — ${state.username}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (state.teamMentionTotal > 0) Text(
+                    "@${state.teamMentionTotal}",
+                    modifier = Modifier.testTag("team-mentions-badge").padding(horizontal = 4.dp).semantics { contentDescription = "${state.teamMentionTotal} mentions in teams" },
+                )
                 Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod.testTag("logout-button")) { Text("Sign out") }
             }
             ChannelListScreen(
                 channels = state.channels, unreadByChannel = state.unreadByChannel,
                 onSelect = { ch -> runIo { state.openChannel(ch) } }, modifier = Modifier.weight(1f),
+                mentionsByChannel = state.mentionsByChannel, presenceByUser = state.presenceByUser, selfUserId = state.currentUserId,
             )
         }
         "messages" -> Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { runIo { state.backToChannels() } }, modifier = touchMod.testTag("back-button")) { Text("Back") }
-                Text(state.activeChannelName, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(state.activeChannelName, style = MaterialTheme.typography.titleMedium)
+                    val peerStatus = state.activeDmPeerId?.let { state.presenceByUser[it] }
+                    if (peerStatus != null) Text(
+                        presenceLabel(peerStatus), style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("header-presence").semantics { contentDescription = presenceDescription(peerStatus) },
+                    )
+                }
                 Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod.testTag("logout-button")) { Text("Sign out") }
             }
             MessagesScreen(
@@ -102,7 +116,7 @@ internal fun LiteRootApp(state: LiteAppState) {
                 onSend = { val t = composer; composer = ""; runIo { state.send(t) } },
                 onLoadOlder = { runIo { state.loadOlder() } }, onRetry = { runIo { state.retry(it) } },
                 onEdit = { m, t -> runIo { state.edit(m, t) } }, onDelete = { runIo { state.delete(it) } },
-                modifier = Modifier.weight(1f), selfUserId = state.currentUserId,
+                modifier = Modifier.weight(1f), selfUserId = state.currentUserId, presenceByUser = state.presenceByUser,
             )
         }
         else -> Column(

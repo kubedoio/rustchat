@@ -36,22 +36,36 @@ internal fun ChannelListScreen(
     unreadByChannel: Map<String, Int> = emptyMap(),
     onSelect: (ChannelRecord) -> Unit,
     modifier: Modifier = Modifier,
+    mentionsByChannel: Map<String, Int> = emptyMap(),
+    presenceByUser: Map<String, String> = emptyMap(),
+    selfUserId: String = "",
 ) {
     LazyColumn(modifier = modifier.testTag("channel-list")) {
         items(channels, key = { it.id }) { ch ->
-            val label = ch.displayName.ifBlank { ch.name }
+            val label = displayText(ch.displayName.ifBlank { ch.name })
             Row(
-                modifier = Modifier.fillMaxWidth()
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clickable { onSelect(ch) }
-                    .testTag("channel-row-${ch.id}")
-                    .semantics { contentDescription = "Channel $label" }
+                modifier = Modifier.fillMaxWidth().sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                val peerStatus = dmPeerUserId(ch, selfUserId)?.let { presenceByUser[it] }
+                Column(
+                    modifier = Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clickable { onSelect(ch) }.testTag("channel-row-${ch.id}")
+                        .semantics { contentDescription = "Channel $label" },
+                ) {
+                    Text(text = label, style = MaterialTheme.typography.titleMedium)
+                }
+                if (peerStatus != null) {
+                    Text(
+                        text = presenceLabel(peerStatus), style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("presence-${ch.id}").semantics { contentDescription = presenceDescription(peerStatus) },
+                    )
+                }
                 val unread = unreadByChannel[ch.id] ?: 0
-                if (unread > 0) Text("($unread)", modifier = Modifier.testTag("unread-${ch.id}"))
+                val mentions = mentionsByChannel[ch.id] ?: 0
+                if (unread > 0) Text("($unread)", modifier = Modifier.testTag("unread-${ch.id}").semantics { contentDescription = "$unread unread messages" })
+                if (mentions > 0) Text("@$mentions", modifier = Modifier.testTag("mention-${ch.id}").padding(start = 8.dp).semantics { contentDescription = "$mentions mentions" })
             }
         }
     }
@@ -72,6 +86,7 @@ internal fun MessagesScreen(
     onDelete: (MessageItem) -> Unit = {},
     modifier: Modifier = Modifier,
     selfUserId: String = "",
+    presenceByUser: Map<String, String> = emptyMap(),
 ) {
     Column(modifier = modifier.fillMaxSize().imePadding()) {
         if (offline) Text("Offline — messages may be delayed", modifier = Modifier.testTag("offline-banner"))
@@ -86,7 +101,14 @@ internal fun MessagesScreen(
         LazyColumn(modifier = Modifier.weight(1f).testTag("message-list")) {
             items(messages, key = { it.id }) { m ->
                 Column(Modifier.fillMaxWidth().testTag("message-${m.id}").padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    Text(text = m.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("message-text-${m.id}"))
+                    Text(text = displayText(m.text), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("message-text-${m.id}"))
+                    val senderStatus = if (m.senderId != selfUserId) presenceByUser[m.senderId] else null
+                    if (senderStatus != null) {
+                        Text(
+                            text = presenceLabel(senderStatus), style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.testTag("sender-presence-${m.id}").semantics { contentDescription = presenceDescription(senderStatus) },
+                        )
+                    }
                     if (m.sendState == "sending") Text("Sending…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("sending-${m.id}"))
                     if (m.sendState == "sent" && (selfUserId.isEmpty() || m.senderId == selfUserId)) {
                         var editing by remember(m.id) { mutableStateOf(false) }
