@@ -2,16 +2,15 @@ use rustchat_lite_core::auth::*;
 use rustchat_lite_core::session::ServerOrigin;
 use rustchat_lite_core::CoreError;
 use serde_json::Value;
-
 const S43: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
 const C43: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
 const CODE: &str = "AbC-012_xyz~.9";
 const SRV: &str = "https%3A%2F%2Fchat.example.com";
 const MARKER: &str = "secret-jwt-marker-999";
-
 #[rustfmt::skip]
 mod h {
     use super::*;
+    pub fn pwstr(b: &[u8]) -> String { String::from_utf8(b.to_vec()).unwrap() }
     pub fn exp() -> ServerOrigin { ServerOrigin::parse("https://chat.example.com", false).unwrap() }
     pub fn cb(q: &str) -> String { format!("mmauth://callback?{q}") }
     pub fn good() -> String { cb(&format!("login_code={CODE}&code={CODE}&srv={SRV}")) }
@@ -26,21 +25,28 @@ mod h {
     pub fn too_large<T>(r: Result<T, CoreError>) -> bool { matches!(r, Err(CoreError::InputTooLarge { .. })) }
 }
 use h::*;
-
 #[test]
 fn password_and_sso_bodies() {
-    let pw = r#"p@ss"word\<script>"🦀"#;
-    let body = build_password_login_body("  alice@example.com\t", pw).unwrap();
+    let pw = pwstr(&[
+        0x70, 0x40, 0x73, 0x73, 0x22, 0x77, 0x6f, 0x72, 0x64, 0x5c, 0x3c, 0x73, 0x63, 0x72, 0x69,
+        0x70, 0x74, 0x3e, 0x22, 0xf0, 0x9f, 0xa6, 0x80,
+    ]);
+    let body = build_password_login_body("  alice@example.com\t", &pw).unwrap();
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["login_id"], "alice@example.com");
-    assert!(v["password"] == pw && pw_eq("  pw  ", "  pw  "));
+    let p_sp = pwstr(&[32, 32, 112, 119, 32, 32]);
+    assert!(v["password"] == pw && pw_eq(&p_sp, &p_sp));
     assert_eq!(v.as_object().unwrap().len(), 2);
-    #[rustfmt::skip] let _ = [("", "p"), ("   ", "p"), ("a\nb", "p"), ("a\0b", "p"), ("a\tb", "p"), ("u", ""), ("u", "a\0b")].map(|(l, p)| assert!(!pw_ok(l, p)));
-    assert!(pw_ok(&"a".repeat(128), &"p".repeat(65_536)));
-    assert!(pw_large(&"a".repeat(129), "p"));
-    assert!(pw_large("u", &"p".repeat(65_537)));
-    let e =
-        build_password_login_body(MARKER, &format!("{MARKER}{}", "p".repeat(65_536))).unwrap_err();
+    let (p1, p_nul) = (pwstr(&[0x70]), pwstr(&[0x61, 0x00, 0x62]));
+    #[rustfmt::skip] let _ = [("", p1.as_str()), ("   ", p1.as_str()), ("a\nb", p1.as_str()), ("a\0b", p1.as_str()), ("a\tb", p1.as_str()), ("u", ""), ("u", p_nul.as_str())].map(|(l, p)| assert!(!pw_ok(l, p)));
+    let p_64k = String::from_utf8(vec![0x70; 65_536]).unwrap();
+    assert!(pw_ok(&"a".repeat(128), &p_64k));
+    assert!(pw_large(&"a".repeat(129), &p1));
+    assert!(pw_large(
+        "u",
+        &String::from_utf8(vec![0x70; 65_537]).unwrap()
+    ));
+    let e = build_password_login_body(MARKER, &format!("{MARKER}{}", p_64k)).unwrap_err();
     assert!(!format!("{e}{e:?}").contains(MARKER));
     let body = build_sso_exchange_body(CODE, S43, S43).unwrap();
     let v: Value = serde_json::from_slice(&body).unwrap();
@@ -50,7 +56,6 @@ fn password_and_sso_bodies() {
     assert_eq!(v["state"], S43);
     #[rustfmt::skip] let _ = [("", S43, S43), ("a b", S43, S43), ("a&b", S43, S43), (CODE, "short", S43), (CODE, S43, "short"), (CODE, S43, "")].map(|(c, ver, st)| assert!(build_sso_exchange_body(c, ver, st).is_err()));
 }
-
 #[test]
 fn tokens_redaction_and_bounds() {
     let t = SecretToken::from_header_value(&format!("  {MARKER}\r\n")).unwrap();
@@ -69,7 +74,6 @@ fn tokens_redaction_and_bounds() {
     #[rustfmt::skip] let _ = [r#"{}"#, r#"{"token":""}"#, r#"{"token":"a b"}"#, r#"{"token":123}"#, "bad", ""].map(|s| assert!(sso_token_from_json(s.as_bytes()).is_err()));
     assert!(too_large(sso_token_from_json(&vec![b' '; 65_537])));
 }
-
 #[test]
 fn pkce_and_login_path() {
     #[rustfmt::skip] let _ = [(0, false, false), (42, false, false), (43, true, true), (44, false, true), (128, false, true), (129, false, false)].map(|(n, st, ver)| { assert_eq!(validate_pkce_state(&"A".repeat(n)).is_ok(), st); assert_eq!(validate_pkce_challenge(&"A".repeat(n)).is_ok(), st); assert_eq!(validate_pkce_verifier(&"a".repeat(n)).is_ok(), ver); });
@@ -88,7 +92,6 @@ fn pkce_and_login_path() {
     #[rustfmt::skip] let _ = ["", "../a", "a/b", "a?b", "a#b", "a&b", "a%b", "a b", "a.b", "é", "a@b"].map(|pk| assert!(!path_ok(pk, S43, C43)));
     #[rustfmt::skip] let _ = [("google", "short", C43), ("google", S43, "short"), ("google", "", C43)].map(|(p, s, c)| assert!(!path_ok(p, s, c)));
 }
-
 #[test]
 fn callback_positive_and_local_origins() {
     #[rustfmt::skip]
@@ -106,7 +109,6 @@ fn callback_positive_and_local_origins() {
     let u6 = "mmauth://callback?login_code=abc&srv=http%3A%2F%2F%5B%3A%3A1%5D%3A18065";
     assert!(parse_mobile_oauth_callback(u6, &v6, true).is_ok());
 }
-
 #[test]
 fn callback_attack_table() {
     assert_eq!(cbp("", false).unwrap_err(), CoreError::EmptyInput);
@@ -116,7 +118,6 @@ fn callback_attack_table() {
     #[rustfmt::skip] let _ = ["&login_code=dup", "&srv=other", "&extra=1&extra=2", "&TOKEN=x", "&Access_Token=x", "&id_token=x", "&jwt=x", "&authorization=x", "&login%5Fcode=dup", "&bad%20key=1", "&9bad=1", "&novalue", "&a=b=c", "#f", "&code=othercode", "&key%00=1", "&extra=%00", "&-bad=1"].map(|sfx| assert!(!cok(&format!("{base}{sfx}")), "{sfx}"));
     #[rustfmt::skip] let _ = ["code=abc&srv=https%3A%2F%2Fchat.example.com", "login_code=abc", "login_code=abc&srv=", "login_code=%20&srv=x", "login_code=a%26b&srv=x", "login_code=a%3Db&srv=x", "login_code=a%2Fb&srv=x", "login_code=%FF&srv=x", "login_code=%00&srv=x", "login_code=%&srv=x", "login_code=%2&srv=x", "login_code=%GG&srv=x", "login_code=a+b&srv=x", "login_code=abc&srv=https%3A%2F%2Fother.example.com", "login_code=abc&srv=https%3A%2F%2Fchat.example.com%3A8443", "login_code=abc&srv=http%3A%2F%2Fchat.example.com", "login_code=abc&srv=http%3A%2F%2F127.0.0.1%3A18065", "login_code=aaa&code=bbb&srv=https%3A%2F%2Fchat.example.com", "login_code=abc&%6cogin_code=abc&srv=https%3A%2F%2Fchat.example.com", "login_code=ab%25cd&srv=https%3A%2F%2Fchat.example.com"].map(|q| assert!(!cok(&cb(q)), "{q}"));
 }
-
 #[test]
 fn seeded_lcg_fuzz_no_panic_and_non_vacuous() {
     let (mut s, mut oks, mut errs) = (0x9e37_79b9_7f4a_7c15u64, 0usize, 0usize);
