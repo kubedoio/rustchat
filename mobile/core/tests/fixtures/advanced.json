@@ -1,0 +1,450 @@
+{
+  "ids": {
+    "root": "iddhcze66pfjdc5mhxme55mwnr",
+    "reply1": "mqq17n8adtbq9p15jfstm1zkua",
+    "reply2": "7istacxyk78c5nqepe8kdhowwo",
+    "file1": "8be1fbnostgmmc7ebqmoabdbfe",
+    "channel": "huoo8q3h13ntfy8shhtm5amtwo",
+    "user1": "q5ozsccp1jyotk5sg8izac69cc",
+    "user2": "6ri3pmiusb8wfk44gpicmqb9oc",
+    "team": "b1698bmuqtr9jbi58mo5u1y4ao"
+  },
+  "thread": {
+    "id": "iddhcze66pfjdc5mhxme55mwnr",
+    "reply_count": 2,
+    "last_reply_at": 1700000005000,
+    "last_viewed_at": 1700000001000,
+    "participants": [
+      {
+        "id": "6ri3pmiusb8wfk44gpicmqb9oc",
+        "create_at": 1700000000000,
+        "update_at": 1700000000000,
+        "delete_at": 0,
+        "username": "bob_dev",
+        "first_name": "",
+        "last_name": "",
+        "nickname": "Mobile User",
+        "email": "",
+        "email_verified": false,
+        "auth_service": "",
+        "roles": "system_user",
+        "locale": "en",
+        "notify_props": {},
+        "props": {},
+        "last_password_update": 0,
+        "last_picture_update": 0,
+        "failed_attempts": 0,
+        "mfa_active": false,
+        "timezone": {
+          "automaticTimezone": "UTC",
+          "manualTimezone": "UTC",
+          "useAutomaticTimezone": "true"
+        }
+      }
+    ],
+    "post": {
+      "id": "iddhcze66pfjdc5mhxme55mwnr",
+      "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+      "user_id": "q5ozsccp1jyotk5sg8izac69cc",
+      "message": "Root message",
+      "create_at": 1700000000000
+    },
+    "unread_replies": 2,
+    "unread_mentions": 1,
+    "is_following": true
+  },
+  "thread_list_response": {
+    "threads": [
+      {
+        "id": "iddhcze66pfjdc5mhxme55mwnr",
+        "reply_count": 2,
+        "last_reply_at": 1700000005000,
+        "last_viewed_at": 1700000001000,
+        "participants": [
+          {
+            "id": "6ri3pmiusb8wfk44gpicmqb9oc",
+            "create_at": 1700000000000,
+            "update_at": 1700000000000,
+            "delete_at": 0,
+            "username": "bob_dev",
+            "first_name": "",
+            "last_name": "",
+            "nickname": "Mobile User",
+            "email": "",
+            "email_verified": false,
+            "auth_service": "",
+            "roles": "system_user",
+            "locale": "en",
+            "notify_props": {},
+            "props": {},
+            "last_password_update": 0,
+            "last_picture_update": 0,
+            "failed_attempts": 0,
+            "mfa_active": false,
+            "timezone": {
+              "automaticTimezone": "UTC",
+              "manualTimezone": "UTC",
+              "useAutomaticTimezone": "true"
+            }
+          }
+        ],
+        "post": {
+          "id": "iddhcze66pfjdc5mhxme55mwnr",
+          "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+          "user_id": "q5ozsccp1jyotk5sg8izac69cc",
+          "message": "Root message",
+          "create_at": 1700000000000
+        },
+        "unread_replies": 2,
+        "unread_mentions": 1,
+        "is_following": true
+      }
+    ],
+    "total": 1,
+    "total_unread_threads": 1,
+    "total_unread_mentions": 1
+  },
+  "thread_posts_page1": {
+    "order": [
+      "iddhcze66pfjdc5mhxme55mwnr",
+      "mqq17n8adtbq9p15jfstm1zkua"
+    ],
+    "posts": {
+      "iddhcze66pfjdc5mhxme55mwnr": {
+        "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+        "create_at": 1700000000000,
+        "delete_at": 0,
+        "edit_at": 1798588475455,
+        "edit_history": [
+          {
+            "message": "ws fixture post 7480181b",
+            "timestamp": 1798588475434
+          }
+        ],
+        "file_ids": [
+          "8be1fbnostgmmc7ebqmoabdbfe"
+        ],
+        "hashtags": "",
+        "id": "iddhcze66pfjdc5mhxme55mwnr",
+        "is_bot": false,
+        "is_pinned": false,
+        "message": "Root message",
+        "original_id": "",
+        "pending_post_id": "",
+        "props": {
+          "edit_history": [
+            {
+              "message": "ws fixture post 7480181b",
+              "timestamp": 1798588475434
+            }
+          ]
+        },
+        "root_id": "",
+        "type": "",
+        "update_at": 1700000000000,
+        "user_id": "q5ozsccp1jyotk5sg8izac69cc"
+      },
+      "mqq17n8adtbq9p15jfstm1zkua": {
+        "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+        "create_at": 1700000001000,
+        "delete_at": 0,
+        "edit_at": 1798588475455,
+        "edit_history": [
+          {
+            "message": "ws fixture post 7480181b",
+            "timestamp": 1798588475434
+          }
+        ],
+        "file_ids": [],
+        "hashtags": "",
+        "id": "mqq17n8adtbq9p15jfstm1zkua",
+        "is_bot": false,
+        "is_pinned": false,
+        "message": "First reply",
+        "original_id": "",
+        "pending_post_id": "",
+        "props": {
+          "edit_history": [
+            {
+              "message": "ws fixture post 7480181b",
+              "timestamp": 1798588475434
+            }
+          ]
+        },
+        "root_id": "iddhcze66pfjdc5mhxme55mwnr",
+        "type": "",
+        "update_at": 1700000001000,
+        "user_id": "6ri3pmiusb8wfk44gpicmqb9oc"
+      }
+    },
+    "next_cursor": "mqq17n8adtbq9p15jfstm1zkua"
+  },
+  "thread_posts_page2_dedup": {
+    "order": [
+      "iddhcze66pfjdc5mhxme55mwnr",
+      "mqq17n8adtbq9p15jfstm1zkua",
+      "mqq17n8adtbq9p15jfstm1zkua",
+      "7istacxyk78c5nqepe8kdhowwo"
+    ],
+    "posts": {
+      "iddhcze66pfjdc5mhxme55mwnr": {
+        "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+        "create_at": 1700000000000,
+        "delete_at": 0,
+        "edit_at": 1798588475455,
+        "edit_history": [
+          {
+            "message": "ws fixture post 7480181b",
+            "timestamp": 1798588475434
+          }
+        ],
+        "file_ids": [
+          "8be1fbnostgmmc7ebqmoabdbfe"
+        ],
+        "hashtags": "",
+        "id": "iddhcze66pfjdc5mhxme55mwnr",
+        "is_bot": false,
+        "is_pinned": false,
+        "message": "Root message",
+        "original_id": "",
+        "pending_post_id": "",
+        "props": {
+          "edit_history": [
+            {
+              "message": "ws fixture post 7480181b",
+              "timestamp": 1798588475434
+            }
+          ]
+        },
+        "root_id": "",
+        "type": "",
+        "update_at": 1700000000000,
+        "user_id": "q5ozsccp1jyotk5sg8izac69cc"
+      },
+      "mqq17n8adtbq9p15jfstm1zkua": {
+        "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+        "create_at": 1700000001000,
+        "delete_at": 0,
+        "edit_at": 1798588475455,
+        "edit_history": [
+          {
+            "message": "ws fixture post 7480181b",
+            "timestamp": 1798588475434
+          }
+        ],
+        "file_ids": [],
+        "hashtags": "",
+        "id": "mqq17n8adtbq9p15jfstm1zkua",
+        "is_bot": false,
+        "is_pinned": false,
+        "message": "First reply",
+        "original_id": "",
+        "pending_post_id": "",
+        "props": {
+          "edit_history": [
+            {
+              "message": "ws fixture post 7480181b",
+              "timestamp": 1798588475434
+            }
+          ]
+        },
+        "root_id": "iddhcze66pfjdc5mhxme55mwnr",
+        "type": "",
+        "update_at": 1700000001000,
+        "user_id": "6ri3pmiusb8wfk44gpicmqb9oc"
+      },
+      "7istacxyk78c5nqepe8kdhowwo": {
+        "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+        "create_at": 1700000005000,
+        "delete_at": 0,
+        "edit_at": 1798588475455,
+        "edit_history": [
+          {
+            "message": "ws fixture post 7480181b",
+            "timestamp": 1798588475434
+          }
+        ],
+        "file_ids": [],
+        "hashtags": "",
+        "id": "7istacxyk78c5nqepe8kdhowwo",
+        "is_bot": false,
+        "is_pinned": false,
+        "message": "Second reply",
+        "original_id": "",
+        "pending_post_id": "",
+        "props": {
+          "edit_history": [
+            {
+              "message": "ws fixture post 7480181b",
+              "timestamp": 1798588475434
+            }
+          ]
+        },
+        "root_id": "iddhcze66pfjdc5mhxme55mwnr",
+        "type": "",
+        "update_at": 1700000005000,
+        "user_id": "q5ozsccp1jyotk5sg8izac69cc"
+      }
+    },
+    "next_cursor": null
+  },
+  "search_response": {
+    "order": [
+      "8g4sbzu8w7dmtm8endyrfotefw",
+      "bna1zgxoubn87bhxtphm41i7gy"
+    ],
+    "posts": {
+      "8g4sbzu8w7dmtm8endyrfotefw": {
+        "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+        "create_at": 1700000010000,
+        "delete_at": 0,
+        "edit_at": 1798588475455,
+        "edit_history": [
+          {
+            "message": "ws fixture post 7480181b",
+            "timestamp": 1798588475434
+          }
+        ],
+        "file_ids": [],
+        "hashtags": "",
+        "id": "8g4sbzu8w7dmtm8endyrfotefw",
+        "is_bot": false,
+        "is_pinned": false,
+        "message": "search hit alpha",
+        "original_id": "",
+        "pending_post_id": "",
+        "props": {
+          "edit_history": [
+            {
+              "message": "ws fixture post 7480181b",
+              "timestamp": 1798588475434
+            }
+          ]
+        },
+        "root_id": "",
+        "type": "",
+        "update_at": 1700000010000,
+        "user_id": "6ri3pmiusb8wfk44gpicmqb9oc"
+      },
+      "bna1zgxoubn87bhxtphm41i7gy": {
+        "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+        "create_at": 1700000009000,
+        "delete_at": 0,
+        "edit_at": 1798588475455,
+        "edit_history": [
+          {
+            "message": "ws fixture post 7480181b",
+            "timestamp": 1798588475434
+          }
+        ],
+        "file_ids": [],
+        "hashtags": "",
+        "id": "bna1zgxoubn87bhxtphm41i7gy",
+        "is_bot": false,
+        "is_pinned": false,
+        "message": "search hit beta",
+        "original_id": "",
+        "pending_post_id": "",
+        "props": {
+          "edit_history": [
+            {
+              "message": "ws fixture post 7480181b",
+              "timestamp": 1798588475434
+            }
+          ]
+        },
+        "root_id": "",
+        "type": "",
+        "update_at": 1700000009000,
+        "user_id": "q5ozsccp1jyotk5sg8izac69cc"
+      }
+    },
+    "matches": {
+      "8g4sbzu8w7dmtm8endyrfotefw": [],
+      "bna1zgxoubn87bhxtphm41i7gy": []
+    },
+    "next_post_id": "",
+    "prev_post_id": ""
+  },
+  "reaction": {
+    "user_id": "6ri3pmiusb8wfk44gpicmqb9oc",
+    "post_id": "iddhcze66pfjdc5mhxme55mwnr",
+    "emoji_name": "thumbsup",
+    "create_at": 1700000000000,
+    "update_at": 1700000000000,
+    "delete_at": 0,
+    "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+    "remote_id": ""
+  },
+  "reaction_list": [
+    {
+      "user_id": "6ri3pmiusb8wfk44gpicmqb9oc",
+      "post_id": "iddhcze66pfjdc5mhxme55mwnr",
+      "emoji_name": "thumbsup",
+      "create_at": 1700000000000,
+      "update_at": 1700000000000,
+      "delete_at": 0,
+      "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+      "remote_id": ""
+    }
+  ],
+  "status_ok": {
+    "status": "OK"
+  },
+  "status_response": {
+    "user_id": "q5ozsccp1jyotk5sg8izac69cc",
+    "status": "away",
+    "manual": true,
+    "last_activity_at": 1700000000000,
+    "text": null,
+    "emoji": null
+  },
+  "file_info": {
+    "id": "8be1fbnostgmmc7ebqmoabdbfe",
+    "user_id": "q5ozsccp1jyotk5sg8izac69cc",
+    "post_id": "",
+    "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+    "create_at": 1700000000000,
+    "update_at": 1700000000000,
+    "delete_at": 0,
+    "name": "image.png",
+    "extension": "png",
+    "size": 12345,
+    "mime_type": "image/png",
+    "width": 2,
+    "height": 3,
+    "has_preview_image": true
+  },
+  "file_upload_response": {
+    "file_infos": [
+      {
+        "id": "8be1fbnostgmmc7ebqmoabdbfe",
+        "user_id": "q5ozsccp1jyotk5sg8izac69cc",
+        "post_id": "",
+        "channel_id": "huoo8q3h13ntfy8shhtm5amtwo",
+        "create_at": 1700000000000,
+        "update_at": 1700000000000,
+        "delete_at": 0,
+        "name": "image.png",
+        "extension": "png",
+        "size": 12345,
+        "mime_type": "image/png",
+        "width": 2,
+        "height": 3,
+        "has_preview_image": true
+      }
+    ],
+    "client_ids": [
+      "c-123"
+    ]
+  },
+  "config_advanced": {
+    "Version": "9.5.0",
+    "EnableFile": "true",
+    "EnableMobileFileUpload": "true",
+    "EnableMobileFileDownload": "false",
+    "EnableUserStatuses": "true",
+    "EnableEmojiPicker": "true",
+    "MaxReactionsPerPost": "50"
+  }
+}

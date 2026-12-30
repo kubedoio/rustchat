@@ -12,7 +12,7 @@ macro_rules! rec {
 
 rec! {
     ChannelRecord { id: String, team_id: String, channel_type: String, display_name: String, name: String, header: String, purpose: String, last_post_at: i64 },
-    PostRecord { id: String, channel_id: String, user_id: String, root_id: String, message: String, post_type: String, create_at: i64, update_at: i64, delete_at: i64, is_pinned: bool },
+    PostRecord { id: String, channel_id: String, user_id: String, root_id: String, message: String, post_type: String, create_at: i64, update_at: i64, delete_at: i64, is_pinned: bool, file_ids: Vec<String> },
     PostPageRecord { order: Vec<String>, posts: Vec<PostRecord>, oldest_post_id: Option<String>, newest_post_id: Option<String> },
     TeamRecord { id: String, name: String, display_name: String, team_type: String },
     TeamUnreadRecord { team_id: String, msg_count: i64, mention_count: i64 },
@@ -39,7 +39,7 @@ macro_rules! conv {
 }
 
 conv!(Channel => ChannelRecord { id, team_id, channel_type, display_name, name, header, purpose, last_post_at });
-conv!(Post => PostRecord { id, channel_id, user_id, root_id, message, post_type, create_at, update_at, delete_at, is_pinned });
+conv!(Post => PostRecord { id, channel_id, user_id, root_id, message, post_type, create_at, update_at, delete_at, is_pinned, file_ids });
 conv!(Team => TeamRecord { id, name, display_name, team_type });
 conv!(TeamUnread => TeamUnreadRecord { team_id, msg_count, mention_count });
 conv!(UserStatus => UserStatusRecord { user_id, status, manual, last_activity_at });
