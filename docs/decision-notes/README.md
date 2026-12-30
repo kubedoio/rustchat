@@ -56,6 +56,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — #575 bounded WebSocket event parsing](./2026-12-30-g575-ws-events.md)
 - [2026-12-30 — #575 REST DTOs and pagination bounds](./2026-12-30-g575-rest-models.md)
 - [2026-12-30 — #575 session origin, namespace, and state machine](./2026-12-30-g575-session-iface.md)
+- [2026-12-30 — #575 sync/reconnect/dedup engine and send idempotency](./2026-12-30-g575-sync-iface.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a
