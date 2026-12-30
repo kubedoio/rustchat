@@ -52,6 +52,7 @@ and leave detailed review context in the PR body.
 - [2026-12-29 — G1 Rust WSS transport probe](./2026-12-29-g1-rust-wss-probe.md)
 - [2026-12-29 — #575 v4 protocol DTOs and bounds](./2026-12-29-g575-protocol-dtos.md)
 - [2026-12-30 — G1 transport disposition for native messaging](./2026-12-30-g1-transport-disposition.md)
+- [2026-12-30 — #575 capabilities and HTTP errors](./2026-12-30-g575-capabilities-errors.md)
 - [2026-12-30 — #575 session origin, namespace, and state machine](./2026-12-30-g575-session-iface.md)
 - [2026-12-30 — #576 iOS Keychain session storage](./2026-12-30-g576-ios-keychain.md)
 
