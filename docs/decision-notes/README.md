@@ -63,6 +63,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — Android Keystore-backed secure session storage](./2026-12-30-g576-android-keystore.md)
 - [2026-12-30 — #576 pure-Rust auth and mobile OAuth core helpers](./2026-12-30-g576-auth-core.md)
 - [2026-12-30 — #576 UniFFI auth FFI exports](./2026-12-30-g576-auth-ffi.md)
+- [2026-12-30 — #576 bounded redirect-refusing iOS HTTP transport](./2026-12-30-g576-ios-http.md)
 - [2026-12-30 — #576 iOS Keychain session storage](./2026-12-30-g576-ios-keychain.md)
 
 The directory currently holds one historical artifact retained for continuity:
