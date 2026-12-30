@@ -70,6 +70,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — #577 Android native messaging screens](./2026-12-30-g577-messaging-ui.md)
 - [2026-12-30 — #578 Android foreground WebSocket sync bridge](./2026-12-30-g578-ws-bridge.md)
 - [2026-12-30 — Android app state holder](./2026-12-30-g-android-app-state.md)
+- [2026-12-30 — Android MainActivity real app shell](./2026-12-30-g-android-main-activity.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a

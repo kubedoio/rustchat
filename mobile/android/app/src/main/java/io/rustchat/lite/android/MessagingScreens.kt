@@ -15,6 +15,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -64,7 +68,10 @@ internal fun MessagesScreen(
     onSend: () -> Unit,
     onLoadOlder: () -> Unit,
     onRetry: (MessageItem) -> Unit,
+    onEdit: (MessageItem, String) -> Unit = { _, _ -> },
+    onDelete: (MessageItem) -> Unit = {},
     modifier: Modifier = Modifier,
+    selfUserId: String = "",
 ) {
     Column(modifier = modifier.fillMaxSize().imePadding()) {
         if (offline) Text("Offline — messages may be delayed", modifier = Modifier.testTag("offline-banner"))
@@ -81,6 +88,18 @@ internal fun MessagesScreen(
                 Column(Modifier.fillMaxWidth().testTag("message-${m.id}").padding(horizontal = 12.dp, vertical = 4.dp)) {
                     Text(text = m.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("message-text-${m.id}"))
                     if (m.sendState == "sending") Text("Sending…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("sending-${m.id}"))
+                    if (m.sendState == "sent" && (selfUserId.isEmpty() || m.senderId == selfUserId)) {
+                        var editing by remember(m.id) { mutableStateOf(false) }
+                        var draft by remember(m.id, m.text) { mutableStateOf(m.text) }
+                        Row {
+                            Button(onClick = { editing = !editing }, modifier = Modifier.testTag("edit-${m.id}").sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Edit message" }) { Text("Edit") }
+                            Button(onClick = { onDelete(m) }, modifier = Modifier.testTag("delete-${m.id}").sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Delete message" }) { Text("Delete") }
+                        }
+                        if (editing) Row {
+                            OutlinedTextField(value = draft, onValueChange = { draft = it }, modifier = Modifier.weight(1f).testTag("edit-input-${m.id}"))
+                            Button(onClick = { if (draft.isNotBlank()) { onEdit(m, draft); editing = false } }, modifier = Modifier.testTag("save-edit-${m.id}").sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Save edited message" }) { Text("Save") }
+                        }
+                    }
                     if (m.sendState == "failed") {
                         Text("Not sent — tap retry", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("failed-${m.id}"))
                         Button(
