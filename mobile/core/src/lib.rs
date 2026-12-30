@@ -1,6 +1,7 @@
 //! Pure Rust G1 prototype types (#574) and #575 protocol DTOs (slice 1), backend-independent.
 //! Pin: backend `v0.6.2` `9c818eb9621c9eff9f95ab01d9aaf511d9c4fecc`.
 pub mod capabilities;
+pub mod events;
 pub mod models;
 pub mod protocol;
 pub mod session;
