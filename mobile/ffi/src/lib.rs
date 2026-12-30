@@ -3,6 +3,7 @@
 //! `Vec<u8>`, UniFFI records, flat `FfiError`); no borrowed pointers or manual lifetime
 //! sharing. UniFFI 0.33 macro glue handles unsafe buffer conversions; `core` pre-validates
 //! lengths/chars before parsing and returns typed errors, never panicking on bad input.
+pub mod auth_ffi;
 use rustchat_lite_core::{CoreError, LiteUser, PostDraft};
 pub mod protocol_ffi;
 pub mod session_sync_ffi;
