@@ -69,6 +69,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — #576 iOS PKCE session client](./2026-12-30-g576-ios-pkce-session-client.md)
 - [2026-12-30 — #577 iOS bounded messaging session](./2026-12-30-g577-ios-messaging.md)
 - [2026-12-30 — iOS foreground WSS sync bridge](./2026-12-30-g578-ios-ws-bridge.md)
+- [2026-12-30 — iOS app state model](./2026-12-30-g577-ios-app-model.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a
