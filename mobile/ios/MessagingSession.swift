@@ -104,6 +104,19 @@ func oldestCursor(channelId: String) -> String? { locked { cursors[(try? normali
         catch { let f = fetchError(error); setError(f.kind); throw f }; try checkOk(r)
         guard let u = try? parseTeamUnread(bytes: r.body) else { setError("malformed_response"); throw MessagingFailure(kind: "malformed_response") }
         locked { teamUnreadMap[tid] = u.msgCount; lastError = nil }; return u }
+    func fetchStatuses(userIds: [String]) async throws -> [UserStatusRecord] {
+        let tok = try token()
+        var ids: [String] = []
+        for raw in userIds {
+            guard let id = try? normalizeId(id: raw), !ids.contains(id) else { continue }
+            ids.append(id); if ids.count == 100 { break }
+        }
+        guard !ids.isEmpty else { return [] }
+        let body = try JSONSerialization.data(withJSONObject: ["user_ids": ids]), r: HTTPReply
+        do { r = try await transport.post("\(base)/api/v4/users/status/ids", token: tok, body: body, maxBytes: 1024 * 1024) }
+        catch { let f = fetchError(error); setError(f.kind); throw f }; try checkOk(r)
+        guard let list = try? parseStatusList(bytes: r.body) else { setError("malformed_response"); throw MessagingFailure(kind: "malformed_response") }
+        setError(nil); return list }
     func sendMessage(channelId: String, text: String) async throws -> String {
         let tok = try token()
         guard let draft = try? buildPostDraft(channelId: channelId, message: text, rootId: "") else { setError("invalid_input"); throw MessagingFailure(kind: "invalid_input") }

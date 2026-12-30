@@ -80,5 +80,28 @@ fn swift_and_kotlin_bindings_are_reproducible_and_complete() {
         assert!(text.contains("LiteUserRecord"));
         assert!(text.contains("PostDraftRecord"));
         assert!(text.contains("parseUser"));
+        for symbol in [
+            "ThreadPostsPageRecord",
+            "parseThreadPostsPage",
+            "buildReplyBody",
+            "SearchPostsPageRecord",
+            "parseSearchPostsPage",
+            "ReactionRecord",
+            "removeReactionPath",
+            "buildStatusBody",
+            "mergeProfileNotifyProps",
+            "buildProfileNotifyPropsPatch",
+            "mergeChannelNotifyProps",
+            "ValidatedAttachmentRecord",
+            "validateAttachment",
+            "parseFileUploadResponse",
+            "previewDecodePlan",
+            "filePreviewPolicy",
+            "AdvancedCapabilityFlagsRecord",
+            "parseAdvancedCapabilities",
+            "isUnsupportedApiError",
+        ] {
+            assert!(text.contains(symbol), "{ext} missing {symbol}");
+        }
     }
 }

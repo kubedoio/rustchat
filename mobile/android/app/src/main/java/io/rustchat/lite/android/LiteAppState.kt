@@ -7,15 +7,41 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.Closeable
+import java.util.UUID
 import uniffi.rustchat_lite_ffi.ChannelRecord
 import uniffi.rustchat_lite_ffi.FfiException
 import uniffi.rustchat_lite_ffi.FfiSessionMachine
 import uniffi.rustchat_lite_ffi.FfiSyncEngine
 import uniffi.rustchat_lite_ffi.WsEventRecord
 import uniffi.rustchat_lite_ffi.canonicalServerOrigin
+import uniffi.rustchat_lite_ffi.normalizeId
+
+internal fun dmPeerUserId(ch: ChannelRecord, selfUserId: String): String? {
+    if (ch.channelType != "D") return null
+    val self = runCatching { normalizeId(selfUserId) }.getOrNull()
+    val raw = ch.name.trim()
+    val parts = when {
+        raw.contains("__") -> raw.split("__")
+        raw.startsWith("dm_") -> raw.removePrefix("dm_").split("_")
+        else -> listOf(raw)
+    }
+    if (parts.any { it.isBlank() }) return null
+    val ids = parts.map { runCatching { normalizeId(it) }.getOrNull() ?: return null }
+    return ids.firstOrNull { it != self } ?: (if (self == null && ids.size == 1) ids[0] else null)
+}
+
+internal fun presenceLabel(status: String): String = when (status) {
+    "online" -> "Online"
+    "away" -> "Away"
+    "dnd" -> "Do not disturb"
+    "offline" -> "Offline"
+    else -> displayText(status).replace('\n', ' ').replace('\t', ' ').trim().take(32).ifBlank { "Unknown" }
+}
+
+internal fun presenceDescription(status: String): String = "Presence: ${displayText(status).take(32)}"
 // Synchronous HTTP methods block (callers use Dispatchers.IO); callbacks/snapshot loads check `!closed && msg === m`.
 internal class LiteAppState(
-    appContext: Context,
+    private val appContext: Context,
     private val machine: FfiSessionMachine = FfiSessionMachine(),
     private val allowInsecureLocal: Boolean = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0,
     private val store: SecureSessionStore = SecureSessionStore(appContext),
@@ -28,9 +54,15 @@ internal class LiteAppState(
     var offlineNotice by mutableStateOf<String?>(null); var offline by mutableStateOf(false); var hasOfflineSavedSession by mutableStateOf(false)
     var ssoInFlight by mutableStateOf(false); var activeChannelName by mutableStateOf(""); var hasMore by mutableStateOf(false)
     var channels by mutableStateOf<List<ChannelRecord>>(emptyList()); var unreadByChannel by mutableStateOf<Map<String, Int>>(emptyMap()); var messages by mutableStateOf<List<MessageItem>>(emptyList())
+    var presenceByUser by mutableStateOf<Map<String, String>>(emptyMap()); var mentionsByChannel by mutableStateOf<Map<String, Int>>(emptyMap())
+    var teamMentionsByTeam by mutableStateOf<Map<String, Long>>(emptyMap()); var teamMentionTotal by mutableStateOf(0); var activeDmPeerId by mutableStateOf<String?>(null)
     @Volatile var activeChannelId: String? = null
     private val lock = Any()
+    private var unreadEpoch = 0L
+    private var pendingFileSendKey: String? = null
+    private var pendingFileSendSignature: String? = null
     @Volatile internal var msg: MessagingController? = null; private set
+    var advanced by mutableStateOf<AdvancedMessagingController?>(null); private set
     @Volatile private var bridge: ForegroundWsSync? = null
     @Volatile private var closed = false
     private var foreground = true; private var ssoThread: Thread? = null
@@ -60,7 +92,12 @@ internal class LiteAppState(
                 for (e in events) {
                     if (e.kind == "posted" || e.kind == "post_edited" || e.kind == "post_deleted") e.post?.let { p -> if (!closed && msg === m) { m.applyIncomingPost(p); if (activeChannelId == p.channelId) messages = m.snapshotMessages(p.channelId) } }
                     if (e.kind == "posted") e.post?.let { p -> if (!closed && msg === m && p.channelId != activeChannelId && p.userId != currentUserId) synchronized(lock) { unreadByChannel = unreadByChannel + (p.channelId to ((unreadByChannel[p.channelId] ?: 0) + 1)) } }
-                    if (e.kind == "channel_viewed") e.channelId?.let { cid -> if (!closed && msg === m && (e.userId == null || e.userId == currentUserId)) synchronized(lock) { unreadByChannel = unreadByChannel - cid } }
+                    if (e.kind == "channel_viewed") e.channelId?.let { cid -> if (!closed && msg === m && (e.userId == null || e.userId == currentUserId)) { m.clearChannelMention(cid); synchronized(lock) { if (!closed && msg === m) { unreadByChannel = unreadByChannel - cid; mentionsByChannel = mentionsByChannel - cid } } } }
+                    if (e.kind == "status_change") e.userId?.let { uid -> e.status?.let { s -> if (!closed && msg === m && m.applyStatusUpdate(uid, s)) synchronized(lock) { if (!closed && msg === m) presenceByUser = m.snapshotPresence() } } }
+                    if (e.kind == "post_unread") e.channelId?.let { cid ->
+                        val counts = if (!closed && msg === m) m.applyPostUnread(cid, e.msgCount, e.mentionCount) else null
+                        if (counts != null) synchronized(lock) { if (!closed && msg === m) { mentionsByChannel = m.snapshotMentions(); unreadByChannel = (unreadByChannel - cid) + (if (counts.first > 0) mapOf(cid to counts.first) else emptyMap()) } }
+                    }
                 }
             }
             override fun onAuthRequired() = handleRemoteSessionEnded(m)
@@ -72,31 +109,84 @@ internal class LiteAppState(
             val list = try { if (!closed && msg === m) m.listChannels() else null } catch (_: Exception) { null }
             if (!closed && msg === m) {
                 if (ch != null && page != null && activeChannelId == ch) { messages = m.snapshotMessages(ch); hasMore = m.hasMore(ch) }
-                if (list != null) channels = list
+                if (list != null) { channels = list; refreshUnreadAndPresence(m, list) }
             }
         }, allowInsecureLocal)
+        val adv = AdvancedMessagingController(appContext.cacheDir, origin, { store.load(storageKey)?.token }, userId, allowInsecureLocal)
         val prev: ForegroundWsSync?
+        val prevAdv: AdvancedMessagingController?
         synchronized(lock) {
-            if (closed) prev = b else {
-                prev = bridge; bridge = b; msg = m; activeChannelId = null; currentUserId = userId
+            if (closed) { prev = b; prevAdv = null } else {
+                unreadEpoch++
+                prev = bridge; prevAdv = advanced; bridge = b; msg = m; advanced = adv; activeChannelId = null; currentUserId = userId
+                pendingFileSendKey = null; pendingFileSendSignature = null
                 username = name; serverInput = origin; channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap()
+                presenceByUser = emptyMap(); mentionsByChannel = emptyMap(); teamMentionsByTeam = emptyMap(); teamMentionTotal = 0; activeDmPeerId = null
                 offline = false; offlineNotice = null; statusBanner = null; hasOfflineSavedSession = false; ssoInFlight = false; screen = "channels"
             }
         }
         stopBridge(prev)
+        if (closed) adv.close() else if (prevAdv !== adv) prevAdv?.close()
         val fg = synchronized(lock) { if (closed || bridge !== b) null else foreground }
         if (fg == false) b.setForeground(false) else if (fg == true) b.startForeground(); if (fg != null) loadChannels()
     }
     fun loadChannels() { val m = msg ?: return
-        try { val list = m.listChannels(); if (!closed && msg === m) { channels = list; offline = false; statusBanner = null } }
+        try { val list = m.listChannels(); if (!closed && msg === m) { channels = list; offline = false; statusBanner = null; refreshUnreadAndPresence(m, list) } }
         catch (e: MessagingException) { msgFailure(m, e, "Channels load failed: ${e.kind}") }
         catch (_: Exception) { if (!closed && msg === m) statusBanner = "Channels load failed" } }
+    // Best-effort status/mention fetch: failures leave prior values and never fail channel loads. Caller runs on Dispatchers.IO.
+    private fun refreshUnreadAndPresence(m: MessagingController, list: List<ChannelRecord>) {
+        val epoch = synchronized(lock) { unreadEpoch }
+        try {
+            val tm = m.fetchTeamUnreads()
+            val (cm, fetchedTeams) = m.fetchChannelMentionsWithTeams(list.map { it.teamId })
+            synchronized(lock) {
+                if (!closed && msg === m && epoch == unreadEpoch) {
+                    teamMentionsByTeam = tm; teamMentionTotal = tm.values.fold(0L) { acc, v -> (acc + v).coerceAtMost(MessagingController.MAX_COUNT.toLong()) }.toInt()
+                    val active = activeChannelId
+                    val fetchedChannelIds = list.filter { ch -> ch.teamId.isNotBlank() && runCatching { normalizeId(ch.teamId) }.getOrNull() in fetchedTeams }.mapTo(HashSet()) { it.id }
+                    val nextMentions = mentionsByChannel.filterKeys { it !in fetchedChannelIds }.toMutableMap()
+                    val nextUnread = unreadByChannel.filterKeys { it !in fetchedChannelIds || it == active }.toMutableMap()
+                    for ((cid, u) in cm) {
+                        if (u.mentionCount > 0) nextMentions[cid] = u.mentionCount
+                        if (cid != active && u.msgCount > 0) nextUnread[cid] = u.msgCount
+                    }
+                    mentionsByChannel = nextMentions
+                    unreadByChannel = nextUnread.entries.take(MessagingController.MAX_TRACKED_CHANNELS).associate { it.key to it.value }
+                }
+            }
+        } catch (e: MessagingException) { if (e.kind == "unauthorized") { msgFailure(m, e, ""); return } }
+          catch (_: Exception) {}
+        try {
+            val senders = activeChannelId?.let { m.snapshotMessages(it).map { p -> p.senderId } }.orEmpty()
+            val ids = (list.mapNotNull { dmPeerUserId(it, currentUserId) } + senders).distinct().take(MessagingController.MAX_STATUS_BATCH)
+            m.fetchStatuses(ids)
+            if (!closed && msg === m) presenceByUser = m.snapshotPresence()
+        } catch (e: MessagingException) { if (e.kind == "unauthorized") msgFailure(m, e, "") }
+          catch (_: Exception) {}
+    }
     fun openChannel(ch: ChannelRecord) {
-        val m = msg ?: return; activeChannelId = ch.id; activeChannelName = ch.displayName.ifBlank { ch.name }
+        val m = msg ?: return
+        if (activeChannelId != ch.id) advanced?.clearComposerAttachments()
+        advanced?.clearErrorMessages()
+        activeChannelId = ch.id; activeChannelName = displayText(ch.displayName.ifBlank { ch.name }); activeDmPeerId = dmPeerUserId(ch, currentUserId)
         try {
             val page = m.loadChannelPage(ch.id, null, 60)
-            if (!closed && msg === m && activeChannelId == ch.id) { messages = page; hasMore = m.hasMore(ch.id); screen = "messages"; offline = false; statusBanner = null; synchronized(lock) { unreadByChannel = unreadByChannel - ch.id } }
+            if (!closed && msg === m && activeChannelId == ch.id) {
+                messages = page; hasMore = m.hasMore(ch.id); screen = "messages"; offline = false; statusBanner = null
+                m.clearChannelMention(ch.id)
+                synchronized(lock) { unreadEpoch++; unreadByChannel = unreadByChannel - ch.id; mentionsByChannel = mentionsByChannel - ch.id }
+            }
             try { m.markViewed(ch.id, ch.teamId) } catch (_: Exception) {}
+            if (ch.teamId.isNotBlank()) try {
+                val tm = m.fetchTeamUnreads()
+                if (!closed && msg === m) { teamMentionsByTeam = tm; teamMentionTotal = tm.values.fold(0L) { acc, v -> (acc + v).coerceAtMost(MessagingController.MAX_COUNT.toLong()) }.toInt() }
+            } catch (_: Exception) {}
+            try {
+                val ids = (listOfNotNull(activeDmPeerId) + page.map { it.senderId }).distinct().take(MessagingController.MAX_STATUS_BATCH)
+                m.fetchStatuses(ids)
+                if (!closed && msg === m && activeChannelId == ch.id) presenceByUser = m.snapshotPresence()
+            } catch (e: MessagingException) { if (e.kind == "unauthorized") msgFailure(m, e, "") } catch (_: Exception) {}
         } catch (e: MessagingException) { msgFailure(m, e, "Messages load failed: ${e.kind}") }
           catch (_: Exception) { if (!closed && msg === m && activeChannelId == ch.id) statusBanner = "Messages load failed" }
     }
@@ -105,11 +195,29 @@ internal class LiteAppState(
     fun loadOlder() { val m = msg ?: return; val ch = activeChannelId ?: return; val before = m.oldestCursor(ch) ?: return
         try { val page = m.loadChannelPage(ch, before, 60); if (!closed && msg === m && activeChannelId == ch) { messages = page; hasMore = m.hasMore(ch) } }
         catch (e: Exception) { msgFailure(m, e, "Older messages unavailable") } }
-    fun send(text: String) {
-        val m = msg ?: return; val ch = activeChannelId ?: return; if (text.isBlank()) return
-        try { m.sendMessage(ch, text); if (!closed && msg === m && activeChannelId == ch) statusBanner = null }
-        catch (e: Exception) { msgFailure(m, e, "Send failed — retry available if listed") }
+    fun send(text: String, fileIds: List<String> = emptyList()): Boolean {
+        val m = msg ?: return false; val ch = activeChannelId ?: return false; if (text.isBlank() && fileIds.isEmpty()) return false
+        if (fileIds.isNotEmpty()) {
+            val cross = fileIds.any { fid -> advanced?.fileInfosById?.get(fid)?.channelId?.let { it != ch } == true }
+            if (cross) {
+                if (!closed && msg === m) statusBanner = "Attachment belongs to another channel — remove it before sending."
+                return false
+            }
+        }
+        val sig = "$ch\n$text\n${fileIds.sorted().joinToString(",")}"
+        val key = if (pendingFileSendSignature == sig && pendingFileSendKey != null) pendingFileSendKey!!
+            else UUID.randomUUID().toString().also { pendingFileSendKey = it; pendingFileSendSignature = sig }
+        var sent = false
+        try {
+            if (fileIds.isEmpty()) m.sendMessage(ch, text) else m.sendMessageWithFiles(ch, text, fileIds, key)
+            sent = true
+            if (fileIds.isNotEmpty()) { pendingFileSendKey = null; pendingFileSendSignature = null }
+            if (!closed && msg === m && activeChannelId == ch) statusBanner = null
+        } catch (e: Exception) {
+            msgFailure(m, e, if (fileIds.isEmpty()) "Send failed — retry available if listed" else "Send failed — tap Send to retry with same message ID")
+        }
         if (!closed && msg === m && activeChannelId == ch) messages = m.snapshotMessages(ch)
+        return sent
     }
     fun retry(item: MessageItem) { val m = msg ?: return
         item.clientMsgId?.let { k -> try { m.retryMessage(k) } catch (e: Exception) { msgFailure(m, e, "Retry failed — message still unsent") } }; if (!closed && msg === m && activeChannelId == item.channelId) messages = m.snapshotMessages(item.channelId) }
@@ -117,30 +225,39 @@ internal class LiteAppState(
         if (!item.id.startsWith("pending:")) try { m.editMessage(item.id, newText) } catch (e: Exception) { msgFailure(m, e, "Edit failed") }; if (!closed && msg === m && activeChannelId == item.channelId) messages = m.snapshotMessages(item.channelId) }
     fun delete(item: MessageItem) { val m = msg ?: return
         if (!item.id.startsWith("pending:")) try { m.deleteMessage(item.id) } catch (e: Exception) { msgFailure(m, e, "Delete failed") }; if (!closed && msg === m && activeChannelId == item.channelId) messages = m.snapshotMessages(item.channelId) }
-    fun backToChannels() { if (!closed) { screen = "channels"; loadChannels() } }
+    fun backToChannels() { if (!closed) { synchronized(lock) { activeChannelId = null; activeDmPeerId = null; unreadEpoch++ }; advanced?.clearComposerAttachments(); advanced?.clearErrorMessages(); screen = "channels"; loadChannels() } }
     fun logout() {
         synchronized(lock) { if (busy || closed) return; busy = true }
         try {
-            val b: ForegroundWsSync?; synchronized(lock) { b = bridge; bridge = null; msg = null }
+            val b: ForegroundWsSync?; val adv: AdvancedMessagingController?
+            synchronized(lock) { unreadEpoch++; b = bridge; bridge = null; msg = null; adv = advanced; advanced = null; pendingFileSendKey = null; pendingFileSendSignature = null }
             stopBridge(b)
+            adv?.close()
             val res = try { auth.logout() } catch (_: Exception) { LogoutResult(true, false) }
             synchronized(lock) {
                 if (closed) return
                 activeChannelId = null; hasOfflineSavedSession = false; ssoInFlight = false; offline = false; currentUserId = ""
-                channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap(); screen = "login"; statusBanner = null; offlineNotice =
+                channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap()
+                presenceByUser = emptyMap(); mentionsByChannel = emptyMap(); teamMentionsByTeam = emptyMap(); teamMentionTotal = 0; activeDmPeerId = null
+                screen = "login"; statusBanner = null; offlineNotice =
                     if (res.serverRevocationConfirmed) null else "Signed out locally — server session could not be revoked (offline or unreachable)."
             }
         } finally { busy = false }
     }
     internal fun handleRemoteSessionEnded(expected: MessagingController? = null) {
-        val b: ForegroundWsSync?; synchronized(lock) {
+        val b: ForegroundWsSync?; val adv: AdvancedMessagingController?; synchronized(lock) {
             if (screen == "login" || closed || (expected != null && msg !== expected)) return
-            b = bridge; bridge = null; msg = null; activeChannelId = null; currentUserId = ""; hasOfflineSavedSession = false
-            channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap(); offline = false; offlineNotice = null; ssoInFlight = false
+            unreadEpoch++
+            b = bridge; bridge = null; msg = null; adv = advanced; advanced = null; activeChannelId = null; currentUserId = ""; hasOfflineSavedSession = false
+            pendingFileSendKey = null; pendingFileSendSignature = null
+            channels = emptyList(); messages = emptyList(); unreadByChannel = emptyMap()
+            presenceByUser = emptyMap(); mentionsByChannel = emptyMap(); teamMentionsByTeam = emptyMap(); teamMentionTotal = 0; activeDmPeerId = null
+            offline = false; offlineNotice = null; ssoInFlight = false
             screen = "login"; statusBanner = "Session ended or revoked — please sign in again."
         }
         try { auth.onHttpUnauthorized() } catch (_: Exception) {}
         stopBridge(b)
+        adv?.close()
     }
     fun beginSsoBrowserIntent(providerKey: String = "oidc"): Intent? = try {
         if (closed) throw PkceClientException("closed")
@@ -176,7 +293,8 @@ internal class LiteAppState(
     }
     fun setForeground(foreground: Boolean) { val b = synchronized(lock) { this.foreground = foreground; if (closed) null else bridge }; b?.setForeground(foreground) }
     private fun stopBridge(b: ForegroundWsSync?) { try { b?.close() } catch (_: Exception) {} }
-    override fun close() { val b: ForegroundWsSync?; synchronized(lock) { if (closed) return; closed = true; b = bridge; bridge = null; msg = null; ssoThread?.interrupt(); ssoThread = null }
+    override fun close() { val b: ForegroundWsSync?; val adv: AdvancedMessagingController?; synchronized(lock) { if (closed) return; closed = true; unreadEpoch++; b = bridge; bridge = null; msg = null; adv = advanced; advanced = null; ssoThread?.interrupt(); ssoThread = null }
         stopBridge(b)
+        adv?.close()
     }
 }

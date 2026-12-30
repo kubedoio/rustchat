@@ -1,0 +1,349 @@
+name: Mobile Live Acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "backend/**"
+      - "backend/Cargo.lock"
+      - "deny.toml"
+      - ".github/workflows/mobile-live-acceptance.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-live-acceptance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-live:
+    name: iOS live journey tests (native local-process backend)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Rust iOS targets
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Cache backend Cargo artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+          key: ${{ runner.os }}-cargo-backend-${{ hashFiles('backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-backend-
+
+      - name: Build Rust FFI and iOS XCFramework
+        working-directory: mobile
+        run: ./scripts/build-ios-xcframework.sh
+
+      - name: Build backend binary
+        working-directory: backend
+        run: cargo build --locked --bin rustchat
+
+      - name: Install native Postgres, Redis, MinIO, Dex, and bcrypt venv
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install postgresql@16 redis minio
+          PG_BIN="$(brew --prefix postgresql@16)/bin"
+          echo "$PG_BIN" >> "$GITHUB_PATH"
+
+          PGVECTOR_SHA="f37c13f68b57d2c3472b2214fbcff699d6d34876"
+          git init -q "$RUNNER_TEMP/pgvector-src"
+          git -C "$RUNNER_TEMP/pgvector-src" remote add origin https://github.com/pgvector/pgvector.git
+          git -C "$RUNNER_TEMP/pgvector-src" fetch --depth 1 origin "$PGVECTOR_SHA"
+          git -C "$RUNNER_TEMP/pgvector-src" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/pgvector-src" rev-parse HEAD)" = "$PGVECTOR_SHA"
+          make -C "$RUNNER_TEMP/pgvector-src" -j2 PG_CONFIG="$PG_BIN/pg_config"
+          make -C "$RUNNER_TEMP/pgvector-src" PG_CONFIG="$PG_BIN/pg_config" install
+
+          DEX_SHA="43956db7fd75c488a82c70cf231f44287300a75d"
+          git init -q "$RUNNER_TEMP/dex-src"
+          git -C "$RUNNER_TEMP/dex-src" remote add origin https://github.com/dexidp/dex.git
+          git -C "$RUNNER_TEMP/dex-src" fetch --depth 1 origin "$DEX_SHA"
+          git -C "$RUNNER_TEMP/dex-src" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/dex-src" rev-parse HEAD)" = "$DEX_SHA"
+          mkdir -p "$RUNNER_TEMP/dex-bin"
+          (cd "$RUNNER_TEMP/dex-src" && go build -o "$RUNNER_TEMP/dex-bin/dex" ./cmd/dex)
+          test -x "$RUNNER_TEMP/dex-bin/dex"
+          
+          python3 -m venv "$RUNNER_TEMP/live-venv"
+          "$RUNNER_TEMP/live-venv/bin/pip" install --disable-pip-version-check --quiet bcrypt==4.2.1
+
+      - name: Start native Postgres, Redis, and MinIO with random loopback ports and secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          ENV_FILE="$RUNNER_TEMP/live.env"
+          free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+          {
+            echo "PG_PORT=$(free_port)"
+            echo "PG_PASSWORD=$(openssl rand -hex 24)"
+            echo "REDIS_PORT=$(free_port)"
+            echo "S3_PORT=$(free_port)"
+            echo "CONSOLE_PORT=$(free_port)"
+            echo "S3_AK=LK$(openssl rand -hex 10 | tr '[:lower:]' '[:upper:]')"
+            echo "S3_SK=$(openssl rand -hex 24)"
+          } > "$ENV_FILE"
+          chmod 600 "$ENV_FILE"
+          set -a
+          # shellcheck source=/dev/null
+          . "$ENV_FILE"
+          set +a
+
+          PG_BIN="$(brew --prefix postgresql@16)/bin"
+          "$PG_BIN/initdb" -D "$RUNNER_TEMP/pgdata" -U postgres --no-locale --encoding=UTF8 \
+            --auth-local=trust --auth-host=scram-sha-256
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -w -l "$RUNNER_TEMP/pg.log" \
+            -o "-p $PG_PORT -k $RUNNER_TEMP -c listen_addresses=127.0.0.1" start
+          "$PG_BIN/psql" -h "$RUNNER_TEMP" -p "$PG_PORT" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER USER postgres WITH PASSWORD '$PG_PASSWORD'"
+          PGPASSWORD="$PG_PASSWORD" "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE EXTENSION IF NOT EXISTS vector" -c "SELECT extversion FROM pg_extension WHERE extname='vector'"
+
+          redis-server --port "$REDIS_PORT" --bind 127.0.0.1 --save "" --appendonly no \
+            --daemonize yes --pidfile "$RUNNER_TEMP/live-redis.pid" --logfile "$RUNNER_TEMP/live-redis.log"
+
+          mkdir -p "$RUNNER_TEMP/live-minio-data"
+          MINIO_ROOT_USER="$S3_AK" MINIO_ROOT_PASSWORD="$S3_SK" nohup minio server "$RUNNER_TEMP/live-minio-data" \
+            --address "127.0.0.1:$S3_PORT" --console-address "127.0.0.1:$CONSOLE_PORT" \
+            >"$RUNNER_TEMP/live-minio.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/live-minio.pid"
+          disown || true
+          for _ in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$S3_PORT/minio/health/live" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:$S3_PORT/minio/health/live" >/dev/null
+
+      - name: Run iOS live acceptance suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/live.env"
+          set +a
+          export LIVE_ACC_PG_PASSWORD="$PG_PASSWORD" LIVE_ACC_S3_ACCESS_KEY="$S3_AK" LIVE_ACC_S3_SECRET_KEY="$S3_SK"
+          PG_BIN="$(brew --prefix postgresql@16)/bin"
+          "$RUNNER_TEMP/live-venv/bin/python" mobile/scripts/live_acceptance.py run \
+            --mode local-process \
+            --backend-bin "$GITHUB_WORKSPACE/backend/target/debug/rustchat" \
+            --dex-bin "$RUNNER_TEMP/dex-bin/dex" \
+            --postgres-host 127.0.0.1 --postgres-port "$PG_PORT" --postgres-user postgres \
+            --pg-bin-dir "$PG_BIN" \
+            --redis-url "redis://127.0.0.1:$REDIS_PORT" \
+            --redis-bin-dir "$(dirname "$(command -v redis-cli)")" \
+            --s3-endpoint "http://127.0.0.1:$S3_PORT" \
+            --suites ios --include-live-xcuitest \
+            --output-dir "$RUNNER_TEMP/live-ios-out"
+
+      - name: Cleanup leftover dependency services
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          if [ -f "$RUNNER_TEMP/live-minio.pid" ]; then kill "$(cat "$RUNNER_TEMP/live-minio.pid")" 2>/dev/null || true; fi
+          pkill -f "$RUNNER_TEMP/live-minio-data" 2>/dev/null || true
+          REDIS_PORT="$(sed -n 's/^REDIS_PORT=//p' "$RUNNER_TEMP/live.env" 2>/dev/null | tail -n 1)"
+          if [ -n "$REDIS_PORT" ]; then redis-cli -h 127.0.0.1 -p "$REDIS_PORT" shutdown nosave 2>/dev/null || true; fi
+          PG_BIN="$(brew --prefix postgresql@16 2>/dev/null)/bin"
+          if [ -d "$RUNNER_TEMP/pgdata" ]; then "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -m fast -w stop 2>/dev/null || true; fi
+          pkill -f "$GITHUB_WORKSPACE/backend/target/debug/rustchat" 2>/dev/null || true
+          exit 0
+
+      - name: Upload sanitized iOS report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mobile-live-ios-report
+          path: ${{ runner.temp }}/live-ios-out/report.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  android-live:
+    name: Android live journey and smoke tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Enable KVM for Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install pinned Android SDK and NDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "platform-tools"
+
+      - name: Set up Rust Android targets
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "9.6.0"
+
+      - name: Cache backend Cargo artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+          key: ${{ runner.os }}-cargo-backend-${{ hashFiles('backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-backend-
+
+      - name: Install cargo-ndk and build Rust Android libraries and UniFFI bindings
+        working-directory: mobile
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          cargo ndk --platform 29 --target arm64-v8a --target x86_64 \
+            --output-dir android/app/src/main/jniLibs build --release --locked -p rustchat-lite-ffi
+          ./scripts/generate-bindings.sh "$GITHUB_WORKSPACE/mobile/android/app/build/generated/uniffi"
+
+      - name: Build Android debug APKs
+        working-directory: mobile/android
+        run: gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+
+      - name: Build backend binary and install Dex
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd backend && cargo build --locked --bin rustchat)
+          DEX_SHA="43956db7fd75c488a82c70cf231f44287300a75d"
+          git init -q "$RUNNER_TEMP/dex-src"
+          git -C "$RUNNER_TEMP/dex-src" remote add origin https://github.com/dexidp/dex.git
+          git -C "$RUNNER_TEMP/dex-src" fetch --depth 1 origin "$DEX_SHA"
+          git -C "$RUNNER_TEMP/dex-src" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/dex-src" rev-parse HEAD)" = "$DEX_SHA"
+          mkdir -p "$RUNNER_TEMP/dex-bin"
+          (cd "$RUNNER_TEMP/dex-src" && go build -o "$RUNNER_TEMP/dex-bin/dex" ./cmd/dex)
+          test -x "$RUNNER_TEMP/dex-bin/dex"
+
+      - name: Start disposable Postgres, Redis, and RustFS containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          command -v psql >/dev/null || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+          command -v redis-cli >/dev/null || { sudo apt-get update && sudo apt-get install -y redis-tools; }
+          ENV_FILE="$RUNNER_TEMP/live-deps.env"
+          NAMES_FILE="$RUNNER_TEMP/live-containers.txt"
+          free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+          suffix="$(openssl rand -hex 5)"
+          {
+            echo "PG_CONTAINER=lite-acc-dep-pg-$suffix"
+            echo "REDIS_CONTAINER=lite-acc-dep-redis-$suffix"
+            echo "S3_CONTAINER=lite-acc-dep-s3-$suffix"
+            echo "PG_PORT=$(free_port)"
+            echo "REDIS_PORT=$(free_port)"
+            echo "S3_PORT=$(free_port)"
+            echo "PG_PASSWORD=$(openssl rand -hex 24)"
+            echo "S3_AK=LK$(openssl rand -hex 10 | tr '[:lower:]' '[:upper:]')"
+            echo "S3_SK=$(openssl rand -hex 24)"
+          } > "$ENV_FILE"
+          printf 'lite-acc-dep-pg-%s\nlite-acc-dep-redis-%s\nlite-acc-dep-s3-%s\n' "$suffix" "$suffix" "$suffix" > "$NAMES_FILE"
+          chmod 600 "$ENV_FILE" "$NAMES_FILE"
+          set -a
+          # shellcheck source=/dev/null
+          . "$ENV_FILE"
+          set +a
+
+          docker run -d --name "$PG_CONTAINER" --label com.rustchat.live-acceptance=true \
+            -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD="$PG_PASSWORD" \
+            -e POSTGRES_DB=postgres pgvector/pgvector:pg16
+          docker run -d --name "$REDIS_CONTAINER" --label com.rustchat.live-acceptance=true \
+            -p "127.0.0.1:$REDIS_PORT:6379" redis:7-alpine
+          docker run -d --name "$S3_CONTAINER" --label com.rustchat.live-acceptance=true \
+            -p "127.0.0.1:$S3_PORT:9000" -e RUSTFS_ACCESS_KEY="$S3_AK" -e RUSTFS_SECRET_KEY="$S3_SK" \
+            rustfs/rustfs:latest
+
+          for _ in $(seq 1 60); do
+            if docker exec "$PG_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$PG_CONTAINER" pg_isready -U postgres
+          for _ in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$S3_PORT/health" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:$S3_PORT/health" >/dev/null
+
+      - name: Run Android live acceptance in emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 29
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          enable-kvm: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set -euo pipefail
+            set -a
+            # shellcheck source=/dev/null
+            . "$RUNNER_TEMP/live-deps.env"
+            set +a
+            export LIVE_ACC_PG_PASSWORD="$PG_PASSWORD" LIVE_ACC_S3_ACCESS_KEY="$S3_AK" LIVE_ACC_S3_SECRET_KEY="$S3_SK"
+            python3 "$GITHUB_WORKSPACE/mobile/scripts/live_acceptance.py" run \
+              --mode local-process \
+              --backend-bin "$GITHUB_WORKSPACE/backend/target/debug/rustchat" \
+              --dex-bin "$RUNNER_TEMP/dex-bin/dex" \
+              --postgres-host 127.0.0.1 --postgres-port "$PG_PORT" --postgres-user postgres \
+              --pg-bin-dir "$(dirname "$(command -v psql)")" \
+              --redis-bin-dir "$(dirname "$(command -v redis-cli)")" \
+              --redis-url "redis://127.0.0.1:$REDIS_PORT" \
+              --s3-endpoint "http://127.0.0.1:$S3_PORT" \
+              --suites android --include-smoke \
+              --output-dir "$RUNNER_TEMP/live-android-out"
+
+      - name: Remove disposable dependency containers
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          if [ -f "$RUNNER_TEMP/live-containers.txt" ]; then
+            while IFS= read -r name; do
+              case "$name" in
+                lite-acc-dep-*) docker rm -f "$name" >/dev/null 2>&1 || true ;;
+              esac
+            done < "$RUNNER_TEMP/live-containers.txt"
+          fi
+          pkill -f "$GITHUB_WORKSPACE/backend/target/debug/rustchat" 2>/dev/null || true
+          exit 0
+
+      - name: Upload sanitized Android report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mobile-live-android-report
+          path: ${{ runner.temp }}/live-android-out/report.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -62,8 +62,28 @@ struct RustChatLiteApp: App {
 }
 
 struct ContentView: View {
+    var body: some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["LITE_UI_TEST_MOCK"] == "1" {
+            LiteUITestRootView()
+        } else {
+            LiteDefaultRootView()
+        }
+        #else
+        LiteDefaultRootView()
+        #endif
+    }
+}
+
+#if DEBUG
+private let liteDefaultAllowInsecureLocal = true
+#else
+private let liteDefaultAllowInsecureLocal = false
+#endif
+
+private struct LiteDefaultRootView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var model = LiteAppModel()
+    @StateObject private var model = LiteAppModel(allowInsecureLocal: liteDefaultAllowInsecureLocal)
 
     var body: some View {
         LiteRootView(model: model)
@@ -77,6 +97,25 @@ struct ContentView: View {
             }
     }
 }
+
+#if DEBUG
+private struct LiteUITestRootView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var model = LiteAppModel.makeUITestModel()
+
+    var body: some View {
+        LiteRootView(model: model)
+            .task { await model.bootstrapUITestScreen() }
+            .onChange(of: scenePhase) { phase in
+                Task { await model.setForeground(phase == .active) }
+            }
+            .background {
+                FirstInteractiveFrameMarker()
+                    .accessibilityHidden(true)
+            }
+    }
+}
+#endif
 
 private struct FirstInteractiveFrameMarker: UIViewRepresentable {
     func makeUIView(context: Context) -> MarkerView {

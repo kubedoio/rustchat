@@ -57,9 +57,30 @@ impl ClientCapabilities {
             "oidc" => self.oidc_enabled(), "google_oauth" => self.google_oauth_enabled(),
             "office365_oauth" => self.office365_oauth_enabled(), _ => false }
     }
-    /// `post_search` has no client-config field (contract §3); never negotiated (#579 deferred).
+    /// `post_search` has no client-config field (`config_client.rs` `format=old` emits none).
+    /// Never negotiated: #579 team search uses direct `POST /api/v4/teams/{id}/posts/search`
+    /// plain-substring route fallback; `501` / `x-mm-compat: unsupported` surfaces
+    /// `ApiErrorKind::Unsupported` (see `is_unsupported`), never a fake capability flag.
     #[rustfmt::skip]
     pub fn post_search_negotiated(&self) -> bool { false }
+    /// Mobile file upload allowed iff `EnableFile=="true" && EnableMobileFileUpload=="true"`.
+    #[rustfmt::skip]
+    pub fn file_upload_enabled(&self) -> bool { self.flag("EnableFile") && self.flag("EnableMobileFileUpload") }
+    /// Mobile file download allowed iff `EnableFile=="true" && EnableMobileFileDownload=="true"`.
+    #[rustfmt::skip]
+    pub fn file_download_enabled(&self) -> bool { self.flag("EnableFile") && self.flag("EnableMobileFileDownload") }
+    /// User status updates allowed iff `EnableUserStatuses=="true"`.
+    #[rustfmt::skip]
+    pub fn status_enabled(&self) -> bool { self.flag("EnableUserStatuses") }
+    /// Emoji picker / reactions UI allowed iff `EnableEmojiPicker=="true"` (`config_client.rs:209`).
+    #[rustfmt::skip]
+    pub fn reactions_enabled(&self) -> bool { self.flag("EnableEmojiPicker") }
+    /// `MaxReactionsPerPost` wire value (string) parsed as bounded count (0..=10,000, default 50 when absent/malformed).
+    #[rustfmt::skip]
+    pub fn max_reactions_per_post(&self) -> u32 {
+        self.fields.get("MaxReactionsPerPost").and_then(Value::as_str)
+            .and_then(|s| s.parse::<u32>().ok()).filter(|&n| n <= 10_000).unwrap_or(50)
+    }
 }
 fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let parts: Vec<&str> = s.split('.').collect();
@@ -84,6 +105,8 @@ pub struct ApiFailure { pub kind: ApiErrorKind, pub status: Option<u16>, pub ret
 impl ApiFailure {
     #[rustfmt::skip]
     pub fn is_retryable(&self) -> bool { matches!(self.kind, ApiErrorKind::RateLimited | ApiErrorKind::Server) }
+    #[rustfmt::skip]
+    pub fn is_unsupported(&self) -> bool { self.kind == ApiErrorKind::Unsupported }
 }
 #[rustfmt::skip]
 impl fmt::Debug for ApiFailure {
@@ -142,7 +165,8 @@ fn parse_retry_after(header: Option<&str>) -> Option<u64> {
 fn parse_error_id(body: &[u8]) -> Option<String> {
     if body.is_empty() || body.len() > MAX_JSON_BYTES { return None; }
     let value: Value = serde_json::from_slice(body).ok()?;
-    let id = value.get("id")?.as_str()?;
+    let id = value.get("id").and_then(Value::as_str)
+        .or_else(|| value.get("error").and_then(|e| e.get("id")).and_then(Value::as_str))?;
     let ok = !id.is_empty() && id.len() <= MAX_ERROR_ID_BYTES && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
     ok.then(|| id.to_owned())
 }

@@ -119,4 +119,22 @@ final class MessagingSessionTests: XCTestCase {
         XCTAssertEqual(list.count, 250); XCTAssertEqual(msg.snapshotChannels().count, 200)
         fake.setHandler { _ in self.reply(200, "{broken") }
         do { _ = try await msg.listChannels(); XCTFail("expected malformed") } catch let e as MessagingFailure { XCTAssertEqual(e.kind, "malformed_response") }
+    }
+    func testFetchStatusesCapsBatchSkipsInvalidAndParsesList() async throws {
+        let fake = FakeMessagingHTTP(), ids = (1...130).map { mm($0) }, uA = mm(1), uB = mm(2)
+        fake.setHandler { r in
+            let body = "[{\"user_id\":\"\(uA)\",\"status\":\"online\",\"manual\":false,\"last_activity_at\":12},{\"user_id\":\"\(uB)\",\"status\":\"dnd\",\"manual\":true,\"last_activity_at\":13}]"
+            return self.reply(200, body) }
+        let msg = MessagingSession(baseUrl: origin + "/", tokenProvider: { "tok-status" }, transport: fake)
+        let list = try await msg.fetchStatuses(userIds: ["bad-id"] + ids + [uA])
+        XCTAssertEqual(list.count, 2); XCTAssertEqual(list[0].userId, uA); XCTAssertEqual(list[0].status, "online")
+        XCTAssertEqual(list[1].status, "dnd"); XCTAssertTrue(list[1].manual); XCTAssertEqual(list[1].lastActivityAt, 13)
+        let req = try XCTUnwrap(fake.requests.last); XCTAssertEqual(req.method, "POST"); XCTAssertEqual(req.token, "tok-status")
+        XCTAssertTrue(req.url.hasSuffix("/api/v4/users/status/ids"))
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: req.body) as? [String: Any])
+        let sent = try XCTUnwrap(obj["user_ids"] as? [String])
+        XCTAssertEqual(sent.count, 100); XCTAssertEqual(sent.first, uA); XCTAssertFalse(sent.contains("bad-id")); XCTAssertEqual(Set(sent).count, 100)
+        fake.setHandler { _ in self.reply(200, "{}") }
+        do { _ = try await msg.fetchStatuses(userIds: [uA]); XCTFail("expected malformed") } catch let e as MessagingFailure { XCTAssertEqual(e.kind, "malformed_response") }
+        let before = fake.requests.count; let emptyForInvalid = try await msg.fetchStatuses(userIds: ["bad-id"]).isEmpty; XCTAssertTrue(emptyForInvalid); XCTAssertEqual(fake.requests.count, before)
     } }

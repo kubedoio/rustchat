@@ -6,6 +6,14 @@ private final class IdleWsConn: WsConnection {
     func close() {}
 }
 private final class MFlag { var on: Bool; init(_ on: Bool = false) { self.on = on } }
+private final class MGate {
+    private let lock = NSLock(); private var calls = 0, released = false
+    func nextCallIsLate() -> Bool { lock.lock(); defer { lock.unlock() }; calls += 1; return calls == 1 }
+    func waitForRelease() async { for _ in 0..<500 { if isReleased { return }; try? await Task.sleep(nanoseconds: 10_000_000) } }
+    var started: Bool { lock.lock(); defer { lock.unlock() }; return calls > 0 }
+    var isReleased: Bool { lock.lock(); defer { lock.unlock() }; return released }
+    func open() { lock.lock(); released = true; lock.unlock() }
+}
 private final class MText {
     private let lock = NSLock(); private var v = ""
     func set(_ s: String) { lock.lock(); v = s; lock.unlock() }
@@ -176,4 +184,140 @@ final class LiteAppModelTests: XCTestCase {
         XCTAssertTrue(refreshed)
         await m.logout()
     }
+    @MainActor func testPresenceInitialFetchAndWsStatusChange() async throws {
+        let sf = FakeSessionTransport(), mf = FakeMessagingHTTP()
+        installFakes(sf, mf, [MFlag(), MFlag(), MFlag()])
+        let peer = "6ri3pmiusb8wfk44gpicmqb9oc", other = modelMm(91), dmId = modelMm(33), u = user, tid = team
+        mf.setHandler { r in
+            if r.url.hasSuffix("/users/me/channels") { return mRep(200, "[{\"id\":\"\(dmId)\",\"team_id\":\"\",\"type\":\"D\",\"display_name\":\"Bob\",\"name\":\"\(u)__\(peer)\",\"header\":\"\",\"purpose\":\"\",\"last_post_at\":1}]") }
+            if r.url.hasSuffix("/users/status/ids") {
+                return mRep(200, "[{\"user_id\":\"\(peer)\",\"status\":\"online\",\"manual\":false,\"last_activity_at\":10},{\"user_id\":\"\(other)\",\"status\":\"bogus_status\",\"manual\":false,\"last_activity_at\":10}]")
+            }
+            if r.url.hasSuffix("/unread") { return mRep(200, "{\"team_id\":\"\(tid)\",\"msg_count\":0,\"mention_count\":0}") }
+            return mRep(200, "{\"order\":[],\"posts\":{}}")
+        }
+        let m = makeModel(sf, mf)
+        await m.loginPassword(server: origin, loginId: "alice", password: "pw-super-secret")
+        XCTAssertEqual(m.presence[peer], "online"); XCTAssertNil(m.presence[other])
+        let statusReq = try XCTUnwrap(mf.requests.last(where: { $0.url.hasSuffix("/users/status/ids") }))
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: statusReq.body) as? [String: Any])
+        let sentIds = try XCTUnwrap(body["user_ids"] as? [String])
+        XCTAssertEqual(statusReq.method, "POST"); XCTAssertEqual(sentIds, [peer]); XCTAssertLessThanOrEqual(sentIds.count, 100)
+        let frame = "{\"event\":\"status_change\",\"seq\":5,\"data\":{\"user_id\":\"\(peer)\",\"status\":\"dnd\",\"manual\":true,\"last_activity_at\":99}}"
+        let ev = try parseWsEvent(bytes: Data(frame.utf8))
+        XCTAssertEqual(ev.kind, "status_change"); XCTAssertEqual(ev.userId, peer); XCTAssertEqual(ev.status, "dnd")
+        await m.handleWsEvents([ev]); XCTAssertEqual(m.presence[peer], "dnd")
+        m.applyPresenceStatus(userId: peer, status: "offline\u{0}\n"); XCTAssertEqual(m.presence[peer], "dnd")
+        m.applyPresenceStatus(userId: "bad-id", status: "online"); XCTAssertNil(m.presence["bad-id"])
+        for i in 0..<600 { m.applyPresenceStatus(userId: modelMm(1000 + i), status: "away") }
+        XCTAssertEqual(m.presence.count, LiteAppModel.maxPresenceUsers)
+        await m.logout(); XCTAssertTrue(m.presence.isEmpty)
+    }
+    @MainActor func testLateStatusFetchFromOldAccountCannotApplyAfterSwitch() async throws {
+        let sf = FakeSessionTransport(), mf = FakeMessagingHTTP(), gate = MGate()
+        installFakes(sf, mf, [MFlag(), MFlag(), MFlag()])
+        let peer = "6ri3pmiusb8wfk44gpicmqb9oc", userB = modelMm(72), peerOnlyA = modelMm(73), dmId = modelMm(33), u = user, tokA = token
+        let m = makeModel(sf, mf)
+        await m.loginPassword(server: origin, loginId: "alice", password: "pw-super-secret")
+        XCTAssertTrue(m.presence.isEmpty)
+        sf.onRequest = { req in
+            if req.url.hasSuffix("/users/login") {
+                let raw = String(decoding: req.body, as: UTF8.self)
+                if raw.contains("bob_b") { return mRep(200, "{\"id\":\"\(userB)\",\"username\":\"bob\",\"create_at\":1}", token: "tok-b-12345") }
+                return mRep(200, "{\"id\":\"\(u)\",\"username\":\"alice\",\"create_at\":1}", token: tokA)
+            }
+            if req.url.hasSuffix("/users/logout") { return mRep(200, "{}") }
+            return mRep(200, "{}")
+        }
+        mf.setHandler { r in
+            if r.url.hasSuffix("/users/me/channels") { return mRep(200, "[{\"id\":\"\(dmId)\",\"team_id\":\"\",\"type\":\"D\",\"display_name\":\"Bob\",\"name\":\"\(peer)__\(u)\",\"header\":\"\",\"purpose\":\"\",\"last_post_at\":1}]") }
+            if r.url.hasSuffix("/users/status/ids") {
+                if gate.nextCallIsLate() {
+                    await gate.waitForRelease()
+                    return mRep(200, "[{\"user_id\":\"\(peer)\",\"status\":\"dnd\",\"manual\":true,\"last_activity_at\":20},{\"user_id\":\"\(peerOnlyA)\",\"status\":\"dnd\",\"manual\":true,\"last_activity_at\":20}]")
+                }
+                return mRep(200, "[{\"user_id\":\"\(peer)\",\"status\":\"online\",\"manual\":false,\"last_activity_at\":30}]")
+            }
+            return mRep(200, "{}")
+        }
+        let staleTask = Task { await m.loadChannels() }
+        let started = await mWait { gate.started }; XCTAssertTrue(started)
+        await m.loginPassword(server: origin, loginId: "bob_b", password: String(decoding: [112, 119, 45, 98, 111, 98, 45, 115, 101, 99, 114, 101, 116, 45, 49, 50, 51] as [UInt8], as: UTF8.self))
+        XCTAssertEqual(m.currentUserId, userB); XCTAssertEqual(m.presence[peer], "online")
+        gate.open(); await staleTask.value
+        XCTAssertNil(m.presence[peerOnlyA]); XCTAssertEqual(m.presence[peer], "online")
+    }
+    @MainActor func testMentionCountsSeparateFromUnreadAndClearSemantics() async throws {
+        let sf = FakeSessionTransport(), mf = FakeMessagingHTTP(), msgN = MText(), mentionN = MText()
+        installFakes(sf, mf, [MFlag(), MFlag(), MFlag()])
+        msgN.set("7"); mentionN.set("4")
+        let ch = chA, tid = team, peer = "6ri3pmiusb8wfk44gpicmqb9oc"
+        mf.setHandler { r in
+            if r.url.hasSuffix("/users/me/channels") { return mRep(200, "[{\"id\":\"\(ch)\",\"team_id\":\"\(tid)\",\"type\":\"O\",\"display_name\":\"General\",\"name\":\"general\",\"header\":\"\",\"purpose\":\"\",\"last_post_at\":1}]") }
+            if r.url.hasSuffix("/view") { return mRep(200, "{}") }
+            if r.url.hasSuffix("/unread") { return mRep(200, "{\"team_id\":\"\(tid)\",\"msg_count\":\(msgN.get),\"mention_count\":\(mentionN.get)}") }
+            if r.url.contains("/posts?") { return mRep(200, "{\"order\":[],\"posts\":{}}") }
+            return mRep(200, "{}")
+        }
+        let m = makeModel(sf, mf)
+        await m.loginPassword(server: origin, loginId: "alice", password: "pw-super-secret")
+        XCTAssertEqual(m.teamUnread, 7); XCTAssertEqual(m.mentionCount, 4)
+        func ws(_ json: String) throws -> WsEventRecord { try parseWsEvent(bytes: Data(json.utf8)) }
+        let postUnread = try ws("{\"event\":\"post_unread\",\"seq\":10,\"data\":{\"channel_id\":\"\(ch)\",\"post_id\":\"\(modelMm(10))\",\"msg_count\":5,\"mention_count\":2}}")
+        await m.handleWsEvents([postUnread])
+        XCTAssertEqual(m.channelMentionCounts[ch], 2); XCTAssertEqual(m.channelUnreadCounts[ch], 5)
+        XCTAssertEqual(m.mentionCount, 4); XCTAssertEqual(m.teamUnread, 7)
+        let viewed = try ws("{\"event\":\"channel_viewed\",\"seq\":11,\"data\":{\"channel_id\":\"\(ch)\"}}")
+        await m.handleWsEvents([viewed])
+        XCTAssertEqual(m.channelMentionCounts[ch] ?? 0, 0); XCTAssertEqual(m.channelUnreadCounts[ch] ?? 0, 0)
+        XCTAssertEqual(m.mentionCount, 2); XCTAssertEqual(m.teamUnread, 2)
+        let postUnread2 = try ws("{\"event\":\"post_unread\",\"seq\":12,\"data\":{\"channel_id\":\"\(ch)\",\"post_id\":\"\(modelMm(10))\",\"msg_count\":2,\"mention_count\":3}}")
+        await m.handleWsEvents([postUnread2]); XCTAssertEqual(m.channelMentionCounts[ch], 3)
+        msgN.set("0"); mentionN.set("0")
+        let chRec = try XCTUnwrap(m.channels.first); await m.openChannel(chRec)
+        XCTAssertEqual(m.channelMentionCounts[ch], 0); XCTAssertEqual(m.mentionCount, 0); XCTAssertEqual(m.teamUnread, 0)
+        msgN.set("9"); mentionN.set("6"); await m.loadChannels()
+        XCTAssertEqual(m.teamUnread, 9); XCTAssertEqual(m.mentionCount, 6)
+        m.applyPresenceStatus(userId: peer, status: "online")
+        await m.logout()
+        XCTAssertEqual(m.mentionCount, 0); XCTAssertEqual(m.teamUnread, 0); XCTAssertTrue(m.channelMentionCounts.isEmpty); XCTAssertTrue(m.channelUnreadCounts.isEmpty); XCTAssertTrue(m.presence.isEmpty)
+        await m.loginPassword(server: origin, loginId: "alice", password: "pw-super-secret")
+        m.mentionCount = 4; m.channelMentionCounts[ch] = 4; m.applyPresenceStatus(userId: peer, status: "online")
+        await m.handleSessionEnded()
+        XCTAssertEqual(m.screen, "login"); XCTAssertEqual(m.mentionCount, 0); XCTAssertTrue(m.channelMentionCounts.isEmpty); XCTAssertTrue(m.presence.isEmpty)
+    }
+    @MainActor func testReconnectSnapshotClearsStaleChannelBadgesWhenTeamUnreadConfirmed() async throws {
+        let sf = FakeSessionTransport(), mf = FakeMessagingHTTP()
+        installFakes(sf, mf, [MFlag(), MFlag(), MFlag()])
+        let ch = chA, tid = team
+        mf.setHandler { r in
+            if r.url.hasSuffix("/users/me/channels") { return mRep(200, "[{\"id\":\"\(ch)\",\"team_id\":\"\(tid)\",\"type\":\"O\",\"display_name\":\"General\",\"name\":\"general\",\"header\":\"\",\"purpose\":\"\",\"last_post_at\":1}]") }
+            if r.url.hasSuffix("/unread") { return mRep(200, "{\"team_id\":\"\(tid)\",\"msg_count\":6,\"mention_count\":3}") }
+            if r.url.hasSuffix("/users/status/ids") { return mRep(200, "[]") }
+            return mRep(200, "{\"order\":[],\"posts\":{}}")
+        }
+        let m = makeModel(sf, mf)
+        await m.loginPassword(server: origin, loginId: "alice", password: "pw-super-secret")
+        m.channelMentionCounts[ch] = 4; m.channelUnreadCounts[ch] = 8
+        let initialLoad = try parseWsEvent(bytes: Data("{\"event\":\"initial_load\",\"seq\":42,\"data\":{\"channels\":[],\"unreads\":[]}}".utf8))
+        await m.handleWsEvents([initialLoad])
+        XCTAssertTrue(m.channelMentionCounts.isEmpty); XCTAssertTrue(m.channelUnreadCounts.isEmpty)
+        XCTAssertEqual(m.teamUnread, 6); XCTAssertEqual(m.mentionCount, 3)
+        await m.logout()
+    }
+#if DEBUG
+    @MainActor func testUITestMockFactorySeedsWorkspaceAndBadges() async throws {
+        let m = LiteAppModel.makeUITestModel()
+        XCTAssertEqual(m.screen, "login")
+        await m.bootstrapUITestScreen()
+        XCTAssertEqual(m.screen, "channels"); XCTAssertEqual(m.teamUnread, 5); XCTAssertEqual(m.mentionCount, 2)
+        let chRec = try XCTUnwrap(m.channels.first(where: { $0.channelType == "O" }))
+        XCTAssertEqual(m.channelMentionCounts[chRec.id], 2); XCTAssertEqual(m.channelUnreadCounts[chRec.id], 5)
+        XCTAssertEqual(m.presence[LiteUITestFixture.peerId], "online")
+        await m.openChannel(chRec)
+        XCTAssertEqual(m.screen, "messages"); XCTAssertTrue(m.messages.contains { $0.text.contains("<script>") })
+        await m.logout()
+        XCTAssertEqual(m.screen, "login")
+    }
+#endif
 }

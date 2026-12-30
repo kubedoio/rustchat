@@ -103,4 +103,81 @@ class LiteAppStateTest {
             assertEquals(401, http.get("$base/api/v4/users/me", tokenA1, 65536).status)
         } finally { http.postJson("$base/api/v4/users/logout", tokenA2, ByteArray(0)) }
     }
+    @Test fun fileSendRetryReusesClientMsgIdWithServerDedupeAndCrossChannelRefused() {
+        val server = mockwebserver3.MockWebServer()
+        server.start()
+        val uid = normalizeId("a".repeat(26))
+        val chA = normalizeId("c".repeat(26))
+        val chB = normalizeId("d".repeat(26))
+        val fileId = normalizeId("f".repeat(26))
+        val fileBody = ByteArray(4) { 1 }
+        val postsByKey = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+        val postAttempts = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        val uploadedChannel = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): mockwebserver3.MockResponse {
+                val path = request.url?.encodedPath.orEmpty()
+                if (path == "/api/v4/posts" && request.method == "POST") {
+                    val json = JSONObject(request.body!!.utf8())
+                    val key = json.getString("client_msg_id")
+                    postAttempts.add(key to json.getString("message"))
+                    val existing = postsByKey[key]
+                    if (existing != null) {
+                        return mockwebserver3.MockResponse.Builder().code(201).body(existing.toString()).build()
+                    }
+                    val pid = if (postsByKey.isEmpty()) advId('h') else advId('u')
+                    val created = advPost(pid, chA, uid, message = json.getString("message"), files = listOf(fileId))
+                    postsByKey[key] = created
+                    return mockwebserver3.MockResponse.Builder().code(503).body("busy after store").build()
+                }
+                if (path == "/api/v4/files" && request.method == "POST") {
+                    uploadedChannel.add(request.url?.queryParameter("channel_id"))
+                    val info = advFileInfo(fileId, uid, uploadedChannel.last() ?: chA, "a.txt", "txt", "text/plain", fileBody.size.toLong())
+                    return mockwebserver3.MockResponse.Builder().code(201).body("""{"file_infos":[$info],"client_ids":[]}""").build()
+                }
+                if (path == "/api/v4/config/client") {
+                    return mockwebserver3.MockResponse.Builder().code(200).body(advCaps()).build()
+                }
+                if (path.contains("/posts")) {
+                    return mockwebserver3.MockResponse.Builder().code(200).body("""{"order":[],"posts":{}}""").build()
+                }
+                return mockwebserver3.MockResponse.Builder().code(200).body("[]").build()
+            }
+        }
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            val store = SecureSessionStore(context)
+            store.save(StoredSession("keyFileRetry", origin, uid, "tok-file-retry"))
+            val st = LiteAppState(context, allowInsecureLocal = true).also { state = it }
+            st.setForeground(false)
+            st.startWorkspace("keyFileRetry", uid, "user")
+            st.advanced!!.loadCapabilities()
+
+            st.activeChannelId = chA
+            assertFalse(st.send("hello files", listOf(fileId)))
+            assertEquals("Send failed — tap Send to retry with same message ID", st.statusBanner)
+            assertTrue("retry send failed: attempts=${postAttempts.size} posts=${postsByKey.size} screen=${st.screen} banner=${st.statusBanner}", st.send("hello files", listOf(fileId)))
+            assertNull(st.statusBanner)
+            assertEquals(2, postAttempts.size)
+            assertEquals("unchanged retry must reuse identical client_msg_id", postAttempts[0].first, postAttempts[1].first)
+            assertEquals(1, postsByKey.size)
+            assertEquals("retrying deduped key must not create second server post", 1, postsByKey.size)
+
+            assertFalse(st.send("hello files edited", listOf(fileId)))
+            assertEquals(3, postAttempts.size)
+            assertNotEquals(postAttempts[0].first, postAttempts[2].first)
+            st.activeChannelId = chB
+            // Upload in channel A directly to populate fileInfosById, then attempt send in B:
+            val adv = st.advanced!!
+            val item = adv.stageAttachment("a.txt", fileBody.size.toLong()) { java.io.ByteArrayInputStream(fileBody) }
+            assertNotNull(adv.startAttachmentUpload(item, chA))
+            val postCountBefore = postAttempts.size
+            assertFalse("cross-channel attachment must be refused", st.send("leak", listOf(fileId)))
+            assertTrue(st.statusBanner.orEmpty().contains("another channel"))
+            assertEquals(postCountBefore, postAttempts.size)
+        } finally {
+            runCatching { server.close() }
+            SecureSessionStore(context).clearAll()
+        }
+    }
 }

@@ -16,6 +16,7 @@
 		B10000000000000000000011 /* SessionKeychainStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000011 /* SessionKeychainStoreTests.swift */; };
 		A10000000000000000000021 /* LiteHTTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000021 /* LiteHTTPClient.swift */; };
 		B10000000000000000000021 /* LiteHTTPClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000021 /* LiteHTTPClientTests.swift */; };
+		AA11E2C00000000000000002 /* LiveBackendJourneyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11E2C00000000000000001 /* LiveBackendJourneyTests.swift */; };
 		A10000000000000000000031 /* SessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000031 /* SessionController.swift */; };
 		B10000000000000000000031 /* SessionControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000031 /* SessionControllerTests.swift */; };
 		A10000000000000000000033 /* PkceSessionClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033 /* PkceSessionClient.swift */; };
@@ -28,6 +29,13 @@
 		B10000000000000000000046 /* LiteAppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000046 /* LiteAppModelTests.swift */; };
 		A10000000000000000000047 /* LiteRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000047 /* LiteRootView.swift */; };
 		B10000000000000000000048 /* LiteRootViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000048 /* LiteRootViewTests.swift */; };
+		A10579000000000000000001 /* AdvancedMessagingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20579000000000000000001 /* AdvancedMessagingSession.swift */; };
+		A10579000000000000000002 /* AdvancedMessagingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20579000000000000000002 /* AdvancedMessagingModel.swift */; };
+		A10579000000000000000003 /* AdvancedMessagingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20579000000000000000003 /* AdvancedMessagingViews.swift */; };
+		B10579000000000000000001 /* AdvancedMessagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20579000000000000000001 /* AdvancedMessagingTests.swift */; };
+		B10579000000000000000002 /* LiveAdvancedJourneyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20579000000000000000002 /* LiveAdvancedJourneyTests.swift */; };
+		A10580000000000000000001 /* LiteUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20580000000000000000001 /* LiteUITestSupport.swift */; };
+		C10000000000000000000001 /* LiteRootViewUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000001 /* LiteRootViewUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -40,6 +48,7 @@
 		B20000000000000000000003 /* BackendTransportProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackendTransportProbeTests.swift; sourceTree = "<group>"; };
 		A20000000000000000000021 /* LiteHTTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteHTTPClient.swift; sourceTree = "<group>"; };
 		B20000000000000000000021 /* LiteHTTPClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteHTTPClientTests.swift; sourceTree = "<group>"; };
+		AA11E2C00000000000000001 /* LiveBackendJourneyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveBackendJourneyTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000004 /* ProtocolFfiSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolFfiSmokeTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000002 /* RustChatLiteTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RustChatLiteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000011 /* SessionKeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionKeychainStore.swift; sourceTree = "<group>"; };
@@ -56,6 +65,14 @@
 		B20000000000000000000046 /* LiteAppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteAppModelTests.swift; sourceTree = "<group>"; };
 		A20000000000000000000047 /* LiteRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteRootView.swift; sourceTree = "<group>"; };
 		B20000000000000000000048 /* LiteRootViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteRootViewTests.swift; sourceTree = "<group>"; };
+		A20579000000000000000001 /* AdvancedMessagingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedMessagingSession.swift; sourceTree = "<group>"; };
+		A20579000000000000000002 /* AdvancedMessagingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedMessagingModel.swift; sourceTree = "<group>"; };
+		A20579000000000000000003 /* AdvancedMessagingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedMessagingViews.swift; sourceTree = "<group>"; };
+		B20579000000000000000001 /* AdvancedMessagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedMessagingTests.swift; sourceTree = "<group>"; };
+		B20579000000000000000002 /* LiveAdvancedJourneyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveAdvancedJourneyTests.swift; sourceTree = "<group>"; };
+		A20580000000000000000001 /* LiteUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteUITestSupport.swift; sourceTree = "<group>"; };
+		C20000000000000000000001 /* LiteRootViewUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteRootViewUITests.swift; sourceTree = "<group>"; };
+		C20000000000000000000002 /* RustChatLiteUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RustChatLiteUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -63,12 +80,14 @@
 			A10000000000000000000003 /* RustChatLiteFFI.xcframework in Frameworks */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		B30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		C30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		A40000000000000000000001 = {isa = PBXGroup; children = (
 			A40000000000000000000002 /* RustChatLite */,
 			B40000000000000000000001 /* RustChatLiteTests */,
+			C40000000000000000000001 /* RustChatLiteUITests */,
 			A40000000000000000000003 /* Frameworks */,
 			A40000000000000000000004 /* Products */,
 		); sourceTree = "<group>"; };
@@ -84,10 +103,15 @@
 			A20000000000000000000043 /* LiteWsSync.swift */,
 			A20000000000000000000045 /* LiteAppModel.swift */,
 			A20000000000000000000047 /* LiteRootView.swift */,
+				A20579000000000000000001 /* AdvancedMessagingSession.swift */,
+				A20579000000000000000002 /* AdvancedMessagingModel.swift */,
+				A20579000000000000000003 /* AdvancedMessagingViews.swift */,
+				A20580000000000000000001 /* LiteUITestSupport.swift */,
 		); path = .; sourceTree = "<group>"; };
 		B40000000000000000000001 /* RustChatLiteTests */ = {isa = PBXGroup; children = (
 			B20000000000000000000001 /* NormalizeIdFfiTests.swift */,
 				B20000000000000000000021 /* LiteHTTPClientTests.swift */,
+				AA11E2C00000000000000001 /* LiveBackendJourneyTests.swift */,
 				B20000000000000000000011 /* SessionKeychainStoreTests.swift */,
 			B20000000000000000000003 /* BackendTransportProbeTests.swift */,
 			B20000000000000000000004 /* ProtocolFfiSmokeTests.swift */,
@@ -97,13 +121,19 @@
 			B20000000000000000000044 /* LiteWsSyncTests.swift */,
 			B20000000000000000000046 /* LiteAppModelTests.swift */,
 			B20000000000000000000048 /* LiteRootViewTests.swift */,
+				B20579000000000000000001 /* AdvancedMessagingTests.swift */,
+				B20579000000000000000002 /* LiveAdvancedJourneyTests.swift */,
 		); path = RustChatLiteTests; sourceTree = "<group>"; };
+		C40000000000000000000001 /* RustChatLiteUITests */ = {isa = PBXGroup; children = (
+			C20000000000000000000001 /* LiteRootViewUITests.swift */,
+		); path = RustChatLiteUITests; sourceTree = "<group>"; };
 		A40000000000000000000003 /* Frameworks */ = {isa = PBXGroup; children = (
 			A20000000000000000000003 /* RustChatLiteFFI.xcframework */,
 		); name = Frameworks; sourceTree = "<group>"; };
 		A40000000000000000000004 /* Products */ = {isa = PBXGroup; children = (
 			A20000000000000000000005 /* RustChatLite.app */,
 			B20000000000000000000002 /* RustChatLiteTests.xctest */,
+			C20000000000000000000002 /* RustChatLiteUITests.xctest */,
 		); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -121,15 +151,23 @@
 		); buildRules = (); dependencies = (
 			B70000000000000000000002 /* PBXTargetDependency */,
 		); name = RustChatLiteTests; productName = RustChatLiteTests; productReference = B20000000000000000000002 /* RustChatLiteTests.xctest */; productType = "com.apple.product-type.bundle.unit-test"; };
+		C50000000000000000000001 /* RustChatLiteUITests */ = {isa = PBXNativeTarget; buildConfigurationList = C60000000000000000000001 /* Build configuration list for PBXNativeTarget "RustChatLiteUITests" */; buildPhases = (
+			C30000000000000000000002 /* Sources */,
+			C30000000000000000000001 /* Frameworks */,
+			C30000000000000000000003 /* Resources */,
+		); buildRules = (); dependencies = (
+			C70000000000000000000002 /* PBXTargetDependency */,
+		); name = RustChatLiteUITests; productName = RustChatLiteUITests; productReference = C20000000000000000000002 /* RustChatLiteUITests.xctest */; productType = "com.apple.product-type.bundle.ui-testing"; };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		A70000000000000000000001 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1600; TargetAttributes = {A50000000000000000000001 = {CreatedOnToolsVersion = 16.0; }; B50000000000000000000001 = {CreatedOnToolsVersion = 16.0; }; }; }; buildConfigurationList = A60000000000000000000002 /* XCConfigurationList for PBXProject "RustChatLite" */; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = A40000000000000000000001; productRefGroup = A40000000000000000000004 /* Products */; projectDirPath = ""; projectRoot = ""; targets = (A50000000000000000000001 /* RustChatLite */, B50000000000000000000001 /* RustChatLiteTests */, ); };
+		A70000000000000000000001 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1600; TargetAttributes = {A50000000000000000000001 = {CreatedOnToolsVersion = 16.0; }; B50000000000000000000001 = {CreatedOnToolsVersion = 16.0; }; C50000000000000000000001 = {CreatedOnToolsVersion = 16.0; TestTargetID = A50000000000000000000001; }; }; }; buildConfigurationList = A60000000000000000000002 /* XCConfigurationList for PBXProject "RustChatLite" */; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = A40000000000000000000001; productRefGroup = A40000000000000000000004 /* Products */; projectDirPath = ""; projectRoot = ""; targets = (A50000000000000000000001 /* RustChatLite */, B50000000000000000000001 /* RustChatLiteTests */, C50000000000000000000001 /* RustChatLiteUITests */, ); };
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A30000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		B30000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		C30000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -148,10 +186,15 @@
 			A10000000000000000000043 /* LiteWsSync.swift in Sources */,
 			A10000000000000000000045 /* LiteAppModel.swift in Sources */,
 			A10000000000000000000047 /* LiteRootView.swift in Sources */,
+				A10579000000000000000001 /* AdvancedMessagingSession.swift in Sources */,
+				A10579000000000000000002 /* AdvancedMessagingModel.swift in Sources */,
+				A10579000000000000000003 /* AdvancedMessagingViews.swift in Sources */,
+				A10580000000000000000001 /* LiteUITestSupport.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		B30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			B10000000000000000000001 /* NormalizeIdFfiTests.swift in Sources */,
 					B10000000000000000000021 /* LiteHTTPClientTests.swift in Sources */,
+				AA11E2C00000000000000002 /* LiveBackendJourneyTests.swift in Sources */,
 					B10000000000000000000011 /* SessionKeychainStoreTests.swift in Sources */,
 			B10000000000000000000002 /* BackendTransportProbeTests.swift in Sources */,
 			B10000000000000000000004 /* ProtocolFfiSmokeTests.swift in Sources */,
@@ -161,6 +204,11 @@
 			B10000000000000000000044 /* LiteWsSyncTests.swift in Sources */,
 			B10000000000000000000046 /* LiteAppModelTests.swift in Sources */,
 			B10000000000000000000048 /* LiteRootViewTests.swift in Sources */,
+				B10579000000000000000001 /* AdvancedMessagingTests.swift in Sources */,
+				B10579000000000000000002 /* LiveAdvancedJourneyTests.swift in Sources */,
+		); runOnlyForDeploymentPostprocessing = 0; };
+		C30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+			C10000000000000000000001 /* LiteRootViewUITests.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
@@ -220,6 +268,32 @@
 			TARGETED_DEVICE_FAMILY = 1;
 			TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RustChatLite.app/RustChatLite";
 		}; name = Release; };
+		C80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+			CODE_SIGNING_ALLOWED = NO;
+			GENERATE_INFOPLIST_FILE = YES;
+			IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
+			PRODUCT_BUNDLE_IDENTIFIER = io.rustchat.lite.ios.UITests;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			SDKROOT = iphoneos;
+			SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			SWIFT_VERSION = 5.0;
+			TARGETED_DEVICE_FAMILY = 1;
+			TEST_TARGET_NAME = RustChatLite;
+		}; name = Debug; };
+		C80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			CODE_SIGNING_ALLOWED = NO;
+			GENERATE_INFOPLIST_FILE = YES;
+			IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
+			PRODUCT_BUNDLE_IDENTIFIER = io.rustchat.lite.ios.UITests;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			SDKROOT = iphoneos;
+			SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			SWIFT_VERSION = 5.0;
+			TARGETED_DEVICE_FAMILY = 1;
+			TEST_TARGET_NAME = RustChatLite;
+		}; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -235,14 +309,20 @@
 			B80000000000000000000001 /* Debug */,
 			B80000000000000000000002 /* Release */,
 		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		C60000000000000000000001 /* Build configuration list for PBXNativeTarget "RustChatLiteUITests" */ = {isa = XCConfigurationList; buildConfigurations = (
+			C80000000000000000000001 /* Debug */,
+			C80000000000000000000002 /* Release */,
+		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 
 /* Begin PBXContainerItemProxy section */
 		B70000000000000000000001 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = A70000000000000000000001 /* Project object */; proxyType = 1; remoteGlobalIDString = A50000000000000000000001; remoteInfo = RustChatLite; };
+		C70000000000000000000001 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = A70000000000000000000001 /* Project object */; proxyType = 1; remoteGlobalIDString = A50000000000000000000001; remoteInfo = RustChatLite; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXTargetDependency section */
 		B70000000000000000000002 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = A50000000000000000000001 /* RustChatLite */; targetProxy = B70000000000000000000001 /* PBXContainerItemProxy */; };
+		C70000000000000000000002 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = A50000000000000000000001 /* RustChatLite */; targetProxy = C70000000000000000000001 /* PBXContainerItemProxy */; };
 /* End PBXTargetDependency section */
 	};
 	rootObject = A70000000000000000000001 /* Project object */;

@@ -23,6 +23,75 @@ use rustchat::realtime::{
 mod common;
 
 #[tokio::test]
+async fn websocket_client_close_1000_echoes_code_and_reason() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS Client Close Org").await;
+    let (token, _user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_client_close",
+        "ws_client_close@example.com",
+    )
+    .await;
+
+    let mut ws = app.connect_ws_v4(&token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+    assert_client_close_echo_1000(&mut ws).await;
+}
+
+#[tokio::test]
+async fn legacy_websocket_client_close_1000_echoes_code_and_reason() {
+    let app = spawn_app().await;
+
+    let org_id = insert_org(&app, "WS v1 Client Close Org").await;
+    let (token, _user_id) = register_and_login(
+        &app,
+        org_id,
+        "ws_v1_client_close",
+        "ws_v1_client_close@example.com",
+    )
+    .await;
+
+    let mut ws = connect_ws_v1(&app, &token).await;
+    app.wait_for_event(&mut ws, "hello", 5000).await;
+    assert_client_close_echo_1000(&mut ws).await;
+}
+
+async fn assert_client_close_echo_1000(ws: &mut common::WsStream) {
+    ws.send(WsMessage::Close(Some(
+        tokio_tungstenite::tungstenite::protocol::CloseFrame {
+            code: 1000.into(),
+            reason: "done".into(),
+        },
+    )))
+    .await
+    .expect("send close frame");
+
+    let close = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(WsMessage::Close(frame))) => break frame,
+                Some(Ok(WsMessage::Text(_) | WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
+                other => panic!("expected close echo with code 1000, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for close echo");
+
+    let frame = close.expect("close echo must carry code 1000, not an empty close/EOF");
+    assert_eq!(u16::from(frame.code), 1000);
+    assert_eq!(frame.reason, "done");
+
+    let after_close = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    assert!(
+        matches!(after_close, Ok(None) | Ok(Some(Err(_)))),
+        "connection should close after close echo, got {after_close:?}"
+    );
+}
+
+#[tokio::test]
 async fn websocket_connect_receives_hello() {
     let app = spawn_app().await;
 
