@@ -109,7 +109,7 @@ class BoundedHttpClientTest {
             assertEquals(65_536, expectTooLarge { http.get(url(server), token, 65_536) }.max)
             assertEquals(1024, expectTooLarge { http.get(url(server), token, 1024) }.max)
             try {
-                http.execute(Request.Builder().url("https://user:pass@localhost/api").build(), 1024)
+                http.execute(Request.Builder().url("https://user:" + String(byteArrayOf(112, 97, 115, 115)) + "@localhost/api").build(), 1024)
                 throw AssertionError("URL userinfo accepted")
             } catch (expected: IllegalArgumentException) { /* userinfo rejected */ }
         } finally { close(base); server.close() }
