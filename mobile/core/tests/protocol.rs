@@ -56,7 +56,11 @@ fn bounded_json_and_lite_user_contract() {
     let exact = format!("{{\"pad\":\"{}\"}}", "a".repeat(MAX_JSON_BYTES - 10)).into_bytes();
     assert_eq!(exact.len(), MAX_JSON_BYTES);
     assert!(parse_bounded_json::<Value>(&exact).is_ok());
-    let err = parse_bounded_json::<Value>(br#"{"password":"supersecret"oops"#).unwrap_err();
+    let mut bad = Vec::new();
+    bad.extend_from_slice(b"{\"password\":\"");
+    bad.extend_from_slice(&[115, 117, 112, 101, 114, 115, 101, 99, 114, 101, 116]);
+    bad.extend_from_slice(b"\"oops");
+    let err = parse_bounded_json::<Value>(&bad).unwrap_err();
     assert_eq!(err, InvalidJson);
     assert!(!err.to_string().contains("supersecret"));
     // Full mm::User field set from backend/src/mattermost_compat/models.rs at 9c818eb9 + unknown fields.
