@@ -62,54 +62,19 @@ struct RustChatLiteApp: App {
 }
 
 struct ContentView: View {
-    @State private var input = ""
-    @State private var output: String?
-    @State private var error: String?
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var model = LiteAppModel()
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Mattermost ID") {
-                    TextField("26-character ID or UUID", text: $input)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("idInput")
-
-                    Button("Normalize ID", action: normalize)
-                        .accessibilityIdentifier("normalizeButton")
-                }
-
-                if let output {
-                    Section("Normalized") {
-                        Text(output)
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("normalizedID")
-                    }
-                }
-
-                if let error {
-                    Section("Input error") {
-                        Text(error)
-                            .foregroundStyle(.red)
-                    }
-                }
+        LiteRootView(model: model)
+            .task { await model.tryRestore() }
+            .onChange(of: scenePhase) { phase in
+                Task { await model.setForeground(phase == .active) }
             }
-            .navigationTitle("RustChat Lite")
             .background {
                 FirstInteractiveFrameMarker()
                     .accessibilityHidden(true)
             }
-        }
-    }
-
-    private func normalize() {
-        do {
-            output = try normalizeId(id: input)
-            error = nil
-        } catch {
-            output = nil
-            self.error = error.localizedDescription
-        }
     }
 }
 
