@@ -389,6 +389,7 @@ version = "0.1.0"
 dependencies = [
  "camino",
  "rustchat-lite-core",
+ "serde_json",
  "thiserror",
  "uniffi",
  "uniffi_bindgen",

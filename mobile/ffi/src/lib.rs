@@ -4,6 +4,9 @@
 //! sharing. UniFFI 0.33 macro glue handles unsafe buffer conversions; `core` pre-validates
 //! lengths/chars before parsing and returns typed errors, never panicking on bad input.
 use rustchat_lite_core::{CoreError, LiteUser, PostDraft};
+pub mod auth_ffi;
+pub mod protocol_ffi;
+pub mod session_sync_ffi;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
     #[error("invalid input")]

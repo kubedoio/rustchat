@@ -1,11 +1,19 @@
 package io.rustchat.lite.android
 
 import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
@@ -19,11 +27,19 @@ class MainActivityTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun normalizesMattermostIdThroughRustFfi() {
-        composeRule.onNodeWithTag("normalize-id").performClick()
-        composeRule.onNodeWithTag("normalized-id")
-            .assertIsDisplayed()
-            .assertTextContains("ne9rk39eucjp8jnsejubef4yyy", substring = true)
+    fun loginScreenMasksPasswordAndGatesButtonsWithoutNetwork() {
+        SecureSessionStore(InstrumentationRegistry.getInstrumentation().targetContext).clearAll()
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("server-input").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("server-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("username-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("password-login-button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("sso-login-button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("server-input").performTextInput("https://chat.example.com")
+        composeRule.onNodeWithTag("username-input").performTextInput("alice")
+        composeRule.onNodeWithTag("password-input").performTextInput("super-secret-pw")
+        composeRule.onNodeWithTag("password-input").assert(SemanticsMatcher.expectValue(SemanticsProperties.Password, Unit))
+        composeRule.onNodeWithTag("password-login-button").assertIsEnabled().assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithTag("sso-login-button").assertIsEnabled()
     }
 
     @Test

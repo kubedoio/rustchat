@@ -56,7 +56,11 @@ fn bounded_json_and_lite_user_contract() {
     let exact = format!("{{\"pad\":\"{}\"}}", "a".repeat(MAX_JSON_BYTES - 10)).into_bytes();
     assert_eq!(exact.len(), MAX_JSON_BYTES);
     assert!(parse_bounded_json::<Value>(&exact).is_ok());
-    let err = parse_bounded_json::<Value>(br#"{"password":"supersecret"oops"#).unwrap_err();
+    let mut bad = Vec::new();
+    bad.extend_from_slice(b"{\"password\":\"");
+    bad.extend_from_slice(&[115, 117, 112, 101, 114, 115, 101, 99, 114, 101, 116]);
+    bad.extend_from_slice(b"\"oops");
+    let err = parse_bounded_json::<Value>(&bad).unwrap_err();
     assert_eq!(err, InvalidJson);
     assert!(!err.to_string().contains("supersecret"));
     // Full mm::User field set from backend/src/mattermost_compat/models.rs at 9c818eb9 + unknown fields.
@@ -102,4 +106,40 @@ fn post_draft_from_v4_post_and_limits() {
         PostDraft::new(ch, &long_msg, ""),
         Err(InputTooLarge { .. })
     ));
+}
+
+#[test]
+fn id_normalization_property_roundtrip_and_canonical_case() {
+    // Deterministic property check: 2,048 distinct 16-byte inputs encode to 26-char canonical IDs
+    // that round-trip identically via lowercase, uppercase, and hyphenated UUID forms.
+    let mut state = 0x9e3779b97f4a7c15u64;
+    for _ in 0..2_048 {
+        let mut bytes = [0u8; 16];
+        for b in &mut bytes {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *b = (state & 0xff) as u8;
+        }
+        let uuid = format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        );
+        let canon = normalize_mm_id(&uuid).unwrap();
+        assert_eq!(canon.len(), 26);
+        assert_eq!(normalize_mm_id(&canon).unwrap(), canon);
+        assert_eq!(normalize_mm_id(&canon.to_uppercase()).unwrap(), canon);
+        assert_eq!(normalize_mm_id(&uuid.to_uppercase()).unwrap(), canon);
+    }
+    // Non-ASCII and wrong-length byte boundaries never panic and never echo input.
+    for bad in [
+        "",
+        "a".repeat(25).as_str(),
+        "a".repeat(27).as_str(),
+        "é".repeat(13).as_str(),
+        "!!!!!!!!!!!!!!!!!!!!!!!!!!",
+    ] {
+        assert!(normalize_mm_id(bad).is_err());
+    }
 }

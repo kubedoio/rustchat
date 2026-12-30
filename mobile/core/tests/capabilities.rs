@@ -132,3 +132,27 @@ fn seeded_lcg_fuzz_non_vacuity() {
     }
     assert!(c_ok > 0 && c_ok < 3_000 && h_ok > 0 && h_ok < 3_000);
 }
+
+#[test]
+fn real_v062_client_config_fixture_negotiates_caps() {
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/v062_real.json")).unwrap();
+    let raw = serde_json::to_vec(&doc["config_client_old"]).unwrap();
+    let caps = Caps::from_json(&raw).unwrap();
+    assert_eq!(caps.mm_version(), "9.5.0");
+    assert!(caps.oidc_enabled() && caps.google_oauth_enabled() && caps.office365_oauth_enabled());
+    for non_lite in [
+        "saml",
+        "ldap",
+        "mfa",
+        "plugins",
+        "calls",
+        "compliance",
+        "unknown_future_feature",
+    ] {
+        assert!(
+            !caps.feature_enabled(non_lite),
+            "non-Lite feature must stay disabled: {non_lite}"
+        );
+    }
+}
