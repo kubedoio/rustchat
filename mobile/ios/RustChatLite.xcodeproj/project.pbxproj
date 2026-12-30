@@ -11,6 +11,8 @@
 		A10000000000000000000003 /* RustChatLiteFFI.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* RustChatLiteFFI.xcframework */; };
 		B10000000000000000000001 /* NormalizeIdFfiTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000001 /* NormalizeIdFfiTests.swift */; };
 		B10000000000000000000002 /* BackendTransportProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000003 /* BackendTransportProbeTests.swift */; };
+		A10000000000000000000021 /* LiteHTTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000021 /* LiteHTTPClient.swift */; };
+		B10000000000000000000021 /* LiteHTTPClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000021 /* LiteHTTPClientTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -21,6 +23,8 @@
 		A20000000000000000000005 /* RustChatLite.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RustChatLite.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000000000000000000001 /* NormalizeIdFfiTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NormalizeIdFfiTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000003 /* BackendTransportProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackendTransportProbeTests.swift; sourceTree = "<group>"; };
+		A20000000000000000000021 /* LiteHTTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteHTTPClient.swift; sourceTree = "<group>"; };
+		B20000000000000000000021 /* LiteHTTPClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteHTTPClientTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000002 /* RustChatLiteTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RustChatLiteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -42,10 +46,12 @@
 			A20000000000000000000001 /* RustChatLiteApp.swift */,
 			A20000000000000000000002 /* rustchat_lite_ffi.swift */,
 			A20000000000000000000004 /* Info.plist */,
+			A20000000000000000000021 /* LiteHTTPClient.swift */,
 		); path = .; sourceTree = "<group>"; };
 		B40000000000000000000001 /* RustChatLiteTests */ = {isa = PBXGroup; children = (
 			B20000000000000000000001 /* NormalizeIdFfiTests.swift */,
 			B20000000000000000000003 /* BackendTransportProbeTests.swift */,
+			B20000000000000000000021 /* LiteHTTPClientTests.swift */,
 		); path = RustChatLiteTests; sourceTree = "<group>"; };
 		A40000000000000000000003 /* Frameworks */ = {isa = PBXGroup; children = (
 			A20000000000000000000003 /* RustChatLiteFFI.xcframework */,
@@ -84,10 +90,12 @@
 		A30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			A10000000000000000000001 /* RustChatLiteApp.swift in Sources */,
 			A10000000000000000000002 /* rustchat_lite_ffi.swift in Sources */,
+			A10000000000000000000021 /* LiteHTTPClient.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		B30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			B10000000000000000000001 /* NormalizeIdFfiTests.swift in Sources */,
 			B10000000000000000000002 /* BackendTransportProbeTests.swift in Sources */,
+			B10000000000000000000021 /* LiteHTTPClientTests.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 

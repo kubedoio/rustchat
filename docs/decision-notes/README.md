@@ -40,21 +40,22 @@ and leave detailed review context in the PR body.
 ## Index
 
 - [2026-12-16 — v0.6.2 integration branch and follow-up combination](./2026-12-16-v062-integration.md)
-- [2026-12-24 — Flush upload temp files before S3 upload](./2026-12-24-upload-temp-file-flush.md)
 - [2026-12-24 — Record client IP on session login rows](./2026-12-24-session-login-ip-address.md)
+- [2026-12-24 — Flush upload temp files before S3 upload](./2026-12-24-upload-temp-file-flush.md)
 - [2026-12-25 — E7 G0 ratification (P1)](./2026-12-25-g0-ratification-p1.md)
 - [2026-12-25 — G1a mobile core/UniFFI disposable prototype](./2026-12-25-g1a-mobile-prototype.md)
 - [2026-12-25 — G1b Android shell and CI prototype](./2026-12-25-g1b-android-shell.md)
 - [2026-12-25 — G1c iOS shell and CI prototype](./2026-12-25-g1c-ios-shell.md)
 - [2026-12-26 — G1 startup timing marker interpretation](./2026-12-26-g1-startup-markers.md)
-- [2026-12-28 — RustChat Lite product design and proposed push contract](./2026-12-28-mobile-product-design.md)
 - [2026-12-28 — G1 Rust HTTPS transport probe and WS frame codec](./2026-12-28-g1-rust-transport-probe.md)
+- [2026-12-28 — RustChat Lite product design and proposed push contract](./2026-12-28-mobile-product-design.md)
 - [2026-12-29 — G1 Rust WSS transport probe](./2026-12-29-g1-rust-wss-probe.md)
 - [2026-12-29 — #575 v4 protocol DTOs and bounds](./2026-12-29-g575-protocol-dtos.md)
 - [2026-12-30 — G1 transport disposition for native messaging](./2026-12-30-g1-transport-disposition.md)
 - [2026-12-30 — #575 capabilities and HTTP errors](./2026-12-30-g575-capabilities-errors.md)
 - [2026-12-30 — #575 session origin, namespace, and state machine](./2026-12-30-g575-session-iface.md)
 - [2026-12-30 — Android Keystore-backed secure session storage](./2026-12-30-g576-android-keystore.md)
+- [2026-12-30 — #576 bounded redirect-refusing iOS HTTP transport](./2026-12-30-g576-ios-http.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a
