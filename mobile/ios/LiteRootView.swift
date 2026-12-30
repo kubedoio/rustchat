@@ -1,6 +1,7 @@
 import SwiftUI
 enum LiteUIFormat {
-    static func channelTitle(_ ch: ChannelRecord) -> String { ch.displayName.isEmpty ? ch.name : ch.displayName }
+    static let presenceStatuses: Set<String> = ["online", "away", "dnd", "offline"]
+    static func channelTitle(_ ch: ChannelRecord) -> String { MessagingSession.safeDisplay(ch.displayName.isEmpty ? ch.name : ch.displayName) }
     static func channelTypeLabel(_ ch: ChannelRecord) -> String {
         switch ch.channelType {
         case "D": return "Direct"
@@ -8,6 +9,25 @@ enum LiteUIFormat {
         default: return "Channel"
         }
     }
+    static func dmPeerUserId(_ ch: ChannelRecord, currentUserId: String) -> String? {
+        guard ch.channelType == "D" else { return nil }
+        let parts: [String]
+        if ch.name.contains("__") { parts = ch.name.components(separatedBy: "__") }
+        else if ch.name.hasPrefix("dm_") { parts = String(ch.name.dropFirst(3)).components(separatedBy: "_") }
+        else { return nil }
+        guard parts.count == 2, let a = try? normalizeId(id: parts[0]), let b = try? normalizeId(id: parts[1]) else { return nil }
+        let selfId = (try? normalizeId(id: currentUserId)) ?? currentUserId
+        if a != selfId { return a }; if b != selfId { return b }; return nil
+    }
+    static func presenceIndicator(_ status: String) -> String {
+        switch status { case "online": return "●"; case "away": return "◐"; case "dnd": return "⊘"; case "offline": return "○"; default: return "" }
+    }
+    static func presenceAccessibilityLabel(_ status: String) -> String? {
+        presenceStatuses.contains(status) ? "Presence: \(status)" : nil
+    }
+    static func mentionBadgeText(_ count: Int64) -> String? { count > 0 ? "@\(count)" : nil }
+    static func mentionAccessibilityLabel(_ count: Int64) -> String { "\(max(0, count)) mentions" }
+    static func unreadAccessibilityLabel(_ count: Int64) -> String { "\(max(0, count)) unread messages" }
     static func canSubmitPassword(server: String, user: String, password: String, busy: Bool) -> Bool {
         !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty && !busy
     }
@@ -34,6 +54,31 @@ struct LiteRootView: View {
         }
     }
 
+    @ViewBuilder private func mentionBadge(_ count: Int64) -> some View {
+        if let badge = LiteUIFormat.mentionBadgeText(count) {
+            Text(verbatim: badge).font(.caption).padding(6).background(Color.secondary.opacity(0.2)).clipShape(Capsule())
+                .accessibilityLabel(Text(verbatim: LiteUIFormat.mentionAccessibilityLabel(count)))
+        }
+    }
+
+    @ViewBuilder private func unreadBadge(_ count: Int64) -> some View {
+        if let badge = LiteUIFormat.unreadBadgeText(count) {
+            Text(verbatim: badge).font(.caption).padding(6).background(Color.secondary.opacity(0.2)).clipShape(Capsule())
+                .accessibilityLabel(Text(verbatim: LiteUIFormat.unreadAccessibilityLabel(count)))
+        }
+    }
+
+    @ViewBuilder private func presenceBadge(_ status: String) -> some View {
+        if let label = LiteUIFormat.presenceAccessibilityLabel(status) {
+            HStack(spacing: 4) {
+                Text(verbatim: LiteUIFormat.presenceIndicator(status)).font(.caption).accessibilityHidden(true)
+                Text(verbatim: status).font(.caption).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: label))
+        }
+    }
+
     private var banners: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let banner = model.statusBanner { Text(verbatim: banner).font(.caption).foregroundStyle(.red).accessibilityIdentifier("statusBanner") }
@@ -50,11 +95,11 @@ struct LiteRootView: View {
                 Text("Connect to your server with password or browser SSO.").font(.subheadline).foregroundStyle(.secondary)
                 TextField("Server URL (https://...)", text: $model.serverInput)
                     .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.URL)
-                    .textFieldStyle(.roundedBorder).accessibilityIdentifier("serverInput")
+                    .textFieldStyle(.roundedBorder).frame(minHeight: 44).accessibilityIdentifier("serverInput")
                 TextField("Username or email", text: $username)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .textFieldStyle(.roundedBorder).accessibilityIdentifier("loginIdInput")
-                SecureField("Password", text: $password).textFieldStyle(.roundedBorder).accessibilityIdentifier("passwordInput")
+                    .textFieldStyle(.roundedBorder).frame(minHeight: 44).accessibilityIdentifier("loginIdInput")
+                SecureField("Password", text: $password).textFieldStyle(.roundedBorder).frame(minHeight: 44).accessibilityIdentifier("passwordInput")
                 banners
                 if model.busy { ProgressView().accessibilityIdentifier("busySpinner") }
                 Button("Sign in") {
@@ -74,25 +119,39 @@ struct LiteRootView: View {
 
     private var channelsView: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(verbatim: model.username).font(.headline)
-                Spacer()
-                if let badge = LiteUIFormat.unreadBadgeText(model.teamUnread) { Text(verbatim: badge).font(.caption).padding(6).background(Color.secondary.opacity(0.2)).clipShape(Capsule()) }
-                Button("Sign out") { Task { await model.logout() } }.frame(minWidth: 44, minHeight: 44).accessibilityIdentifier("logoutButton")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(verbatim: model.username).font(.headline)
+                    Spacer()
+                    Button("Sign out") { Task { await model.logout() } }.frame(minWidth: 44, minHeight: 44).accessibilityIdentifier("logoutButton")
+                }
+                HStack(spacing: 12) {
+                    unreadBadge(model.teamUnread)
+                    mentionBadge(model.mentionCount)
+                    Spacer()
+                }
             }
             .padding(.horizontal)
             banners
             List {
                 ForEach(model.channels, id: \.id) { ch in
                     Button { Task { await model.openChannel(ch) } } label: {
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(verbatim: LiteUIFormat.channelTitle(ch)).foregroundStyle(.primary)
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: LiteUIFormat.channelTitle(ch)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                                 Text(LiteUIFormat.channelTypeLabel(ch)).font(.caption).foregroundStyle(.secondary)
+                                if ch.channelType == "D", let peer = LiteUIFormat.dmPeerUserId(ch, currentUserId: model.currentUserId), let status = model.presence[peer] {
+                                    presenceBadge(status)
+                                }
                             }
                             Spacer()
+                            VStack(alignment: .trailing, spacing: 4) {
+                                mentionBadge(model.channelMentionCounts[ch.id] ?? 0)
+                                unreadBadge(model.channelUnreadCounts[ch.id] ?? 0)
+                            }
                         }
-                        .frame(minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityIdentifier("channel-\(ch.id)")
                 }
@@ -115,6 +174,7 @@ struct LiteRootView: View {
             List {
                 ForEach(model.messages, id: \.id) { m in
                     VStack(alignment: .leading, spacing: 4) {
+                        if let status = model.presence[m.senderId] { presenceBadge(status) }
                         Text(verbatim: m.text).textSelection(.enabled).accessibilityIdentifier("messageText-\(m.id)")
                         HStack {
                             Text(verbatim: m.sendState).font(.caption2).foregroundStyle(m.sendState == "failed" ? Color.red : Color.secondary)
@@ -128,7 +188,7 @@ struct LiteRootView: View {
                         }
                         if editingId == m.id {
                             HStack {
-                                TextField("Edit message", text: $editDraft).textFieldStyle(.roundedBorder)
+                                TextField("Edit message", text: $editDraft).textFieldStyle(.roundedBorder).frame(minHeight: 44)
                                 Button("Save") { Task { await model.edit(m, newText: editDraft); editingId = nil } }.frame(minWidth: 44, minHeight: 44)
                                 Button("Cancel") { editingId = nil }.frame(minWidth: 44, minHeight: 44)
                             }
@@ -138,7 +198,7 @@ struct LiteRootView: View {
             }
             .listStyle(.plain)
             HStack {
-                TextField("Message", text: $draft).textFieldStyle(.roundedBorder).accessibilityIdentifier("composerInput")
+                TextField("Message", text: $draft).textFieldStyle(.roundedBorder).frame(minHeight: 44).accessibilityIdentifier("composerInput")
                 Button("Send") { let text = draft; draft = ""; Task { await model.send(text) } }
                     .disabled(!LiteUIFormat.canSend(input: draft)).frame(minWidth: 44, minHeight: 44).accessibilityIdentifier("sendButton")
             }
