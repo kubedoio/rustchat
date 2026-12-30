@@ -63,6 +63,7 @@ internal class SecureSessionStore(context: Context) {
         writeRoot(root)
     }
 
+    fun removeIfTokenMatches(storageKey: String, token: String) = synchronized(lock) { if (load(storageKey)?.token == token) remove(storageKey) }
     fun clearAll() = synchronized(lock) { writeRoot(emptyRoot()) }
 
     private fun toSession(key: String, obj: JSONObject): StoredSession {
