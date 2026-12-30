@@ -5,6 +5,7 @@ pub mod events;
 pub mod models;
 pub mod protocol;
 pub mod session;
+pub mod sync;
 #[cfg(feature = "transport-probe")]
 pub mod transport_probe;
 use serde::Deserialize;
