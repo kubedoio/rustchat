@@ -54,6 +54,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — G1 transport disposition for native messaging](./2026-12-30-g1-transport-disposition.md)
 - [2026-12-30 — #575 capabilities and HTTP errors](./2026-12-30-g575-capabilities-errors.md)
 - [2026-12-30 — #575 session origin, namespace, and state machine](./2026-12-30-g575-session-iface.md)
+- [2026-12-30 — #575 bounded WebSocket event parsing](./2026-12-30-g575-ws-events.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a
