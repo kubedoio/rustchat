@@ -52,6 +52,7 @@ and leave detailed review context in the PR body.
 - [2026-12-29 — G1 Rust WSS transport probe](./2026-12-29-g1-rust-wss-probe.md)
 - [2026-12-29 — #575 v4 protocol DTOs and bounds](./2026-12-29-g575-protocol-dtos.md)
 - [2026-12-30 — #575 capabilities and HTTP errors](./2026-12-30-g575-capabilities-errors.md)
+- [2026-12-30 — #575 UniFFI protocol and REST exports](./2026-12-30-g575-ffi-protocol.md)
 - [2026-12-30 — #575 bounded WebSocket event parsing](./2026-12-30-g575-ws-events.md)
 - [2026-12-30 — #575 REST DTOs and pagination bounds](./2026-12-30-g575-rest-models.md)
 - [2026-12-30 — #575 session origin, namespace, and state machine](./2026-12-30-g575-session-iface.md)
