@@ -98,7 +98,12 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
     }
     private func handleWsEvents(_ events: [WsEventRecord]) async {
         guard let m = msg else { return }
+        let gen = workspaceGen
         for ev in events { if let p = ev.post { m.applyIncomingPost(p) } }
+        // Backend buffers hub events only on connected sockets; `initial_load` after hello/replay is the
+        // reconnect snapshot hint (ADR-009), so reload channels/unread/open page authoritatively over HTTP.
+        if events.contains(where: { $0.eventName == "initial_load" }) { try? await refreshSnapshotOnMain(expectedGen: gen) }
+        guard gen == workspaceGen, msg === m else { return }
         if let ch = activeChannelId { messages = m.snapshotMessages(channelId: ch) }
     }
     private func refreshSnapshotOnMain(expectedGen: Int) async throws {
@@ -133,11 +138,11 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
     }
     func send(_ text: String) async {
         guard let m = msg, let ch = activeChannelId else { return }
-        do { _ = try await m.sendMessage(channelId: ch, text: text) } catch { statusBanner = "Message not sent — failed bubble can be retried" }; messages = m.snapshotMessages(channelId: ch)
+        do { _ = try await m.sendMessage(channelId: ch, text: text); statusBanner = nil } catch { statusBanner = "Message not sent — failed bubble can be retried" }; messages = m.snapshotMessages(channelId: ch)
     }
     func retry(_ item: MobileMessage) async {
         guard let m = msg, let ch = activeChannelId, let key = item.clientMsgId else { return }
-        do { try await m.retryMessage(clientMsgId: key) } catch { statusBanner = "Retry failed — message still not sent" }; messages = m.snapshotMessages(channelId: ch)
+        do { try await m.retryMessage(clientMsgId: key); statusBanner = nil } catch { statusBanner = "Retry failed — message still not sent" }; messages = m.snapshotMessages(channelId: ch)
     }
     func edit(_ item: MobileMessage, newText: String) async {
         guard let m = msg, let ch = activeChannelId else { return }
