@@ -64,6 +64,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — Android Keystore-backed secure session storage](./2026-12-30-g576-android-keystore.md)
 - [2026-12-30 — Bounded OkHttp transport for Android shell](./2026-12-30-g576-android-http.md)
 - [2026-12-30 — #576 Android PKCE session client](./2026-12-30-g576-android-pkce-client.md)
+- [2026-12-30 — #576 Android system-browser OAuth callback bridge](./2026-12-30-g576-android-pkce-browser.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a
