@@ -26,6 +26,8 @@
 		B10000000000000000000044 /* LiteWsSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000044 /* LiteWsSyncTests.swift */; };
 		A10000000000000000000045 /* LiteAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000045 /* LiteAppModel.swift */; };
 		B10000000000000000000046 /* LiteAppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000046 /* LiteAppModelTests.swift */; };
+		A10000000000000000000047 /* LiteRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000047 /* LiteRootView.swift */; };
+		B10000000000000000000048 /* LiteRootViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000048 /* LiteRootViewTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -52,6 +54,8 @@
 		B20000000000000000000044 /* LiteWsSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteWsSyncTests.swift; sourceTree = "<group>"; };
 		A20000000000000000000045 /* LiteAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteAppModel.swift; sourceTree = "<group>"; };
 		B20000000000000000000046 /* LiteAppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteAppModelTests.swift; sourceTree = "<group>"; };
+		A20000000000000000000047 /* LiteRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteRootView.swift; sourceTree = "<group>"; };
+		B20000000000000000000048 /* LiteRootViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteRootViewTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -79,6 +83,7 @@
 			A20000000000000000000041 /* MessagingSession.swift */,
 			A20000000000000000000043 /* LiteWsSync.swift */,
 			A20000000000000000000045 /* LiteAppModel.swift */,
+			A20000000000000000000047 /* LiteRootView.swift */,
 		); path = .; sourceTree = "<group>"; };
 		B40000000000000000000001 /* RustChatLiteTests */ = {isa = PBXGroup; children = (
 			B20000000000000000000001 /* NormalizeIdFfiTests.swift */,
@@ -91,6 +96,7 @@
 			B20000000000000000000042 /* MessagingSessionTests.swift */,
 			B20000000000000000000044 /* LiteWsSyncTests.swift */,
 			B20000000000000000000046 /* LiteAppModelTests.swift */,
+			B20000000000000000000048 /* LiteRootViewTests.swift */,
 		); path = RustChatLiteTests; sourceTree = "<group>"; };
 		A40000000000000000000003 /* Frameworks */ = {isa = PBXGroup; children = (
 			A20000000000000000000003 /* RustChatLiteFFI.xcframework */,
@@ -136,6 +142,7 @@
 			A10000000000000000000041 /* MessagingSession.swift in Sources */,
 			A10000000000000000000043 /* LiteWsSync.swift in Sources */,
 			A10000000000000000000045 /* LiteAppModel.swift in Sources */,
+			A10000000000000000000047 /* LiteRootView.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		B30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			B10000000000000000000001 /* NormalizeIdFfiTests.swift in Sources */,
@@ -148,6 +155,7 @@
 			B10000000000000000000042 /* MessagingSessionTests.swift in Sources */,
 			B10000000000000000000044 /* LiteWsSyncTests.swift in Sources */,
 			B10000000000000000000046 /* LiteAppModelTests.swift in Sources */,
+			B10000000000000000000048 /* LiteRootViewTests.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
