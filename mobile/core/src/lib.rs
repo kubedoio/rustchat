@@ -2,6 +2,7 @@
 //! Pin: backend `v0.6.2` `9c818eb9621c9eff9f95ab01d9aaf511d9c4fecc`.
 pub mod auth;
 pub mod capabilities;
+pub mod events;
 pub mod protocol;
 pub mod session;
 #[cfg(feature = "transport-probe")]
