@@ -82,6 +82,9 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — iOS foreground WSS sync bridge](./2026-12-30-g578-ios-ws-bridge.md)
 - [2026-12-30 — #578 Android foreground WebSocket sync bridge](./2026-12-30-g578-ws-bridge.md)
 - [2026-12-30 — iOS reconnect initial_load snapshot refresh](./2026-12-30-ios-initial-load-resume-refresh.md)
+- [2026-12-30 — #577 Android presence and mention badges](./2026-12-30-g577-android-presence-mention-badges.md)
+- [2026-12-30 — #577 iOS presence and mention badges](./2026-12-30-g577-ios-presence-mention-badges.md)
+- [2026-12-30 — #579 advanced messaging core and UniFFI contracts](./2026-12-30-g579-advanced-messaging-core-contracts.md)
 - [2026-12-30 — Permanent mobile live acceptance and loopback control](./2026-12-30-permanent-mobile-live-acceptance.md)
 
 The directory currently holds one historical artifact retained for continuity:
