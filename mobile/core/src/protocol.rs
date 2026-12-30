@@ -34,6 +34,7 @@ struct RawPost {
     id: String, channel_id: String, user_id: String, root_id: String, message: String,
     #[serde(rename = "type")] post_type: String,
     create_at: i64, update_at: i64, delete_at: i64, is_pinned: bool,
+    #[serde(default)] file_ids: Vec<String>,
 }
 #[derive(Deserialize)]
 #[rustfmt::skip]
@@ -83,6 +84,7 @@ pub struct Post {
     pub update_at: i64,
     pub delete_at: i64,
     pub is_pinned: bool,
+    pub file_ids: Vec<String>,
 }
 impl Post {
     /// 2 MiB single-post cap covering `props`/`edit_history` (exceeds 64 KiB `MAX_JSON_BYTES`).
@@ -98,7 +100,17 @@ impl TryFrom<RawPost> for Post {
         r.channel_id = normalize_mm_id(&r.channel_id)?;
         r.user_id = normalize_mm_id(&r.user_id)?;
         r.root_id = norm_opt(&r.root_id)?;
-        mv!(Self, r; id channel_id user_id root_id message post_type create_at update_at delete_at is_pinned)
+        ensure(
+            r.file_ids.len() <= 100,
+            E::InputTooLarge {
+                actual: r.file_ids.len(),
+                max: 100,
+            },
+        )?;
+        for f in &mut r.file_ids {
+            *f = normalize_mm_id(f)?;
+        }
+        mv!(Self, r; id channel_id user_id root_id message post_type create_at update_at delete_at is_pinned file_ids)
     }
 }
 /// `from_json` builds validated pages; cursors are `order.first()`/`order.last()` (next/prev ids omitted).

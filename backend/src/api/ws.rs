@@ -207,11 +207,17 @@ async fn handle_socket(
 
     // Channel to signal a close frame should be sent, carrying code + reason.
     let (should_close_tx, mut should_close_rx) = tokio::sync::watch::channel(None::<(u16, String)>);
+    // Signalled when the client sends Close; tungstenite already queued the echo.
+    let (client_close_tx, mut client_close_rx) = tokio::sync::oneshot::channel::<()>();
 
     // Spawn task to forward hub messages to client
     let mut send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
+                _ = &mut client_close_rx => {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), sender.flush()).await;
+                    break;
+                }
                 msg_result = rx.recv() => {
                     match msg_result {
                         Ok(msg) => {
@@ -290,7 +296,10 @@ async fn handle_socket(
                             tracing::debug!("Failed to parse ClientEnvelope: {}", text);
                         }
                     }
-                    Ok(Message::Close(_)) => break,
+                    Ok(Message::Close(_)) => {
+                        let _ = client_close_tx.send(());
+                        break;
+                    }
                     Err(_) => break,
                     _ => {}
                 }
@@ -315,7 +324,10 @@ async fn handle_socket(
     loop {
         tokio::select! {
             _ = &mut send_task => break,
-            _ = &mut receive_task => break,
+            _ = &mut receive_task => {
+                let _ = tokio::time::timeout(Duration::from_secs(2), &mut send_task).await;
+                break;
+            },
             _ = &mut auth_expiry_sleep => {
                 tracing::info!(
                     user_id = %user_id,

@@ -27,17 +27,25 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
     @Published var messages: [MobileMessage] = []
     @Published var activeChannelId: String?
     @Published var teamUnread: Int64 = 0
+    @Published var mentionCount: Int64 = 0
+    @Published var channelMentionCounts: [String: Int64] = [:]
+    @Published var channelUnreadCounts: [String: Int64] = [:]
+    @Published var presence: [String: String] = [:]
     @Published var currentUserId = ""
+    @Published var advanced: AdvancedMessagingModel?
+    static let maxPresenceUsers = 500, maxStatusFetchIds = 100
     private let store: SessionKeychainStore, session: SessionController, pkce: PkceSessionClient
     private let allowInsecureLocal: Bool, messagingTransport: MessagingHTTPTransport
+    private let advancedClient: AdvancedHTTPClient?
     private let wsOpenSocket: ((URLRequest) -> WsConnection)?, presenter = LiteWebAuthPresenter()
     private var msg: MessagingSession?, bridge: LiteWsSync?
     private var workspaceGen = 0
-    init(store: SessionKeychainStore = SessionKeychainStore(), sessionTransport: SessionHTTPTransport = LiteSessionTransport(), machine: FfiSessionMachine? = nil, allowInsecureLocal: Bool = false, messagingTransport: MessagingHTTPTransport = LiteMessagingTransport(), wsOpenSocket: ((URLRequest) -> WsConnection)? = nil) {
+    init(store: SessionKeychainStore = SessionKeychainStore(), sessionTransport: SessionHTTPTransport = LiteSessionTransport(), machine: FfiSessionMachine? = nil, allowInsecureLocal: Bool = false, messagingTransport: MessagingHTTPTransport = LiteMessagingTransport(), wsOpenSocket: ((URLRequest) -> WsConnection)? = nil, advancedClient: AdvancedHTTPClient? = nil) {
         let m = machine ?? FfiSessionMachine()
         self.store = store; self.session = SessionController(store: store, machine: m, transport: sessionTransport, allowInsecureLocal: allowInsecureLocal)
         self.pkce = PkceSessionClient(store: store, machine: m, transport: sessionTransport, allowInsecureLocal: allowInsecureLocal)
         self.allowInsecureLocal = allowInsecureLocal; self.messagingTransport = messagingTransport; self.wsOpenSocket = wsOpenSocket
+        self.advancedClient = advancedClient
     }
     private func storedSession() -> StoredSession? { (try? store.active()) ?? nil }
     func tryRestore() async {
@@ -81,11 +89,20 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
         } catch { statusBanner = "SSO sign-in failed" }
     }
     private func setupWorkspace(baseUrl: String, userId: String, username: String) async {
-        workspaceGen += 1; let gen = workspaceGen; bridge?.close(); bridge = nil; let origin = (try? canonicalServerOrigin(input: baseUrl, allowInsecureLocal: allowInsecureLocal)) ?? baseUrl
+        workspaceGen += 1; let gen = workspaceGen; bridge?.close(); bridge = nil; advanced?.resetForAccountChange(); let origin = (try? canonicalServerOrigin(input: baseUrl, allowInsecureLocal: allowInsecureLocal)) ?? baseUrl
         self.username = username; self.currentUserId = userId; offline = false; statusBanner = nil
+        teamUnread = 0; mentionCount = 0; channelMentionCounts = [:]; channelUnreadCounts = [:]; presence = [:]
         let provider: () -> String? = { [store] in guard let s = try? store.active() else { return nil }; return s.token }
         let m = MessagingSession(baseUrl: origin, tokenProvider: provider, transport: messagingTransport, selfUserId: userId)
         msg = m; screen = "channels"
+        let accountKey = "\(origin)|\(userId)"
+        var resolvedAdvancedClient = advancedClient
+        if resolvedAdvancedClient == nil { resolvedAdvancedClient = try? AdvancedURLSessionClient(baseUrl: origin, tokenProvider: provider, allowInsecureLocal: allowInsecureLocal) }
+        if let advClient = resolvedAdvancedClient, let advSession = try? AdvancedMessagingSession(baseUrl: origin, tokenProvider: provider, client: advClient, accountKey: accountKey, allowInsecureLocal: allowInsecureLocal) {
+            advanced = AdvancedMessagingModel(session: advSession, origin: origin, userId: userId, accountKey: accountKey,
+                onUnauthorized: { [weak self] in Task { @MainActor [weak self] in guard let self = self, gen == self.workspaceGen else { return }; await self.handleSessionEnded(expectedGen: gen) } },
+                onStatusChanged: { [weak self] status in Task { @MainActor [weak self] in guard let self = self, gen == self.workspaceGen else { return }; self.applyPresenceStatus(userId: userId, status: status) } })
+        } else { advanced = nil }
         do {
             let engine = try FfiSyncEngine(origin: origin, userId: userId, allowInsecureLocal: allowInsecureLocal)
             let ws = try LiteWsSync(origin: origin, engine: engine, tokenProvider: provider, allowInsecureLocal: allowInsecureLocal,
@@ -96,41 +113,102 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
         } catch { statusBanner = "Live sync unavailable — messages still load over HTTP" }
         await loadChannels()
     }
-    private func handleWsEvents(_ events: [WsEventRecord]) async {
+    func handleWsEvents(_ events: [WsEventRecord]) async {
         guard let m = msg else { return }
         let gen = workspaceGen
-        for ev in events { if let p = ev.post { m.applyIncomingPost(p) } }
+        for ev in events {
+            if let p = ev.post { m.applyIncomingPost(p) }
+            switch ev.kind {
+            case "status_change":
+                if let uid = ev.userId, let status = ev.status { applyPresenceStatus(userId: uid, status: status) }
+            case "post_unread":
+                if let cid = ev.channelId {
+                    if let mc = ev.mentionCount, mc >= 0 { channelMentionCounts[cid] = mc }
+                    if let uc = ev.msgCount, uc >= 0 { channelUnreadCounts[cid] = uc }
+                }
+            case "channel_viewed":
+                if let cid = ev.channelId {
+                    let mc = channelMentionCounts.removeValue(forKey: cid) ?? 0, uc = channelUnreadCounts.removeValue(forKey: cid) ?? 0
+                    if mc > 0 { mentionCount = max(0, mentionCount - mc) }; if uc > 0 { teamUnread = max(0, teamUnread - uc) }
+                }
+            default: break
+            }
+        }
         // Backend buffers hub events only on connected sockets; `initial_load` after hello/replay is the
         // reconnect snapshot hint (ADR-009), so reload channels/unread/open page authoritatively over HTTP.
         if events.contains(where: { $0.eventName == "initial_load" }) { try? await refreshSnapshotOnMain(expectedGen: gen) }
         guard gen == workspaceGen, msg === m else { return }
         if let ch = activeChannelId { messages = m.snapshotMessages(channelId: ch) }
     }
+    func applyPresenceStatus(userId: String, status: String) {
+        guard let id = try? normalizeId(id: userId), LiteUIFormat.presenceStatuses.contains(status) else { return }
+        var next = presence
+        if next.count >= Self.maxPresenceUsers, next[id] == nil, let evict = next.keys.sorted().first { next.removeValue(forKey: evict) }
+        next[id] = status; presence = next
+    }
+    private func applyPresence(_ records: [UserStatusRecord]) {
+        var next = presence
+        for r in records {
+            guard let id = try? normalizeId(id: r.userId), LiteUIFormat.presenceStatuses.contains(r.status) else { continue }
+            if next.count >= Self.maxPresenceUsers, next[id] == nil, let evict = next.keys.sorted().first { next.removeValue(forKey: evict) }
+            next[id] = r.status
+        }
+        presence = next
+    }
+    private func knownPresenceUserIds() -> [String] {
+        let dmPeers = channels.compactMap { LiteUIFormat.dmPeerUserId($0, currentUserId: currentUserId) }
+        let senders = messages.compactMap { try? normalizeId(id: $0.senderId) }
+        var seen = Set<String>(), ordered: [String] = []
+        for id in dmPeers + senders {
+            if ordered.count >= Self.maxStatusFetchIds { break }
+            if seen.insert(id).inserted { ordered.append(id) }
+        }
+        return ordered
+    }
+    private func refreshKnownPresence(using m: MessagingSession, expectedGen: Int) async {
+        let ids = knownPresenceUserIds(); guard !ids.isEmpty else { return }
+        guard let list = try? await m.fetchStatuses(userIds: ids), !Task.isCancelled, expectedGen == workspaceGen, msg === m else { return }
+        applyPresence(list)
+    }
+    private func applyTeamUnread(_ u: TeamUnreadRecord) { teamUnread = u.msgCount; mentionCount = u.mentionCount }
     private func refreshSnapshotOnMain(expectedGen: Int) async throws {
         let gen = expectedGen; guard gen == workspaceGen, let m = msg else { return }
         let list = try await m.listChannels()
         guard !Task.isCancelled, gen == workspaceGen, msg === m else { return }; channels = list; offline = false
-        if let tid = list.first(where: { !$0.teamId.isEmpty })?.teamId, let u = try? await m.fetchTeamUnread(teamId: tid), gen == workspaceGen, msg === m { teamUnread = u.msgCount }; guard let ch = activeChannelId else { return }
-        let page = try await m.loadChannelPage(channelId: ch, beforeId: nil, perPage: 60)
-        if !Task.isCancelled, activeChannelId == ch, gen == workspaceGen, msg === m { messages = page; hasMore = m.hasMore(channelId: ch) }
+        if let tid = list.first(where: { !$0.teamId.isEmpty })?.teamId, let u = try? await m.fetchTeamUnread(teamId: tid), gen == workspaceGen, msg === m {
+            // TeamUnread carries no per-channel breakdown: drop stale per-channel badges on reconnect snapshot
+            // so only fresh post_unread / openChannel events repopulate them.
+            applyTeamUnread(u); channelMentionCounts = [:]; channelUnreadCounts = [:]
+        }
+        if let ch = activeChannelId {
+            let page = try await m.loadChannelPage(channelId: ch, beforeId: nil, perPage: 60)
+            if !Task.isCancelled, activeChannelId == ch, gen == workspaceGen, msg === m { messages = page; hasMore = m.hasMore(channelId: ch) }
+        }
+        await refreshKnownPresence(using: m, expectedGen: gen)
     }
     func loadChannels() async {
-        guard let m = msg else { return }
+        guard let m = msg else { return }; let gen = workspaceGen
         do {
-            let list = try await m.listChannels(); channels = list; offline = false
-            if let tid = list.first(where: { !$0.teamId.isEmpty })?.teamId, let u = try? await m.fetchTeamUnread(teamId: tid) { teamUnread = u.msgCount }
-        } catch { offline = true; statusBanner = "Could not load channels" }
+            let list = try await m.listChannels()
+            guard gen == workspaceGen, msg === m else { return }
+            channels = list; offline = false
+            if let tid = list.first(where: { !$0.teamId.isEmpty })?.teamId, let u = try? await m.fetchTeamUnread(teamId: tid), gen == workspaceGen, msg === m { applyTeamUnread(u) }
+            await refreshKnownPresence(using: m, expectedGen: gen)
+        } catch { if gen == workspaceGen, msg === m { offline = true; statusBanner = "Could not load channels" } }
     }
     func openChannel(_ ch: ChannelRecord) async {
-        guard let m = msg else { return }
+        guard let m = msg else { return }; let gen = workspaceGen
         activeChannelId = ch.id; activeChannelName = ch.displayName.isEmpty ? ch.name : ch.displayName
         do {
             let page = try await m.loadChannelPage(channelId: ch.id, beforeId: nil, perPage: 60)
-            guard activeChannelId == ch.id else { return }
+            guard activeChannelId == ch.id, gen == workspaceGen, msg === m else { return }
             messages = page; screen = "messages"; hasMore = m.hasMore(channelId: ch.id)
-            _ = try? await m.markViewed(channelId: ch.id, teamId: ch.teamId)
-            if !ch.teamId.isEmpty, let u = try? await m.fetchTeamUnread(teamId: ch.teamId) { teamUnread = u.msgCount }
-        } catch { statusBanner = "Could not load messages" }
+            let viewed = (try? await m.markViewed(channelId: ch.id, teamId: ch.teamId)) ?? false
+            guard activeChannelId == ch.id, gen == workspaceGen, msg === m else { return }
+            if viewed { channelMentionCounts[ch.id] = 0; channelUnreadCounts[ch.id] = 0 }
+            if !ch.teamId.isEmpty, let u = try? await m.fetchTeamUnread(teamId: ch.teamId), gen == workspaceGen, msg === m { applyTeamUnread(u) }
+            await refreshKnownPresence(using: m, expectedGen: gen)
+        } catch { if gen == workspaceGen, msg === m { statusBanner = "Could not load messages" } }
     }
     func loadOlder() async {
         guard let m = msg, let ch = activeChannelId, let cursor = m.oldestCursor(channelId: ch) else { return }
@@ -164,5 +242,5 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
         screen = "login"; statusBanner = nil; offline = false
         offlineNotice = r.serverRevocationConfirmed ? nil : "Signed out locally — server session revocation was not confirmed while offline."
     }
-    private func teardownWorkspace() { workspaceGen += 1; currentUserId = ""; bridge?.close(); bridge = nil; msg = nil; channels = []; messages = []; activeChannelId = nil; activeChannelName = "" }
+    private func teardownWorkspace() { workspaceGen += 1; currentUserId = ""; bridge?.close(); bridge = nil; advanced?.resetForAccountChange(); advanced = nil; msg = nil; channels = []; messages = []; activeChannelId = nil; activeChannelName = ""; teamUnread = 0; mentionCount = 0; channelMentionCounts = [:]; channelUnreadCounts = [:]; presence = [:] }
 }

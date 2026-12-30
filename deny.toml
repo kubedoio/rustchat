@@ -10,15 +10,11 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
+# RUSTSEC-2023-0071 (rsa) is intentionally not listed here: rsa 0.9.10 only
+# appears in Cargo.lock via inactive optional sqlx-mysql (mysql feature disabled),
+# so cargo-deny's graph excludes it. It is ignored for cargo-audit (which scans
+# Cargo.lock) in backend/.cargo/audit.toml.
 ignore = [
-    # RUSTSEC-2023-0071: Marvin Attack in rsa crate (timing sidechannel).
-    # rsa 0.9.10 is locked only through sqlx-mysql 0.8.6 (an optional
-    # dependency of sqlx behind its disabled mysql feature; sqlx uses
-    # postgres only) and is not in the resolved build graph (cargo tree finds
-    # no path). jsonwebtoken 12.0.0 uses aws-lc-rs; first patched rsa is
-    # 0.10.0 (no 0.9.x patch); severity medium (5.9). Not compiled into
-    # shipped binaries.
-    "RUSTSEC-2023-0071",
     # RUSTSEC-2026-0192: ttf-parser is unmaintained.
     # Transitive dependency via pdf-extract -> lopdf; no fixed upgrade is
     # available upstream. We do not parse untrusted fonts with this crate.
@@ -39,16 +35,6 @@ ignore = [
     # `jiff` is a cross-cutting refactor tracked separately; the advisory is
     # informational and describes no vulnerability in chrono itself.
     "RUSTSEC-2026-0543",
-    # RUSTSEC-2026-0620: incorrect scalar multiplication on the AVX-512
-    # backend of curve25519-dalek (affected 1.1.0 - 5.0.0). The locked 4.1.3
-    # is pinned by ed25519-dalek 2.x (jsonwebtoken) and x25519-dalek 2.x
-    # (webrtc -> dtls); the fix needs curve25519-dalek >= 5.1.0, i.e. the
-    # semver-major ed25519-dalek 3.x / x25519-dalek 3.x chains. For 4.1.3 the
-    # AVX-512 backend requires a nightly compiler with avx512ifma/avx512vl
-    # detection; RustChat builds with stable Rust and sets neither
-    # `-C target-cpu=native` nor the `curve25519_dalek_backend` cfg, so the
-    # affected code path is never compiled. x-only X25519 is unaffected.
-    "RUSTSEC-2026-0620",
 ]
 
 [licenses]
