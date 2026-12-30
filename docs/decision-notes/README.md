@@ -79,6 +79,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — #577 iOS SwiftUI root view](./2026-12-30-g577-ios-root-view.md)
 - [2026-12-30 — #577 Android messaging core controller](./2026-12-30-g577-messaging-core.md)
 - [2026-12-30 — #577 Android native messaging screens](./2026-12-30-g577-messaging-ui.md)
+- [2026-12-30 — #577 Android presence and mention badges](./2026-12-30-g577-android-presence-mention-badges.md)
 - [2026-12-30 — iOS foreground WSS sync bridge](./2026-12-30-g578-ios-ws-bridge.md)
 - [2026-12-30 — #578 Android foreground WebSocket sync bridge](./2026-12-30-g578-ws-bridge.md)
 - [2026-12-30 — iOS reconnect initial_load snapshot refresh](./2026-12-30-ios-initial-load-resume-refresh.md)
