@@ -5,6 +5,7 @@
 //! lengths/chars before parsing and returns typed errors, never panicking on bad input.
 use rustchat_lite_core::{CoreError, LiteUser, PostDraft};
 pub mod protocol_ffi;
+pub mod session_sync_ffi;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
     #[error("invalid input")]
