@@ -68,6 +68,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — #576 UniFFI auth FFI exports](./2026-12-30-g576-auth-ffi.md)
 - [2026-12-30 — #577 Android messaging core controller](./2026-12-30-g577-messaging-core.md)
 - [2026-12-30 — #577 Android native messaging screens](./2026-12-30-g577-messaging-ui.md)
+- [2026-12-30 — #578 Android foreground WebSocket sync bridge](./2026-12-30-g578-ws-bridge.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a
