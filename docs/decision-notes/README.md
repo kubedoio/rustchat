@@ -54,6 +54,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — G1 transport disposition for native messaging](./2026-12-30-g1-transport-disposition.md)
 - [2026-12-30 — #575 capabilities and HTTP errors](./2026-12-30-g575-capabilities-errors.md)
 - [2026-12-30 — #575 session origin, namespace, and state machine](./2026-12-30-g575-session-iface.md)
+- [2026-12-30 — #575 sync/reconnect/dedup engine and send idempotency](./2026-12-30-g575-sync-iface.md)
 - [2026-12-30 — #575 bounded WebSocket event parsing](./2026-12-30-g575-ws-events.md)
 - [2026-12-30 — Android Keystore-backed secure session storage](./2026-12-30-g576-android-keystore.md)
 - [2026-12-30 — #576 bounded redirect-refusing iOS HTTP transport](./2026-12-30-g576-ios-http.md)
