@@ -77,6 +77,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — iOS app state model](./2026-12-30-g577-ios-app-model.md)
 - [2026-12-30 — #577 iOS bounded messaging session](./2026-12-30-g577-ios-messaging.md)
 - [2026-12-30 — #577 iOS SwiftUI root view](./2026-12-30-g577-ios-root-view.md)
+- [2026-12-30 — #577 iOS presence and mention badges](./2026-12-30-g577-ios-presence-mention-badges.md)
 - [2026-12-30 — #577 Android messaging core controller](./2026-12-30-g577-messaging-core.md)
 - [2026-12-30 — #577 Android native messaging screens](./2026-12-30-g577-messaging-ui.md)
 - [2026-12-30 — #577 Android presence and mention badges](./2026-12-30-g577-android-presence-mention-badges.md)
