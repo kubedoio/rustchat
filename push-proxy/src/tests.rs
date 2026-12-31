@@ -52,9 +52,9 @@ async fn hmac_valid_request() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let nonce = "nonce-1";
-    let signature = generate_signature(TEST_AUTH_KEY, timestamp, nonce, &body);
-    let headers = make_headers(timestamp, nonce, &signature);
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let signature = generate_signature(TEST_AUTH_KEY, timestamp, &nonce, &body);
+    let headers = make_headers(timestamp, &nonce, &signature);
     let mut nonces = HashMap::new();
     let now = Instant::now();
 
@@ -68,9 +68,9 @@ async fn hmac_expired_timestamp() {
         r#"{"token":"t","title":"T","body":"B","platform":"android","type":"message","data":{"channel_id":"c","post_id":"p","type":"message"}}"#,
     );
     let timestamp = 1000i64;
-    let nonce = "nonce-expired";
-    let signature = generate_signature(TEST_AUTH_KEY, timestamp, nonce, &body);
-    let headers = make_headers(timestamp, nonce, &signature);
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let signature = generate_signature(TEST_AUTH_KEY, timestamp, &nonce, &body);
+    let headers = make_headers(timestamp, &nonce, &signature);
     let mut nonces = HashMap::new();
     let now = Instant::now();
     let now_secs = 10000i64;
@@ -90,7 +90,7 @@ async fn hmac_invalid_signature() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let nonce = "nonce-invalid";
+    let nonce = uuid::Uuid::new_v4().to_string();
     let headers = make_headers(timestamp, nonce, "invalid-signature");
     let mut nonces = HashMap::new();
     let now = Instant::now();
@@ -114,7 +114,8 @@ async fn hmac_invalid_signature_does_not_burn_nonce_or_consume_capacity() {
     let now = Instant::now();
 
     let mut nonces = HashMap::new();
-    let bad_headers = make_headers(timestamp, "nonce-reuse", "invalid-signature");
+    let reuse_nonce = uuid::Uuid::new_v4().to_string();
+    let bad_headers = make_headers(timestamp, &reuse_nonce, "invalid-signature");
     let (status, _) = validate_hmac(
         TEST_AUTH_KEY,
         &bad_headers,
@@ -127,8 +128,8 @@ async fn hmac_invalid_signature_does_not_burn_nonce_or_consume_capacity() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(nonces.is_empty());
 
-    let sig = generate_signature(TEST_AUTH_KEY, timestamp, "nonce-reuse", &body);
-    let good_headers = make_headers(timestamp, "nonce-reuse", &sig);
+    let sig = generate_signature(TEST_AUTH_KEY, timestamp, &reuse_nonce, &body);
+    let good_headers = make_headers(timestamp, &reuse_nonce, &sig);
     assert!(
         validate_hmac(
             TEST_AUTH_KEY,
@@ -140,12 +141,13 @@ async fn hmac_invalid_signature_does_not_burn_nonce_or_consume_capacity() {
         )
         .is_ok()
     );
-    assert!(nonces.contains_key("nonce-reuse"));
+    assert!(nonces.contains_key(&reuse_nonce));
 
     let mut full_nonces: HashMap<String, Instant> = (0..MAX_TRACKED_NONCES)
         .map(|i| (format!("dummy-{i}"), now))
         .collect();
-    let bad_full = make_headers(timestamp, "fresh-bad", "invalid-signature");
+    let bad_full_nonce = uuid::Uuid::new_v4().to_string();
+    let bad_full = make_headers(timestamp, &bad_full_nonce, "invalid-signature");
     let (status, _) = validate_hmac(
         TEST_AUTH_KEY,
         &bad_full,
@@ -158,8 +160,9 @@ async fn hmac_invalid_signature_does_not_burn_nonce_or_consume_capacity() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(full_nonces.len(), MAX_TRACKED_NONCES);
 
-    let sig_full = generate_signature(TEST_AUTH_KEY, timestamp, "fresh-good", &body);
-    let good_full = make_headers(timestamp, "fresh-good", &sig_full);
+    let good_full_nonce = uuid::Uuid::new_v4().to_string();
+    let sig_full = generate_signature(TEST_AUTH_KEY, timestamp, &good_full_nonce, &body);
+    let good_full = make_headers(timestamp, &good_full_nonce, &sig_full);
     let (status, _) = validate_hmac(
         TEST_AUTH_KEY,
         &good_full,
@@ -233,10 +236,12 @@ async fn concurrent_hmac_requests_replay_and_rejection_safety() {
     });
     let router = app(state.clone());
     let mut handles = Vec::new();
+    let shared_nonce = uuid::Uuid::new_v4().to_string();
     for _ in 0..32 {
         let r = router.clone();
+        let nonce = shared_nonce.clone();
         handles.push(tokio::spawn(async move {
-            r.oneshot(signed_request(now_secs, "shared-nonce", body))
+            r.oneshot(signed_request(now_secs, &nonce, body))
                 .await
                 .unwrap()
                 .status()
@@ -266,9 +271,10 @@ async fn concurrent_hmac_requests_replay_and_rejection_safety() {
     });
     let router = app(state.clone());
     let mut bad_handles = Vec::new();
+    let race_nonce = uuid::Uuid::new_v4().to_string();
     for i in 0..32 {
         let nonce = if i < 16 {
-            "race-nonce".to_string()
+            race_nonce.clone()
         } else {
             format!("race-bad-{i}")
         };
@@ -283,7 +289,7 @@ async fn concurrent_hmac_requests_replay_and_rejection_safety() {
     let valid_router = router.clone();
     let valid_handle = tokio::spawn(async move {
         valid_router
-            .oneshot(signed_request(now_secs, "race-nonce", body))
+            .oneshot(signed_request(now_secs, &race_nonce, body))
             .await
             .unwrap()
             .status()
@@ -296,11 +302,11 @@ async fn concurrent_hmac_requests_replay_and_rejection_safety() {
     {
         let nonces = state.seen_nonces.lock().unwrap();
         assert_eq!(nonces.len(), 1);
-        assert!(nonces.contains_key("race-nonce"));
+        assert!(nonces.contains_key(&race_nonce));
     }
 
     let replay_status = router
-        .oneshot(signed_request(now_secs, "race-nonce", body))
+        .oneshot(signed_request(now_secs, &race_nonce, body))
         .await
         .unwrap()
         .status();
@@ -316,9 +322,9 @@ async fn hmac_replayed_nonce() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let nonce = "nonce-replay";
-    let signature = generate_signature(TEST_AUTH_KEY, timestamp, nonce, &body);
-    let headers = make_headers(timestamp, nonce, &signature);
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let signature = generate_signature(TEST_AUTH_KEY, timestamp, &nonce, &body);
+    let headers = make_headers(timestamp, &nonce, &signature);
     let mut nonces = HashMap::new();
     let now = Instant::now();
 
