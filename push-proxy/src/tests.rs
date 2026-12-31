@@ -91,7 +91,7 @@ async fn hmac_invalid_signature() {
         .unwrap()
         .as_secs() as i64;
     let nonce = uuid::Uuid::new_v4().to_string();
-    let headers = make_headers(timestamp, nonce, "invalid-signature");
+    let headers = make_headers(timestamp, &nonce, "invalid-signature");
     let mut nonces = HashMap::new();
     let now = Instant::now();
 
@@ -287,9 +287,10 @@ async fn concurrent_hmac_requests_replay_and_rejection_safety() {
         }));
     }
     let valid_router = router.clone();
+    let valid_nonce = race_nonce.clone();
     let valid_handle = tokio::spawn(async move {
         valid_router
-            .oneshot(signed_request(now_secs, &race_nonce, body))
+            .oneshot(signed_request(now_secs, &valid_nonce, body))
             .await
             .unwrap()
             .status()
