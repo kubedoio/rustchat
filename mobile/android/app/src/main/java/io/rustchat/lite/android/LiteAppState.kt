@@ -56,6 +56,10 @@ internal class LiteAppState(
     var channels by mutableStateOf<List<ChannelRecord>>(emptyList()); var unreadByChannel by mutableStateOf<Map<String, Int>>(emptyMap()); var messages by mutableStateOf<List<MessageItem>>(emptyList())
     var presenceByUser by mutableStateOf<Map<String, String>>(emptyMap()); var mentionsByChannel by mutableStateOf<Map<String, Int>>(emptyMap())
     var teamMentionsByTeam by mutableStateOf<Map<String, Long>>(emptyMap()); var teamMentionTotal by mutableStateOf(0); var activeDmPeerId by mutableStateOf<String?>(null)
+    var workspaceReady by mutableStateOf(false); private set
+    val pendingPushTargetRef = mutableStateOf<String?>(null)
+    internal var sessionEndingListener: ((StoredSession?) -> Unit)? = null
+    private var workspaceStorageKey: String? = null
     @Volatile var activeChannelId: String? = null
     private val lock = Any()
     private var unreadEpoch = 0L
@@ -68,22 +72,44 @@ internal class LiteAppState(
     private var foreground = true; private var ssoThread: Thread? = null
     fun loginPassword(server: String, loginId: String, password: String) {
         synchronized(lock) { if (busy || closed) return; busy = true }; statusBanner = null; offlineNotice = null; serverInput = server.trim()
-        try { val r = auth.loginPassword(server, loginId, password); startWorkspace(r.storageKey, r.userId, r.username) }
+        pendingPushTargetRef.value = null
+        val prevActive = runCatching { store.active() }.getOrNull()
+        try {
+            val r = auth.loginPassword(server, loginId, password)
+            if (prevActive != null && prevActive.storageKey != r.storageKey) {
+                try { sessionEndingListener?.invoke(prevActive) } catch (_: Exception) {}
+            }
+            startWorkspace(r.storageKey, r.userId, r.username)
+        }
         catch (e: AuthSessionException) { if (!closed) { statusBanner = "Sign-in failed: ${e.kind}"; offline = e.kind == "network" } }
         catch (_: Exception) { if (!closed) statusBanner = "Sign-in failed: error" }
         finally { busy = false }
     }
     fun tryRestore() {
         synchronized(lock) { if (busy || closed) return; busy = true }
+        val priorStored = runCatching { store.active() }.getOrNull()
         try {
             when (val r = auth.restore()) {
                 is RestoreOutcome.Restored -> startWorkspace(r.storageKey, r.userId, r.username)
                 RestoreOutcome.OfflineCredentialsKept -> { offline = true; hasOfflineSavedSession = true; statusBanner = "Server unreachable — credentials kept on device" }
-                RestoreOutcome.None -> { hasOfflineSavedSession = false; if (msg == null) screen = "login" }
+                RestoreOutcome.None -> {
+                    // Covers both unauthenticated and 401-rejected restore (token wiped inside auth.restore,
+                    // so pass the pre-restore session snapshot to listener outside any lock).
+                    try { sessionEndingListener?.invoke(priorStored) } catch (_: Exception) {}
+                    pendingPushTargetRef.value = null
+                    hasOfflineSavedSession = false; if (msg == null) screen = "login"
+                }
             }
-        } catch (_: Exception) { if (!closed) statusBanner = "Restore failed: error" } finally { busy = false }
+        } catch (_: Exception) { if (!closed) { pendingPushTargetRef.value = null; statusBanner = "Restore failed: error" } } finally { busy = false }
     }
     internal fun startWorkspace(storageKey: String, userId: String, name: String) {
+        val prevStorageKey = synchronized(lock) { workspaceStorageKey }
+        if (prevStorageKey != null && prevStorageKey != storageKey) {
+            val prevSession = runCatching { store.load(prevStorageKey) }.getOrNull()
+            try { sessionEndingListener?.invoke(prevSession) } catch (_: Exception) {}
+            pendingPushTargetRef.value = null
+        }
+        workspaceReady = false
         val origin = canonicalServerOrigin(store.load(storageKey)?.origin ?: serverInput, allowInsecureLocal)
         val m = MessagingController(origin, { store.load(storageKey)?.token }, transport = msgTransport, selfUserId = userId)
         val callbacks = object : ForegroundWsSync.Callbacks {
@@ -127,11 +153,12 @@ internal class LiteAppState(
         }
         stopBridge(prev)
         if (closed) adv.close() else if (prevAdv !== adv) prevAdv?.close()
+        synchronized(lock) { if (!closed) workspaceStorageKey = storageKey }
         val fg = synchronized(lock) { if (closed || bridge !== b) null else foreground }
         if (fg == false) b.setForeground(false) else if (fg == true) b.startForeground(); if (fg != null) loadChannels()
     }
     fun loadChannels() { val m = msg ?: return
-        try { val list = m.listChannels(); if (!closed && msg === m) { channels = list; offline = false; statusBanner = null; refreshUnreadAndPresence(m, list) } }
+        try { val list = m.listChannels(); if (!closed && msg === m) { channels = list; workspaceReady = true; offline = false; statusBanner = null; refreshUnreadAndPresence(m, list) } }
         catch (e: MessagingException) { msgFailure(m, e, "Channels load failed: ${e.kind}") }
         catch (_: Exception) { if (!closed && msg === m) statusBanner = "Channels load failed" } }
     // Best-effort status/mention fetch: failures leave prior values and never fail channel loads. Caller runs on Dispatchers.IO.
@@ -233,6 +260,9 @@ internal class LiteAppState(
             synchronized(lock) { unreadEpoch++; b = bridge; bridge = null; msg = null; adv = advanced; advanced = null; pendingFileSendKey = null; pendingFileSendSignature = null }
             stopBridge(b)
             adv?.close()
+            val oldSession = runCatching { store.active() }.getOrNull()
+            try { sessionEndingListener?.invoke(oldSession) } catch (_: Exception) {}
+            workspaceStorageKey = null; workspaceReady = false; pendingPushTargetRef.value = null
             val res = try { auth.logout() } catch (_: Exception) { LogoutResult(true, false) }
             synchronized(lock) {
                 if (closed) return
@@ -245,7 +275,12 @@ internal class LiteAppState(
         } finally { busy = false }
     }
     internal fun handleRemoteSessionEnded(expected: MessagingController? = null) {
-        val b: ForegroundWsSync?; val adv: AdvancedMessagingController?; synchronized(lock) {
+        synchronized(lock) { if (screen == "login" || closed || (expected != null && msg !== expected)) return }
+        val oldSession = runCatching { store.active() }.getOrNull()
+        val listener = sessionEndingListener
+        try { auth.onHttpUnauthorized() } catch (_: Exception) {}
+        val b: ForegroundWsSync?; val adv: AdvancedMessagingController?
+        synchronized(lock) {
             if (screen == "login" || closed || (expected != null && msg !== expected)) return
             unreadEpoch++
             b = bridge; bridge = null; msg = null; adv = advanced; advanced = null; activeChannelId = null; currentUserId = ""; hasOfflineSavedSession = false
@@ -254,13 +289,19 @@ internal class LiteAppState(
             presenceByUser = emptyMap(); mentionsByChannel = emptyMap(); teamMentionsByTeam = emptyMap(); teamMentionTotal = 0; activeDmPeerId = null
             offline = false; offlineNotice = null; ssoInFlight = false
             screen = "login"; statusBanner = "Session ended or revoked — please sign in again."
+            workspaceStorageKey = null; workspaceReady = false; pendingPushTargetRef.value = null
         }
-        try { auth.onHttpUnauthorized() } catch (_: Exception) {}
         stopBridge(b)
         adv?.close()
+        if (listener != null) {
+            Thread {
+                try { listener.invoke(oldSession) } catch (_: Exception) {}
+            }.apply { isDaemon = true; start() }
+        }
     }
     fun beginSsoBrowserIntent(providerKey: String = "oidc"): Intent? = try {
         if (closed) throw PkceClientException("closed")
+        pendingPushTargetRef.value = null
         OAuthCallbackBus.clear(); statusBanner = null
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(pkce.begin(serverInput, providerKey)))
         ssoInFlight = true; intent
@@ -282,12 +323,17 @@ internal class LiteAppState(
     }
     fun handleSsoRedirect(redirectUrl: String) {
         if (closed) return
+        val prevActive = runCatching { store.active() }.getOrNull()
         try {
             val r = pkce.handleRedirect(redirectUrl)
             if (closed) { try { pkce.logout() } catch (_: Exception) {}; return }
             val gNow = machine.snapshot().generation
             val restored = runCatching { auth.restore() }.getOrNull() as? RestoreOutcome.Restored
-            if (!closed && machine.isGenerationCurrent(gNow) && machine.snapshot().phase == "active") startWorkspace(restored?.storageKey ?: r.storageKey, restored?.userId ?: r.userId, restored?.username ?: r.username)
+            val targetKey = restored?.storageKey ?: r.storageKey
+            if (prevActive != null && prevActive.storageKey != targetKey) {
+                try { sessionEndingListener?.invoke(prevActive) } catch (_: Exception) {}
+            }
+            if (!closed && machine.isGenerationCurrent(gNow) && machine.snapshot().phase == "active") startWorkspace(targetKey, restored?.userId ?: r.userId, restored?.username ?: r.username)
         } catch (e: PkceClientException) { ssoInFlight = false; if (!closed) statusBanner = "SSO sign-in failed: ${e.kind}" }
           catch (_: Exception) { ssoInFlight = false; if (!closed) statusBanner = "SSO sign-in failed" }
     }

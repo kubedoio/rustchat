@@ -70,6 +70,7 @@ internal fun AdvancedPanelScreen(
     onBack: () -> Unit,
     onOpenThread: (String, String) -> Unit,
     modifier: Modifier = Modifier,
+    pushCoordinator: PushCoordinator? = null,
 ) {
     val title = when (mode) {
         "threads" -> "Followed threads"
@@ -99,7 +100,7 @@ internal fun AdvancedPanelScreen(
             "search" -> TeamSearchContent(controller, teamId, onOpenThread)
             "pinned" -> channelId?.let { PinnedPostsContent(controller, it, teamId, onOpenThread) }
                 ?: Text("Open a channel to view pinned messages.")
-            else -> NotificationSettingsContent(controller)
+            else -> NotificationSettingsContent(controller, pushCoordinator)
         }
     }
 }
@@ -157,23 +158,25 @@ private fun ThreadDetailContent(
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             Text(displayText(root.message).ifBlank { "(attachment post)" }, style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("advanced-thread-root"))
             PostAttachmentsView(controller, root.fileIds)
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                Button(
-                    onClick = {
-                        val tid = controller.activeThreadId ?: return@Button
-                        val team = controller.activeThreadTeamId ?: return@Button
-                        runAdv { controller.setThreadFollowing(tid, team, !controller.activeThreadFollowing) }
-                    },
-                    modifier = actionMod("advanced-follow-toggle", if (controller.activeThreadFollowing) "Unfollow thread" else "Follow thread"),
-                ) { Text(if (controller.activeThreadFollowing) "Unfollow" else "Follow") }
-                Button(
-                    onClick = {
-                        val tid = controller.activeThreadId ?: return@Button
-                        val team = controller.activeThreadTeamId ?: return@Button
-                        runAdv { controller.markThreadRead(tid, team) }
-                    },
-                    modifier = actionMod("advanced-mark-read", "Mark thread read"),
-                ) { Text("Mark read") }
+            if (!controller.activeThreadTeamId.isNullOrBlank()) {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    Button(
+                        onClick = {
+                            val tid = controller.activeThreadId ?: return@Button
+                            val team = controller.activeThreadTeamId ?: return@Button
+                            runAdv { controller.setThreadFollowing(tid, team, !controller.activeThreadFollowing) }
+                        },
+                        modifier = actionMod("advanced-follow-toggle", if (controller.activeThreadFollowing) "Unfollow thread" else "Follow thread"),
+                    ) { Text(if (controller.activeThreadFollowing) "Unfollow" else "Follow") }
+                    Button(
+                        onClick = {
+                            val tid = controller.activeThreadId ?: return@Button
+                            val team = controller.activeThreadTeamId ?: return@Button
+                            runAdv { controller.markThreadRead(tid, team) }
+                        },
+                        modifier = actionMod("advanced-mark-read", "Mark thread read"),
+                    ) { Text("Mark read") }
+                }
             }
             Text(
                 if (controller.activeThreadFollowing) "Following this thread" else "Not following this thread",
@@ -311,8 +314,13 @@ private fun PinnedPostsContent(
 }
 
 @Composable
-private fun NotificationSettingsContent(controller: AdvancedMessagingController) {
+private fun NotificationSettingsContent(controller: AdvancedMessagingController, pushCoordinator: PushCoordinator? = null) {
     val runAdv = rememberAdvRunner()
+    val context = LocalContext.current
+    val push = pushCoordinator ?: remember(context) { LitePushRuntime.get(context) }
+    val pushPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        runAdv { push.syncRegistration() }
+    }
     LaunchedEffect(controller) {
         withContext(Dispatchers.IO) {
             if (controller.capabilities == null) controller.loadCapabilities()
@@ -358,6 +366,37 @@ private fun NotificationSettingsContent(controller: AdvancedMessagingController)
             }
         } else {
             Text("Notification preferences are unavailable on this server.", modifier = Modifier.testTag("advanced-preferences-unavailable"))
+        }
+        Text("Native push status: ${push.stateLabel}", modifier = Modifier.testTag("push-status"))
+        Text(
+            "Push requires Google Play Services, Firebase configuration, and server native push support. " +
+                "Without push, messages sync over the foreground connection while the app is open; there is no background polling.",
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = {
+                    val enabling = !push.isEnabledForCurrentSession()
+                    runAdv { push.setToggleEnabled(enabling) }
+                    if (enabling && push.providerAndPlayServicesReady() &&
+                        android.os.Build.VERSION.SDK_INT >= 33 && !canPostNotifications(context)
+                    ) {
+                        pushPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                modifier = actionMod("push-toggle", "Toggle native push registration"),
+            ) { Text(if (push.isEnabledForCurrentSession()) "Disable push" else "Enable push") }
+            OutlinedButton(
+                onClick = { runAdv { push.syncRegistration() } },
+                modifier = actionMod("push-sync", "Check and register native push"),
+            ) { Text("Sync push") }
+            OutlinedButton(
+                onClick = {
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    runCatching { context.startActivity(intent) }
+                },
+                modifier = actionMod("push-open-settings", "Open system notification settings"),
+            ) { Text("Notification settings") }
         }
     }
 }

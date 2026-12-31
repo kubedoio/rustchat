@@ -60,6 +60,26 @@ class LiteAppStateTest {
         val t401 = object : MessagingTransport { override fun get(u: String, t: String?) = HttpResult(401, emptyList(), ByteArray(0)); override fun post(u: String, t: String?, b: ByteArray) = HttpResult(401, emptyList(), ByteArray(0)); override fun put(u: String, t: String?, b: ByteArray) = HttpResult(401, emptyList(), ByteArray(0)); override fun delete(u: String, t: String?) = HttpResult(401, emptyList(), ByteArray(0)) }
         val st = LiteAppState(context, machine = machine, auth = auth, store = store, allowInsecureLocal = true, msgTransport = t401).also { state = it }; st.setForeground(false); st.startWorkspace("key401", uid, "userA"); assertEquals("login", st.screen); assertNull(st.msg); assertNull(store.load("key401")); assertNotNull(st.statusBanner)
     }
+    @Test fun handleRemoteSessionEndedWipesTokenBeforePushListener() {
+        val store = SecureSessionStore(context); store.clearAll(); val uid = normalizeId("c".repeat(26))
+        store.save(StoredSession("keyEndOrder", "http://127.0.0.1:1", uid, "tok-end-order")); val machine = FfiSessionMachine()
+        val ah = object : AuthTransport { override fun post(u: String, t: String?, b: ByteArray, m: Int) = HttpResult(200, emptyList(), ByteArray(0)); override fun get(u: String, t: String?, m: Int) = HttpResult(200, emptyList(), "{\"id\":\"$uid\",\"username\":\"userA\"}".toByteArray()) }
+        val auth = AuthSessionController(context, machine = machine, store = store, http = ah, allowInsecureLocal = true); assertTrue(auth.restore() is RestoreOutcome.Restored)
+        val st = LiteAppState(context, machine = machine, auth = auth, store = store, allowInsecureLocal = true, msgTransport = RecordingTransport()).also { state = it }
+        st.setForeground(false); st.startWorkspace("keyEndOrder", uid, "userA"); assertEquals("channels", st.screen)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val tokenSeenByListener = java.util.concurrent.atomic.AtomicReference<String?>("sentinel")
+        val sessionSeenByListener = java.util.concurrent.atomic.AtomicReference<StoredSession?>(null)
+        st.sessionEndingListener = { old ->
+            sessionSeenByListener.set(old)
+            tokenSeenByListener.set(runCatching { store.active()?.token }.getOrNull())
+            latch.countDown()
+        }
+        st.handleRemoteSessionEnded(expected = st.msg)
+        assertTrue(latch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals("login", st.screen); assertNull(store.active()); assertNull(tokenSeenByListener.get())
+        assertEquals("tok-end-order", sessionSeenByListener.get()?.token)
+    }
     @Test fun dmOpenChannelMarksViewedWithoutTeam() {
         val store = SecureSessionStore(context); store.clearAll(); val origin = "http://127.0.0.1:1"; val uid = normalizeId("a".repeat(26)); val dmId = normalizeId("d".repeat(26))
         store.save(StoredSession("keyDM", origin, uid, "tok-dm")); val ft = RecordingTransport()

@@ -48,6 +48,8 @@ impl ClientCapabilities {
     pub fn google_oauth_enabled(&self) -> bool { self.flag("GoogleOAuth") }
     #[rustfmt::skip]
     pub fn office365_oauth_enabled(&self) -> bool { self.flag("Office365OAuth") }
+    #[rustfmt::skip]
+    pub fn native_push_profile_enabled(&self) -> bool { self.flag("NativePushProfile") }
     /// Only `oidc`, `google_oauth`, `office365_oauth` can be true; non-Lite keys (`saml`, `ldap`,
     /// `mfa`, `plugins`, `compliance`, `data_retention`, `elasticsearch`, `shared_channels`,
     /// `remote_cluster`, `oauth_apps`, `calls` even at `CallsPlugin="true"`) return `false`.

@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -40,15 +41,23 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private var appState: LiteAppState? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val state = LiteAppState(applicationContext)
+        state.sessionEndingListener = { old ->
+            runCatching { LitePushRuntime.get(applicationContext).onSessionEnding(old) }
+        }
+        LitePushRuntime.clearPendingTargetInUi = { state.pendingPushTargetRef.value = null }
         appState = state
+        handlePushIntent(intent, state)
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -57,10 +66,33 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        appState?.let { handlePushIntent(intent, it) }
+    }
+    private fun handlePushIntent(incoming: Intent?, state: LiteAppState) {
+        consumePushTargetExtra(incoming)?.let { state.pendingPushTargetRef.value = it }
+    }
     override fun onStart() { super.onStart(); appState?.setForeground(true) }
     override fun onStop() { appState?.setForeground(false); super.onStop() }
-    override fun onDestroy() { appState?.close(); appState = null; super.onDestroy() }
+    override fun onDestroy() {
+        appState?.let {
+            it.sessionEndingListener = null
+            LitePushRuntime.clearPendingTargetInUi = null
+            it.close()
+        }
+        appState = null
+        super.onDestroy()
+    }
 }
+
+internal fun consumePushTargetExtra(incoming: Intent?): String? = runCatching {
+    if (incoming == null || !incoming.hasExtra(PUSH_TARGET_EXTRA)) return@runCatching null
+    val value = incoming.getStringExtra(PUSH_TARGET_EXTRA)
+    incoming.removeExtra(PUSH_TARGET_EXTRA)
+    value
+}.getOrNull()
 
 @Composable
 private fun quickNavMod(tag: String, description: String): Modifier = Modifier
@@ -132,6 +164,62 @@ internal fun LiteRootApp(state: LiteAppState) {
             runIo { adv.openThread(rootId, team) }
         }
     }
+    val pushCoordinator = remember(context) { LitePushRuntime.get(context) }
+    LaunchedEffect(state, state.workspaceReady, state.currentUserId, state.serverInput) {
+        if (state.screen != "login" && state.workspaceReady) {
+            withContext(Dispatchers.IO) { runCatching { pushCoordinator.syncRegistration() } }
+        }
+    }
+    val pushTransport = remember(context) { LitePushRuntime.transport(context) }
+    val pushRouter = remember(state, pushCoordinator, pushTransport) {
+        PushTargetRouter(
+            transport = pushTransport,
+            sessionProvider = { runCatching { SecureSessionStore(context).active() }.getOrNull() },
+            workspaceContext = { if (state.screen != "login" && state.serverInput.isNotBlank()) Pair(state.serverInput, state.currentUserId) else null },
+            dedup = pushCoordinator.dedup,
+            onOpenChannel = {},
+            onOpenThread = { _, _ -> },
+            onFallback = {},
+        )
+    }
+    // Stable lifetime key: clearing pendingPushTargetRef inside never cancels this collector.
+    // Sequential collect serializes concurrent taps without cancelling an in-flight route.
+    LaunchedEffect(state, pushRouter) {
+        snapshotFlow { state.pendingPushTargetRef.value }.filterNotNull().collect { ref ->
+            if (state.pendingPushTargetRef.value == ref) state.pendingPushTargetRef.value = null
+            val ready = withTimeoutOrNull(60_000L) {
+                snapshotFlow { state.screen != "login" && state.workspaceReady }.first { it }
+            }
+            if (ready == null || state.screen == "login" || !state.workspaceReady) return@collect
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { pushRouter.routeResult(ref, state.channels) }.getOrDefault(PushRouteResult.Fallback(PUSH_FALLBACK_BANNER))
+            }
+            when (outcome) {
+                is PushRouteResult.Ignored -> Unit
+                is PushRouteResult.Fallback -> {
+                    advancedMode = null; advancedReturnMode = null
+                    if (state.screen != "login") {
+                        withContext(Dispatchers.IO) { runCatching { state.backToChannels() } }
+                        if (outcome.banner != null && state.screen != "login") state.statusBanner = outcome.banner
+                    }
+                }
+                is PushRouteResult.Opened -> {
+                    if (state.screen == "login" || !state.workspaceReady) return@collect
+                    advancedMode = null; advancedReturnMode = null
+                    withContext(Dispatchers.IO) { runCatching { state.openChannel(outcome.channel) } }
+                    val postId = outcome.postId
+                    val advCtl = state.advanced
+                    if (postId != null && advCtl != null && state.screen == "messages" && state.activeChannelId == outcome.channel.id) {
+                        val team = outcome.teamId.ifBlank { outcome.channel.teamId }
+                        advancedTeamId = team
+                        advancedReturnMode = null
+                        advancedMode = "thread"
+                        withContext(Dispatchers.IO) { runCatching { advCtl.openThread(postId, team) } }
+                    }
+                }
+            }
+        }
+    }
 
     if (adv != null && advancedMode != null && state.screen != "login") {
         AdvancedPanelScreen(
@@ -146,6 +234,7 @@ internal fun LiteRootApp(state: LiteAppState) {
             },
             onOpenThread = openAdvancedThread,
             modifier = Modifier.fillMaxSize().padding(8.dp),
+            pushCoordinator = pushCoordinator,
         )
         return
     }

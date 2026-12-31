@@ -16,6 +16,7 @@ pub mod keycloak_sync;
 pub mod knowledge;
 pub mod membership_policies;
 pub mod membership_reconciliation;
+pub mod native_push;
 pub mod oauth_token_exchange;
 pub mod oidc_discovery;
 pub mod outbound_http;

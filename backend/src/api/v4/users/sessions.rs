@@ -2,7 +2,7 @@ use axum::{
     body::Bytes,
     extract::{Json, Path, State},
     http::HeaderMap,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -34,6 +34,8 @@ pub struct AttachDeviceRequest {
     pub device_notification_disabled: Option<String>,
     #[serde(default)]
     pub mobile_version: Option<String>,
+    #[serde(default)]
+    pub client_kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +91,7 @@ pub async fn attach_device(
     auth: MmAuthUser,
     headers: HeaderMap,
     body: Bytes,
-) -> ApiResult<impl IntoResponse> {
+) -> ApiResult<Response> {
     use tracing::{info, warn};
 
     // NOTE: the request body and device_id embed long-lived FCM/APNS push
@@ -108,6 +110,16 @@ pub async fn attach_device(
         .map(str::trim)
         .filter(|device_id| !device_id.is_empty())
         .ok_or_else(|| AppError::BadRequest("Invalid device_id".to_string()))?;
+
+    match input.client_kind.as_deref() {
+        None | Some("mattermost") => {}
+        Some("lite") => {
+            return attach_lite_device(&state, auth.user_id, auth.sid, device_id, &input).await;
+        }
+        Some(_) => {
+            return Err(AppError::BadRequest("Unsupported client_kind".to_string()));
+        }
+    }
 
     // Parse device_id to extract FCM token (it's embedded in the device_id!)
     let (device_id_stored, parsed_token, platform) = parse_mobile_device_id(device_id);
@@ -156,7 +168,57 @@ pub async fn attach_device(
         }
     }
 
-    Ok(Json(serde_json::json!({"status": "OK"})))
+    Ok(Json(serde_json::json!({"status": "OK"})).into_response())
+}
+
+async fn attach_lite_device(
+    state: &AppState,
+    user_id: Uuid,
+    sid: Option<Uuid>,
+    device_id: &str,
+    input: &AttachDeviceRequest,
+) -> ApiResult<Response> {
+    if !crate::services::native_push::native_push_enabled() {
+        return Err(AppError::ServiceUnavailable(
+            "native push is disabled".to_string(),
+        ));
+    }
+    let sid = sid.ok_or_else(|| {
+        AppError::BadRequest("session-bound token required for native push".to_string())
+    })?;
+    let (device_id_stored, parsed_token, platform) = parse_mobile_device_id(device_id);
+    let prefix = device_id.split(':').next().unwrap_or("");
+    let canonical_base = !prefix.is_empty()
+        && !prefix.chars().any(|c| c.is_whitespace() || c.is_control())
+        && parsed_token.is_empty()
+        && device_id_stored.ends_with(':');
+    if device_id.len() > 255 || !canonical_base || (platform != "android" && platform != "ios") {
+        return Err(AppError::BadRequest(
+            "Invalid device_id for native push".to_string(),
+        ));
+    }
+
+    let token = resolve_device_token(&parsed_token, input.token.as_deref())
+        .map(|t| t.trim().to_string())
+        .filter(|t| {
+            !t.is_empty() && t.len() <= 255 && t.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        })
+        .ok_or_else(|| AppError::BadRequest("Invalid push token".to_string()))?;
+
+    SessionRepository::new(&state.db)
+        .attach_lite_device(user_id, sid, &device_id_stored, &token, &platform)
+        .await
+        .map_err(|e| {
+            tracing::warn!(
+                user_id = %user_id,
+                platform = %platform,
+                error = %e,
+                "lite attach_device failed to store device registration"
+            );
+            AppError::ServiceUnavailable("device registration unavailable".to_string())
+        })?;
+
+    Ok(Json(serde_json::json!({"status": "OK"})).into_response())
 }
 
 pub async fn detach_device(
@@ -166,8 +228,11 @@ pub async fn detach_device(
 ) -> ApiResult<impl IntoResponse> {
     sqlx::query("DELETE FROM user_devices WHERE user_id = $1 AND device_id = $2")
         .bind(auth.user_id)
-        .bind(input.device_id)
+        .bind(&input.device_id)
         .execute(&state.db)
+        .await?;
+    SessionRepository::new(&state.db)
+        .detach_lite_device(auth.user_id, auth.sid, &input.device_id)
         .await?;
 
     Ok(Json(serde_json::json!({"status": "OK"})))

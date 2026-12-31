@@ -125,7 +125,6 @@ pub async fn send_push_notification(
     info!(
         platform = %notification.platform,
         priority = ?notification.priority,
-        token_prefix = %&notification.device_token[..20.min(notification.device_token.len())],
         "Sending push notification"
     );
 
@@ -163,11 +162,11 @@ pub async fn send_push_notification(
 }
 
 /// Get push proxy URL from environment
-fn get_push_proxy_url() -> Option<String> {
+pub(crate) fn get_push_proxy_url() -> Option<String> {
     std::env::var("RUSTCHAT_PUSH_PROXY_URL").ok()
 }
 
-fn outbound_retry_config() -> RetryConfig {
+pub(crate) fn outbound_retry_config() -> RetryConfig {
     RetryConfig {
         max_attempts: 3,
         initial_delay: Duration::from_millis(150),
@@ -402,7 +401,6 @@ async fn delete_invalid_device(state: &AppState, user_id: Uuid, device_token: &s
             if result.rows_affected() > 0 {
                 info!(
                     user_id = %user_id,
-                    token_prefix = %&device_token[..20.min(device_token.len())],
                     "Deleted invalid device registration"
                 );
             }
@@ -422,17 +420,20 @@ pub async fn send_push_to_user(
     data: serde_json::Value,
     priority: PushPriority,
 ) -> Result<usize, PushNotificationError> {
-    info!(user_id = %user_id, title = %title, "send_push_to_user called");
+    info!(user_id = %user_id, "send_push_to_user called");
 
-    // Get user's devices
+    let native_sent =
+        crate::services::native_push::send_native_to_user(state, user_id, &data).await;
+
+    // Get user's legacy devices from user_devices (untouched by native Lite storage)
     let devices = get_user_devices(state, user_id).await?;
 
     if devices.is_empty() {
-        info!(user_id = %user_id, "No devices found for user, skipping push notification");
-        return Ok(0);
+        info!(user_id = %user_id, "No legacy devices found for user, skipping legacy push");
+        return Ok(native_sent);
     }
 
-    info!(user_id = %user_id, device_count = devices.len(), "Found devices for user");
+    info!(user_id = %user_id, device_count = devices.len(), "Found legacy devices for user");
 
     let mut sent_count = 0;
 
@@ -469,17 +470,16 @@ pub async fn send_push_to_user(
                 warn!(
                     user_id = %user_id,
                     device_platform = %device.platform,
-                    token_prefix = %&device.token[..20.min(device.token.len())],
                     sent_count = sent_count,
                     "Push notifications not configured; stopping send loop and returning partial result"
                 );
-                return Ok(sent_count);
+                return Ok(native_sent + sent_count);
             }
             Err(PushNotificationError::InvalidToken) => {
                 // Token is invalid - delete it from database
                 warn!(
                     user_id = %user_id,
-                    token_prefix = %&device.token[..20.min(device.token.len())],
+                    device_platform = %device.platform,
                     "Device token is invalid, deleting registration"
                 );
                 delete_invalid_device(state, user_id, &device.token).await;
@@ -493,11 +493,11 @@ pub async fn send_push_to_user(
     info!(
         user_id = %user_id,
         device_count = devices.len(),
-        sent_count = sent_count,
+        sent_count = native_sent + sent_count,
         "Sent push notifications to user devices"
     );
 
-    Ok(sent_count)
+    Ok(native_sent + sent_count)
 }
 
 /// Get the site URL from server config
@@ -635,7 +635,8 @@ pub struct DeviceInfo {
     pub platform: String,
 }
 
-/// Get all devices for a user
+/// Get legacy devices from user_devices. Native Lite registrations live in
+/// lite_push_devices, so legacy binaries querying user_devices never see them.
 async fn get_user_devices(
     state: &AppState,
     user_id: Uuid,

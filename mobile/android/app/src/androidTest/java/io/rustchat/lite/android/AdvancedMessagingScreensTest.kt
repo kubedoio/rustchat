@@ -14,12 +14,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -159,12 +161,12 @@ class AdvancedMessagingScreensTest {
             .put("id", userId).put("username", "usera")
             .put("notify_props", JSONObject().put("push", push).put("email", email).put("desktop", desktop).put("custom", "keep")).toString()
 
-        fun installThread(rootPost: JSONObject, replies: List<JSONObject>) {
+        fun installThread(rootPost: JSONObject, replies: List<JSONObject>, openTeamId: String = teamId) {
             threadRoot = rootPost
             threadReplies = replies
             replies.forEach { postObjects[it.getString("id")] = JSONObject(it.toString()) }
             postObjects[rootPost.getString("id")] = JSONObject(rootPost.toString())
-            controller.openThread(rootPost.getString("id"), teamId)
+            controller.openThread(rootPost.getString("id"), openTeamId)
         }
     }
 
@@ -188,6 +190,21 @@ class AdvancedMessagingScreensTest {
     private fun assertTouch(tag: String) {
         composeRule.onNodeWithTag(tag).assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             .assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription))
+    }
+
+    @Test fun dmThreadWithoutTeamHidesFollowAndMarkReadButtons() {
+        val h = harness()
+        val rootId = advId('d')
+        val root = advPost(rootId, channelId, userB, message = "dm root message")
+        h.installThread(root, emptyList(), openTeamId = "")
+        composeRule.setContent {
+            MaterialTheme {
+                AdvancedPanelScreen("thread", h.controller, "", channelId, onBack = {}, onOpenThread = { _, _ -> })
+            }
+        }
+        composeRule.onNodeWithText("dm root message").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("advanced-follow-toggle").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("advanced-mark-read").assertCountEquals(0)
     }
 
     @Test fun threadScreenHostileMarkupPlainTextReactionsPinFollowAndLabels() {

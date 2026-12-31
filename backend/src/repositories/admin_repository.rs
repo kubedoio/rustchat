@@ -593,6 +593,15 @@ impl<'a> AdminRepository<'a> {
         .execute(&mut *tx)
         .await?;
 
+        sqlx::query("DELETE FROM lite_push_devices WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM native_push_targets WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+
         tx.commit().await?;
         Ok(new_version)
     }
@@ -720,6 +729,15 @@ impl<'a> AdminRepository<'a> {
         .await?;
 
         sqlx::query("DELETE FROM upload_sessions WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query("DELETE FROM lite_push_devices WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM native_push_targets WHERE user_id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;

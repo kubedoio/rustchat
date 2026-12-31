@@ -91,6 +91,13 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — #579 Android advanced messaging](./2026-12-30-g579-android-advanced-messaging.md)
 
 - [2026-12-31 — RustChat Lite G3 integrated delivery and native UI test target](./2026-12-31-g3-lite-integrated-delivery.md)
+- [2026-12-31 — #580 native push contract ratification package (ADR-012)](./2026-12-31-g580-native-push-contract-ratification.md)
+- [2026-12-31 — #580 staged backend and push-proxy native push contract](./2026-12-31-g580-backend-proxy-contract.md)
+- [2026-12-31 — #581 Android FCM generic push client and R8 release size](./2026-12-31-g581-android-fcm-client.md)
+- [2026-12-31 — #581 iOS APNs generic push client](./2026-12-31-g581-ios-apns-client.md)
+- [2026-12-31 — #582 release supply-chain automation and push acceptance](./2026-12-31-g582-release-supply-chain.md)
+- [2026-12-31 — #582 mobile release pipeline adoption, signing isolation, and versioning](./2026-12-31-g582-mobile-release-pipeline.md)
+- [2026-12-31 — #580 native push mixed-version/downgrade privacy isolation and kill switch](./2026-12-31-g580-native-push-deployment-safety.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a

@@ -319,6 +319,66 @@ docker compose logs -f backend | grep "create_post"
 4. **Notification History**: Store notification delivery status
 5. **Badge Counts**: Update app badge counts for unread messages
 
+
+## RustChat Lite native push rollout, rollback and emergency disable
+
+Applies only to servers running the #580/#717 native push implementation (`lite_push_devices` tables). ADR-012 and independent human ratification gates must be satisfied before production enablement. Related proxy deployment/HMAC rules: `push-proxy/CONFIGURATION.md` §5; tracking: #580, #719, #720.
+
+Key design guarantees:
+
+- Lite push tokens are stored in **`lite_push_devices`**, never `user_devices`. Pre-#580 binaries run `SELECT token, platform FROM user_devices WHERE user_id = $1 AND token IS NOT NULL`, which therefore **cannot select or deliver previews to Lite registrations** — in mixed rolling pools, during downgrade, or after binary rollback. No timing race with SQL cleanup is needed for privacy.
+- Server flag **`NATIVE_PUSH_ENABLED`** (default `false`; forwarded by `docker-compose.yml` and `docker-compose.prod.yml`) gates three things together:
+  - `GET /api/v4/config/client?format=old` `NativePushProfile` value (`"true"` only when enabled, else `"false"`).
+  - `client_kind: "lite"` attach (returns `503` `"native push is disabled"` when disabled; zero DB writes).
+  - Native push fan-out (`send_native_to_user` returns `0` immediately when disabled — even for already-populated `lite_push_devices` rows — while legacy `user_devices` Mattermost preview push continues unchanged).
+
+### Safe rollout (enable after verification)
+
+1. Keep push-proxy at **one replica** (`replicas: 1`) on a private Docker network with **no public port 3000** published (`docker-compose.prod.yml` already publishes none). Require non-empty matching `PUSH_PROXY_AUTH_KEY` on proxy and backend. Set `APNS_LITE_BUNDLE_ID=io.rustchat.lite.ios` and match `APNS_USE_PRODUCTION` (`true` for TestFlight/production `aps-environment=production`, `false` for development sandbox builds). Never treat proxy `429` nonce-capacity responses as an HTTP rate limiter (`MAX_TRACKED_NONCES` is a replay-table bound only; v1 intentionally has no app-level HTTP `/send` rate limiter).
+2. Deploy new backend binaries with **`NATIVE_PUSH_ENABLED=false`** (explicit env). Run migration checks and verify legacy push unaffected and `NativePushProfile` is `"false"`.
+3. Verify mixed-version/downgrade safety (see #720 drill checklist), then set **`NATIVE_PUSH_ENABLED=true`** on all backend replicas and rolling-restart backends.
+4. Confirm `NativePushProfile` is `"true"`, a Lite client attaches (`client_kind: "lite"` → `200`) and receives generic-only notifications, and legacy clients still receive unchanged previews.
+
+### Binary rollback to pre-#580 server
+
+Because SQLx runs with `ignore_missing: false` (verified in `sqlx-core` `migrator.rs`), an old binary fails startup with `VersionMissing(20261231000001)` if `_sqlx_migrations` still records `20261231000001` and its embedded migrations do not contain it. Take a DB snapshot and perform in a maintenance/drain window:
+
+1. Set `NATIVE_PUSH_ENABLED=false` on backend deployment config and stop new backend replicas.
+2. Optional purge (do this if Lite registrations must not resume on a later roll-forward; old binaries ignore these rows either way):
+   ```sql
+   DELETE FROM native_push_targets;
+   DELETE FROM lite_push_devices;
+   ```
+3. Remove migration bookkeeping row so the pre-#580 embedded migrator starts:
+   ```sql
+   DELETE FROM _sqlx_migrations WHERE version = 20261231000001;
+   ```
+4. Leave `lite_push_devices` and `native_push_targets` tables in place (`user_devices` was never altered). Start the pre-#580 binary; verify health/migrations, confirm `GET /api/v4/config/client?format=old` omits `NativePushProfile` and legacy preview push still works on legacy devices.
+5. Forward roll back to #717 binary: deploy #717 binary (migration uses `CREATE ... IF NOT EXISTS`, so leaving tables or dropping migration row re-applies cleanly); enable `NATIVE_PUSH_ENABLED=true` only when ready for Lite clients to attach again.
+
+If full schema removal is explicitly required during the stopped maintenance window instead of step 4:
+
+```sql
+BEGIN;
+DROP TABLE IF EXISTS native_push_targets;
+DROP TABLE IF EXISTS lite_push_devices;
+DELETE FROM _sqlx_migrations WHERE version = 20261231000001;
+COMMIT;
+```
+
+Never run `ALTER TABLE user_devices DROP COLUMN` (no columns were added to `user_devices`).
+
+### Emergency disable (no DB surgery required)
+
+1. Set **`NATIVE_PUSH_ENABLED=false`** on all backend replicas and rolling-restart them (verify all replicas restarted, not just one).
+2. Verify `GET /api/v4/config/client?format=old` returns `"NativePushProfile": "false"`, HTTP `client_kind: "lite"` attach returns `503`, and loopback/proxy logs or metrics show **zero** `profile=native_generic_v1` `/send` requests while legacy Mattermost push continues.
+3. Optional DB purge to drop stored registrations/targets immediately (`DELETE FROM native_push_targets; DELETE FROM lite_push_devices;`) — **never** run `DELETE FROM user_devices` for native disable, and do not run `TRUNCATE user_devices`.
+4. Disclose residual limits: notifications already handed to Apple/Google or in OS notification shade **cannot be recalled**. Already-delivered alerts are generic (`"RustChat"` / `"New RustChat activity"`), and resolving an old `target_ref` fails (`404`) once session/target/user authorization is gone or session logged out.
+
+### Client release rollback
+
+Rolling back an Android/iOS Lite client release uses Play internal testing track pause/previous higher-`versionCode` release and TestFlight build group removal / earlier build selection (see `mobile/docs/release-supply-chain.md` §§7–9). Server rollback above is independent because legacy `user_devices` schema and wire contract never changed.
+
 ## References
 
 - [FCM HTTP v1 API Documentation](https://firebase.google.com/docs/cloud-messaging/send-message)
