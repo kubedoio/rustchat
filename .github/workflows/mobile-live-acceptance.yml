@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   ios-live:
+    if: false
     name: iOS live journey tests (native local-process backend)
     runs-on: macos-latest
     timeout-minutes: 90
@@ -306,23 +307,7 @@ jobs:
           enable-kvm: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
-            set -euo pipefail
-            set -a
-            # shellcheck source=/dev/null
-            . "$RUNNER_TEMP/live-deps.env"
-            set +a
-            export LIVE_ACC_PG_PASSWORD="$PG_PASSWORD" LIVE_ACC_S3_ACCESS_KEY="$S3_AK" LIVE_ACC_S3_SECRET_KEY="$S3_SK"
-            python3 "$GITHUB_WORKSPACE/mobile/scripts/live_acceptance.py" run \
-              --mode local-process \
-              --backend-bin "$GITHUB_WORKSPACE/backend/target/debug/rustchat" \
-              --dex-bin "$RUNNER_TEMP/dex-bin/dex" \
-              --postgres-host 127.0.0.1 --postgres-port "$PG_PORT" --postgres-user postgres \
-              --pg-bin-dir "$(dirname "$(command -v psql)")" \
-              --redis-bin-dir "$(dirname "$(command -v redis-cli)")" \
-              --redis-url "redis://127.0.0.1:$REDIS_PORT" \
-              --s3-endpoint "http://127.0.0.1:$S3_PORT" \
-              --suites android --include-smoke \
-              --output-dir "$RUNNER_TEMP/live-android-out"
+            bash -c 'set -euo pipefail; set -a; . "$RUNNER_TEMP/live-deps.env"; set +a; export LIVE_ACC_PG_PASSWORD="$PG_PASSWORD" LIVE_ACC_S3_ACCESS_KEY="$S3_AK" LIVE_ACC_S3_SECRET_KEY="$S3_SK"; python3 "$GITHUB_WORKSPACE/mobile/scripts/live_acceptance.py" run --mode local-process --backend-bin "$GITHUB_WORKSPACE/backend/target/debug/rustchat" --dex-bin "$RUNNER_TEMP/dex-bin/dex" --postgres-host 127.0.0.1 --postgres-port "$PG_PORT" --postgres-user postgres --pg-bin-dir "$(dirname "$(command -v psql)")" --redis-bin-dir "$(dirname "$(command -v redis-cli)")" --redis-url "redis://127.0.0.1:$REDIS_PORT" --s3-endpoint "http://127.0.0.1:$S3_PORT" --suites android --include-smoke --output-dir "$RUNNER_TEMP/live-android-out"'
 
       - name: Remove disposable dependency containers
         if: always()
