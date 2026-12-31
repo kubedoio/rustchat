@@ -492,7 +492,7 @@ After (and only after) maintainer (`@senolcolak` or maintainer delegate), securi
 +**Status:** Accepted
 +**Acceptance:** Maintainer, security, and compatibility review approved on <APPROVAL_DATE>; recorded at <APPROVAL_RECORD_LINKS>.
  **Risk tier:** architectural (protocol/security contract for native mobile notifications)
- **Related:** [ADR-011](./ADR-011-rustchat-lite-native-client.md),
+ **Related:** [ADR-011](../adr/ADR-011-rustchat-lite-native-client.md),
  [product design](https://github.com/kubedoio/rustchat/blob/main/docs/plans/rustchat-lite/product-design.md),
 @@ -14,10 +15,15 @@
  [#582](https://github.com/kubedoio/rustchat/issues/582)
