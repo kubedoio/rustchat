@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -32,6 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +63,39 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun quickNavMod(tag: String, description: String): Modifier = Modifier
+    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+    .semantics(mergeDescendants = true) { this.testTag = tag; contentDescription = description }
+
+@Composable
+private fun AdvancedNavButtons(
+    teamId: String,
+    showPinned: Boolean,
+    onOpen: (String) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        Button(
+            onClick = { onOpen("threads") }, enabled = teamId.isNotBlank(),
+            modifier = quickNavMod("nav-threads", "Open followed threads"),
+        ) { Text("Threads") }
+        Button(
+            onClick = { onOpen("search") }, enabled = teamId.isNotBlank(),
+            modifier = quickNavMod("nav-search", "Open team search"),
+        ) { Text("Search") }
+        if (showPinned) {
+            Button(
+                onClick = { onOpen("pinned") },
+                modifier = quickNavMod("nav-pinned", "Open pinned messages"),
+            ) { Text("Pinned") }
+        }
+        Button(
+            onClick = { onOpen("notifications") },
+            modifier = quickNavMod("nav-notifications", "Open status and notification settings"),
+        ) { Text("Status & notifications") }
+    }
+}
+
+@Composable
 internal fun LiteRootApp(state: LiteAppState) {
     val view = LocalView.current
     LaunchedEffect(view) {
@@ -75,7 +113,42 @@ internal fun LiteRootApp(state: LiteAppState) {
     var loginUser by rememberSaveable { mutableStateOf("") }
     var loginPass by remember { mutableStateOf("") }
     var composer by remember { mutableStateOf("") }
-    val touchMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+    var advancedMode by remember(state) { mutableStateOf<String?>(null) }
+    var advancedReturnMode by remember(state) { mutableStateOf<String?>(null) }
+    var advancedTeamId by remember(state) { mutableStateOf("") }
+    val activeTeamId = state.channels.firstOrNull { it.id == state.activeChannelId && it.teamId.isNotBlank() }?.teamId
+        ?: state.channels.firstOrNull { it.teamId.isNotBlank() }?.teamId.orEmpty()
+    val adv = state.advanced
+    LaunchedEffect(state.screen, adv) {
+        if (state.screen == "login") advancedMode = null
+        if (adv != null && state.screen != "login" && adv.capabilities == null) withContext(Dispatchers.IO) { adv.loadCapabilities() }
+    }
+    val openAdvancedThread: (String, String) -> Unit = { rootId, team ->
+        if (adv != null) {
+            adv.clearErrorMessages()
+            advancedTeamId = team
+            if (advancedMode != "thread") advancedReturnMode = advancedMode
+            advancedMode = "thread"
+            runIo { adv.openThread(rootId, team) }
+        }
+    }
+
+    if (adv != null && advancedMode != null && state.screen != "login") {
+        AdvancedPanelScreen(
+            mode = advancedMode ?: "threads",
+            controller = adv,
+            teamId = advancedTeamId.ifBlank { activeTeamId },
+            channelId = state.activeChannelId,
+            onBack = {
+                adv.clearErrorMessages()
+                advancedMode = if (advancedMode == "thread") advancedReturnMode else null
+                if (advancedMode == "thread") advancedMode = null
+            },
+            onOpenThread = openAdvancedThread,
+            modifier = Modifier.fillMaxSize().padding(8.dp),
+        )
+        return
+    }
 
     when (state.screen) {
         "channels" -> Column(Modifier.fillMaxSize().padding(12.dp)) {
@@ -83,26 +156,92 @@ internal fun LiteRootApp(state: LiteAppState) {
             state.statusBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Channels — ${state.username}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod.testTag("logout-button")) { Text("Sign out") }
+                if (state.teamMentionTotal > 0) Text(
+                    "@${state.teamMentionTotal}",
+                    modifier = Modifier.testTag("team-mentions-badge").padding(horizontal = 4.dp).semantics { contentDescription = "${state.teamMentionTotal} mentions in teams" },
+                )
+                Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod().testTag("logout-button")) { Text("Sign out") }
             }
+            AdvancedNavButtons(teamId = activeTeamId, showPinned = false, onOpen = { mode ->
+                adv?.clearErrorMessages()
+                advancedTeamId = activeTeamId; advancedReturnMode = null; advancedMode = mode
+            })
             ChannelListScreen(
                 channels = state.channels, unreadByChannel = state.unreadByChannel,
                 onSelect = { ch -> runIo { state.openChannel(ch) } }, modifier = Modifier.weight(1f),
+                mentionsByChannel = state.mentionsByChannel, presenceByUser = state.presenceByUser, selfUserId = state.currentUserId,
             )
         }
         "messages" -> Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { runIo { state.backToChannels() } }, modifier = touchMod.testTag("back-button")) { Text("Back") }
-                Text(state.activeChannelName, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod.testTag("logout-button")) { Text("Sign out") }
+            val advBanner = adv?.errorMessage ?: adv?.permissionMessage
+            if (advBanner != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(displayText(advBanner), color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f).testTag("main-advanced-error-banner"))
+                    Button(
+                        onClick = { adv?.clearErrorMessages() },
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("main-advanced-error-dismiss"),
+                    ) { Text("Dismiss") }
+                }
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { runIo { state.backToChannels() } }, modifier = touchMod().testTag("back-button")) { Text("Back") }
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(state.activeChannelName, style = MaterialTheme.typography.titleMedium)
+                    val peerStatus = state.activeDmPeerId?.let { state.presenceByUser[it] }
+                    if (peerStatus != null) Text(
+                        presenceLabel(peerStatus), style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("header-presence").semantics { contentDescription = presenceDescription(peerStatus) },
+                    )
+                }
+                Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod().testTag("logout-button")) { Text("Sign out") }
+            }
+            val activeChannel = state.channels.firstOrNull { it.id == state.activeChannelId }
             MessagesScreen(
                 messages = state.messages, hasMore = state.hasMore, offline = state.offline, errorText = state.statusBanner,
                 input = composer, onInputChange = { composer = it },
-                onSend = { val t = composer; composer = ""; runIo { state.send(t) } },
+                onSend = {
+                    val t = composer
+                    val ready = adv?.readyAttachmentIds.orEmpty()
+                    runIo {
+                        if (state.send(t, ready)) {
+                            withContext(Dispatchers.Main) { if (composer == t) composer = "" }
+                            if (ready.isNotEmpty()) adv?.consumeSpecificReadyFiles(ready)
+                        }
+                    }
+                },
                 onLoadOlder = { runIo { state.loadOlder() } }, onRetry = { runIo { state.retry(it) } },
                 onEdit = { m, t -> runIo { state.edit(m, t) } }, onDelete = { runIo { state.delete(it) } },
                 modifier = Modifier.weight(1f), selfUserId = state.currentUserId,
+                presenceByUser = state.presenceByUser,
+                sendEnabled = (composer.isNotBlank() || adv?.readyAttachmentIds?.isNotEmpty() == true) && composer.length <= 4000,
+                topContent = {
+                    if (adv != null) {
+                        AdvancedNavButtons(teamId = activeTeamId, showPinned = true, onOpen = { mode ->
+                            adv.clearErrorMessages()
+                            advancedTeamId = activeTeamId; advancedReturnMode = null; advancedMode = mode
+                        })
+                    }
+                },
+                messageFooter = { item ->
+                    if (adv != null) {
+                        AdvancedMessageActions(
+                            controller = adv,
+                            postId = item.id,
+                            rootId = item.rootId,
+                            fileIds = item.fileIds,
+                            teamId = activeChannel?.teamId ?: activeTeamId,
+                            isPinned = item.isPinned,
+                            onOpenThread = openAdvancedThread,
+                            onPinChanged = { updated ->
+                                state.msg?.applyIncomingPost(updated)
+                                if (state.activeChannelId == item.channelId) state.messages = state.msg?.snapshotMessages(item.channelId).orEmpty()
+                            },
+                        )
+                    }
+                },
+                bottomContent = {
+                    if (adv != null && activeChannel != null) AttachmentComposerControls(adv, activeChannel.id)
+                },
             )
         }
         else -> Column(
@@ -129,13 +268,13 @@ internal fun LiteRootApp(state: LiteAppState) {
             state.statusBanner?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("login-banner")) }
             state.offlineNotice?.let { Text(it, modifier = Modifier.testTag("offline-notice")) }
             if (state.hasOfflineSavedSession) {
-                Button(onClick = { runIo { state.tryRestore() } }, enabled = !state.busy, modifier = touchMod.testTag("retry-restore-button")) { Text("Retry connection") }
+                Button(onClick = { runIo { state.tryRestore() } }, enabled = !state.busy, modifier = touchMod().testTag("retry-restore-button")) { Text("Retry connection") }
             }
             Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = { val u = loginUser; val p = loginPass; loginPass = ""; runIo { state.loginPassword(state.serverInput, u, p) } },
                 enabled = state.serverInput.isNotBlank() && loginUser.isNotBlank() && loginPass.isNotEmpty() && !state.busy,
-                modifier = touchMod.fillMaxWidth().testTag("password-login-button"),
+                modifier = touchMod().fillMaxWidth().testTag("password-login-button"),
             ) { Text(if (state.busy) "Signing in…" else "Sign in") }
             Spacer(modifier = Modifier.height(8.dp))
             Button(
@@ -145,12 +284,15 @@ internal fun LiteRootApp(state: LiteAppState) {
                     catch (_: Exception) { Toast.makeText(context, "No browser available for SSO", Toast.LENGTH_SHORT).show() }
                 },
                 enabled = state.serverInput.isNotBlank() && !state.busy,
-                modifier = touchMod.fillMaxWidth().testTag("sso-login-button"),
+                modifier = touchMod().fillMaxWidth().testTag("sso-login-button"),
             ) { Text("Sign in with SSO") }
             if (state.hasOfflineSavedSession) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod.fillMaxWidth().testTag("offline-logout-button")) { Text("Sign out locally") }
+                Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod().fillMaxWidth().testTag("offline-logout-button")) { Text("Sign out locally") }
             }
         }
     }
 }
+
+@Composable
+private fun touchMod(): Modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)

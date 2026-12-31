@@ -604,6 +604,14 @@ impl ActorTask {
                                 reason: "Client closed".to_string(),
                             });
 
+                            // Reading Close already queued the RFC 6455 echo in tungstenite;
+                            // flush it before teardown (send(Close) fails with SendAfterClosing).
+                            let _ = timeout(Duration::from_secs(1), ws_sink.flush()).await;
+                            close_written = Some(CloseSignal {
+                                code: reason.code,
+                                reason: reason.reason.clone(),
+                            });
+
                             let _ = emit_event(&event_tx, &event_connection_id, WsEvent::Closed(reason));
                             break;
                         }
@@ -913,87 +921,4 @@ pub fn configure_tcp_keepalive(_socket: &std::net::TcpStream) -> std::io::Result
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[tokio::test]
-    async fn queue_full_resync_is_coalesced_on_the_control_channel() {
-        use tokio_util::sync::CancellationToken;
-
-        let (cmd_tx, _cmd_rx) = mpsc::channel(1);
-        let (close_tx, _close_rx) = tokio::sync::watch::channel(None);
-        let (resync_tx, resync_rx) = mpsc::channel(1);
-        let (event_tx, event_rx) = mpsc::channel(1);
-        let store = ConnectionStore::new(CancellationToken::new());
-        let state = ConnectionState::new("test-conn".to_string(), Uuid::nil(), 1);
-
-        let actor = WebSocketActor {
-            connection_id: "test-conn".to_string(),
-            user_id: Uuid::nil(),
-            state,
-            store,
-            cmd_tx,
-            close_tx,
-            resync_tx,
-            event_rx: Mutex::new(event_rx),
-            resync_rx: Mutex::new(resync_rx),
-            last_activity: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            is_closing: Arc::new(AtomicBool::new(false)),
-            remote_addr: None,
-        };
-
-        // The general event queue stays empty; the resync still arrives. A
-        // second saturation is coalesced while one is pending.
-        actor.notify_queue_full();
-        actor.notify_queue_full();
-        match actor.recv().await {
-            Some(WsEvent::ResyncRequired { reason }) => assert_eq!(reason, "queue_full"),
-            other => panic!("expected queue_full resync, got {other:?}"),
-        }
-        drop(event_tx);
-    }
-
-    #[test]
-    fn test_close_codes() {
-        assert_eq!(close_codes::NORMAL, 1000);
-        assert_eq!(close_codes::GOING_AWAY, 1001);
-        assert_eq!(close_codes::POLICY_VIOLATION, 1008);
-        assert_eq!(close_codes::INTERNAL_ERROR, 1011);
-    }
-
-    #[test]
-    fn replay_message_preserves_broadcast() {
-        let payload = json!({
-            "event": "typing",
-            "data": { "user_id": "abc" },
-            "broadcast": {
-                "omit_users": null,
-                "user_id": "u1",
-                "channel_id": "c1",
-                "team_id": "t1"
-            }
-        });
-
-        let msg = replay_message_to_ws_message(42, &payload);
-        assert_eq!(msg.seq, Some(42));
-        assert_eq!(msg.event, "typing");
-        assert_eq!(msg.broadcast.user_id, "u1");
-        assert_eq!(msg.broadcast.channel_id, "c1");
-        assert_eq!(msg.broadcast.team_id, "t1");
-    }
-
-    #[test]
-    fn replay_message_defaults_broadcast_when_missing() {
-        let payload = json!({
-            "event": "posted",
-            "data": { "post": "{}" }
-        });
-
-        let msg = replay_message_to_ws_message(7, &payload);
-        assert_eq!(msg.seq, Some(7));
-        assert_eq!(msg.broadcast.user_id, "");
-        assert_eq!(msg.broadcast.channel_id, "");
-        assert_eq!(msg.broadcast.team_id, "");
-    }
-}
+mod tests;

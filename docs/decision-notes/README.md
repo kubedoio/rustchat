@@ -82,6 +82,15 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — iOS foreground WSS sync bridge](./2026-12-30-g578-ios-ws-bridge.md)
 - [2026-12-30 — #578 Android foreground WebSocket sync bridge](./2026-12-30-g578-ws-bridge.md)
 - [2026-12-30 — iOS reconnect initial_load snapshot refresh](./2026-12-30-ios-initial-load-resume-refresh.md)
+- [2026-12-30 — #579 advanced messaging core and UniFFI contracts](./2026-12-30-g579-advanced-messaging-core-contracts.md)
+- [2026-12-30 — #577 Android presence and mention badges](./2026-12-30-g577-android-presence-mention-badges.md)
+- [2026-12-30 — #577 iOS presence and mention badges](./2026-12-30-g577-ios-presence-mention-badges.md)
+- [2026-12-30 — Permanent mobile live acceptance and loopback control](./2026-12-30-permanent-mobile-live-acceptance.md)
+- [2026-12-30 — #579 iOS advanced messaging UX and bounded file transport](./2026-12-30-g579-ios-advanced-messaging.md)
+- [2026-12-30 — #580 native push contract preparation (non-ratifying)](./2026-12-30-issue-580-push-contract-preparation.md)
+- [2026-12-30 — #579 Android advanced messaging](./2026-12-30-g579-android-advanced-messaging.md)
+
+- [2026-12-31 — RustChat Lite G3 integrated delivery and native UI test target](./2026-12-31-g3-lite-integrated-delivery.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a

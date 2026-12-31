@@ -41,14 +41,14 @@
   },
   "overrides": {
     "picomatch": "4.0.4",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "undici": "7.30.1",
-    "postcss-selector-parser": "7.1.7",
+    "postcss-selector-parser": "7.1.8",
     "brace-expansion@^1": "1.1.21",
     "brace-expansion@^2": "2.1.7",
     "cross-spawn": "7.1.2",
-    "glob": "14.0.6",
-    "minimatch@^10": "11.0.12"
+    "glob": "15.0.9",
+    "minimatch@^10": "11.0.25"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
