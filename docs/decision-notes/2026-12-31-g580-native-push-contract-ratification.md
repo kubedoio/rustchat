@@ -11,7 +11,7 @@
 
 ## What was decided
 
-This note finalizes every wire, storage, lifecycle, payload, and error detail that ADR-012 and [`docs/plans/rustchat-lite/push-notification-contract.md`](../plans/rustchat-lite/push-notification-contract.md) left open to #580, and proposes the exact ADR-012 status edit for an authorized commit **after** human approval. Nothing in this branch ratifies ADR-012, authorizes a merge under a `Proposed` ADR, or claims unrun test evidence.
+This note finalizes every wire, storage, lifecycle, payload, and error detail that ADR-012 and ``docs/plans/rustchat-lite/push-notification-contract.md`` left open to #580, and proposes the exact ADR-012 status edit for an authorized commit **after** human approval. Nothing in this branch ratifies ADR-012, authorizes a merge under a `Proposed` ADR, or claims unrun test evidence.
 
 The prep note explicitly left three open question groups for maintainers (plus the Option A profile choice). Their final dispositions are:
 
