@@ -298,6 +298,8 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
         == 0
 }
 
+const MAX_TRACKED_NONCES: usize = 50_000;
+
 fn validate_hmac(
     auth_key: &str,
     headers: &HeaderMap,
@@ -356,14 +358,40 @@ fn validate_hmac(
         ));
     }
 
-    // 2. Nonce deduplication (5-minute TTL).
+    // 2. HMAC signature verification (before touching nonce state)
+    let body_hash = {
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(body_bytes);
+        hex::encode(hasher.finalize())
+    };
+    let expected_sig_input = format!("{}:{}:{}", timestamp, nonce, body_hash);
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(auth_key.as_bytes()).expect("HMAC can take key of any size");
+    mac.update(expected_sig_input.as_bytes());
+    let expected_signature = hex::encode(mac.finalize().into_bytes());
+
+    if !constant_time_eq(&expected_signature, signature) {
+        warn!("Rejecting push request: invalid signature");
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(PushResponse {
+                success: false,
+                message: "Unauthorized".to_string(),
+            }),
+        ));
+    }
+
+    // 3. Nonce deduplication (5-minute TTL), recorded only after valid HMAC.
     //
-    // The map is pruned on every request, but a flood of validly-signed
+    // The map is pruned on every validly-signed request, but a flood of validly-signed
     // requests could still grow it without bound within the window. A hard
     // capacity fails closed (rejects) rather than silently weakening replay
     // protection by evicting live nonces.
-    const MAX_TRACKED_NONCES: usize = 50_000;
-    seen_nonces.retain(|_, &mut inst| now_instant.duration_since(inst) < Duration::from_secs(300));
+    seen_nonces.retain(|_, &mut inst| {
+        now_instant
+            .checked_duration_since(inst)
+            .is_some_and(|d| d < Duration::from_secs(300))
+    });
     if seen_nonces.contains_key(nonce) {
         warn!("Rejecting push request: nonce already seen");
         return Err((
@@ -389,29 +417,6 @@ fn validate_hmac(
     }
     seen_nonces.insert(nonce.to_string(), now_instant);
 
-    // 3. HMAC signature verification
-    let body_hash = {
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(body_bytes);
-        hex::encode(hasher.finalize())
-    };
-    let expected_sig_input = format!("{}:{}:{}", timestamp, nonce, body_hash);
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(auth_key.as_bytes()).expect("HMAC can take key of any size");
-    mac.update(expected_sig_input.as_bytes());
-    let expected_signature = hex::encode(mac.finalize().into_bytes());
-
-    if !constant_time_eq(&expected_signature, signature) {
-        warn!("Rejecting push request: invalid signature");
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(PushResponse {
-                success: false,
-                message: "Unauthorized".to_string(),
-            }),
-        ));
-    }
-
     Ok(())
 }
 
@@ -422,6 +427,8 @@ async fn send_notification(
 ) -> Result<StatusCode, (StatusCode, Json<PushResponse>)> {
     // Validate HMAC-SHA256 request signing if configured
     if let Some(secret) = state.auth_key.as_ref() {
+        // Hold the lock across check+insert (no .await while held): nonces are inserted
+        // only after HMAC verification, and concurrent same-nonce requests cannot both pass.
         let mut nonces = state.seen_nonces.lock().unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -719,220 +726,5 @@ pub(crate) fn map_fcm_send_error(e: &fcm::FcmError) -> (StatusCode, Json<PushRes
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{
-        body::Body,
-        http::{Request, StatusCode},
-    };
-    use bytes::Bytes;
-    use http_body_util::BodyExt;
-    use std::collections::HashMap;
-    use std::time::Instant;
-    use tower::ServiceExt;
-
-    const TEST_AUTH_KEY: &str = "test-secret-key";
-
-    fn test_state_without_auth() -> Arc<AppState> {
-        Arc::new(AppState {
-            fcm_client: None,
-            apns_client: None,
-            auth_key: None,
-            seen_nonces: Mutex::new(HashMap::new()),
-        })
-    }
-
-    fn generate_signature(auth_key: &str, timestamp: i64, nonce: &str, body: &Bytes) -> String {
-        let body_hash = {
-            let mut hasher = sha2::Sha256::new();
-            hasher.update(body);
-            hex::encode(hasher.finalize())
-        };
-        let expected_sig_input = format!("{}:{}:{}", timestamp, nonce, body_hash);
-        let mut mac = Hmac::<Sha256>::new_from_slice(auth_key.as_bytes()).unwrap();
-        mac.update(expected_sig_input.as_bytes());
-        hex::encode(mac.finalize().into_bytes())
-    }
-
-    fn make_headers(timestamp: i64, nonce: &str, signature: &str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-push-proxy-signature", signature.parse().unwrap());
-        headers.insert(
-            "x-push-proxy-timestamp",
-            timestamp.to_string().parse().unwrap(),
-        );
-        headers.insert("x-push-proxy-nonce", nonce.parse().unwrap());
-        headers
-    }
-
-    #[tokio::test]
-    async fn hmac_valid_request() {
-        let body = Bytes::from(
-            r#"{"token":"t","title":"T","body":"B","platform":"android","type":"message","data":{"channel_id":"c","post_id":"p","type":"message"}}"#,
-        );
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let nonce = "nonce-1";
-        let signature = generate_signature(TEST_AUTH_KEY, timestamp, nonce, &body);
-        let headers = make_headers(timestamp, nonce, &signature);
-        let mut nonces = HashMap::new();
-        let now = Instant::now();
-
-        let result = validate_hmac(TEST_AUTH_KEY, &headers, &body, &mut nonces, timestamp, now);
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn hmac_expired_timestamp() {
-        let body = Bytes::from(
-            r#"{"token":"t","title":"T","body":"B","platform":"android","type":"message","data":{"channel_id":"c","post_id":"p","type":"message"}}"#,
-        );
-        let timestamp = 1000i64;
-        let nonce = "nonce-expired";
-        let signature = generate_signature(TEST_AUTH_KEY, timestamp, nonce, &body);
-        let headers = make_headers(timestamp, nonce, &signature);
-        let mut nonces = HashMap::new();
-        let now = Instant::now();
-        let now_secs = 10000i64;
-
-        let result = validate_hmac(TEST_AUTH_KEY, &headers, &body, &mut nonces, now_secs, now);
-        assert!(result.is_err());
-        let (status, _) = result.unwrap_err();
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn hmac_invalid_signature() {
-        let body = Bytes::from(
-            r#"{"token":"t","title":"T","body":"B","platform":"android","type":"message","data":{"channel_id":"c","post_id":"p","type":"message"}}"#,
-        );
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let nonce = "nonce-invalid";
-        let headers = make_headers(timestamp, nonce, "invalid-signature");
-        let mut nonces = HashMap::new();
-        let now = Instant::now();
-
-        let result = validate_hmac(TEST_AUTH_KEY, &headers, &body, &mut nonces, timestamp, now);
-        assert!(result.is_err());
-        let (status, _) = result.unwrap_err();
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn hmac_replayed_nonce() {
-        let body = Bytes::from(
-            r#"{"token":"t","title":"T","body":"B","platform":"android","type":"message","data":{"channel_id":"c","post_id":"p","type":"message"}}"#,
-        );
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let nonce = "nonce-replay";
-        let signature = generate_signature(TEST_AUTH_KEY, timestamp, nonce, &body);
-        let headers = make_headers(timestamp, nonce, &signature);
-        let mut nonces = HashMap::new();
-        let now = Instant::now();
-
-        let result = validate_hmac(TEST_AUTH_KEY, &headers, &body, &mut nonces, timestamp, now);
-        assert!(result.is_ok());
-
-        let result2 = validate_hmac(TEST_AUTH_KEY, &headers, &body, &mut nonces, timestamp, now);
-        assert!(result2.is_err());
-        let (status, _) = result2.unwrap_err();
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn route_android() {
-        let state = test_state_without_auth();
-        let app = app(state);
-
-        let body = r#"{"token":"android-token","title":"Test","body":"Body","platform":"android","type":"message","data":{"channel_id":"ch1","post_id":"p1","type":"message"}}"#;
-
-        let request = Request::builder()
-            .method("POST")
-            .uri("/send")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
-
-        let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-
-        let body_bytes = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-        assert_eq!(json["message"], "FCM not configured");
-    }
-
-    #[tokio::test]
-    async fn route_ios() {
-        let state = test_state_without_auth();
-        let app = app(state);
-
-        let body = r#"{"token":"ios-token","title":"Test","body":"Body","platform":"ios","type":"call","data":{"channel_id":"ch1","post_id":"p1","type":"call","call_uuid":"call-123"}}"#;
-
-        let request = Request::builder()
-            .method("POST")
-            .uri("/send")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
-
-        let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-
-        let body_bytes = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-        assert_eq!(json["message"], "APNS not configured");
-    }
-
-    #[tokio::test]
-    async fn health_check() {
-        let state = test_state_without_auth();
-        let app = app(state);
-
-        let request = Request::builder()
-            .method("GET")
-            .uri("/health")
-            .body(Body::empty())
-            .unwrap();
-
-        let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let body_bytes = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-        assert_eq!(json["status"], "ok");
-        assert_eq!(json["service"], "rustchat-push-proxy");
-    }
-
-    #[test]
-    fn call_routing_detects_sub_type_or_type() {
-        assert!(is_call_push(Some("calls"), "message"));
-        assert!(is_call_push(None, "call"));
-        assert!(is_call_push(Some("calls"), "call"));
-        assert!(!is_call_push(None, "message"));
-        assert!(!is_call_push(Some("mention"), "message"));
-    }
-
-    #[test]
-    fn resolve_call_uuid_preserves_given_and_generates_valid_fallback() {
-        assert_eq!(resolve_call_uuid(Some("call-123")), "call-123");
-        assert_eq!(resolve_call_uuid(Some("")), "");
-        let generated = resolve_call_uuid(None);
-        assert!(!generated.is_empty());
-        assert!(uuid::Uuid::parse_str(&generated).is_ok());
-    }
-
-    #[test]
-    fn resolve_caller_name_prefers_sender_name_and_falls_back_to_title() {
-        assert_eq!(resolve_caller_name(Some("Alice"), "Incoming call"), "Alice");
-        assert_eq!(resolve_caller_name(Some(""), "Incoming call"), "");
-        assert_eq!(resolve_caller_name(None, "Incoming call"), "Incoming call");
-    }
-}
+#[cfg(test)]
+mod tests;

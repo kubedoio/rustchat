@@ -1,0 +1,665 @@
+name: Mobile Lite Release
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/mobile-release.yml"
+      - "mobile/**"
+  push:
+    tags:
+      - "lite-v*"
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: "Run protected signing jobs on a lite-v* tag ref (requires Environment reviewer approval)"
+        type: boolean
+        required: true
+        default: false
+
+concurrency:
+  group: mobile-lite-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Validate release version metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      source_date_epoch: ${{ steps.meta.outputs.source_date_epoch }}
+      commit_timestamp: ${{ steps.meta.outputs.commit_timestamp }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compute deterministic version and commit timestamp
+        id: meta
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#lite-v}"
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            version="$(python3 -c 'import tomllib; print(tomllib.load(open("mobile/Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          fi
+          python3 - "$version" >> "$GITHUB_OUTPUT" <<'PY'
+          import datetime
+          import re
+          import subprocess
+          import sys
+
+          version = sys.argv[1]
+          m = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version)
+          if not m:
+              raise SystemExit(f"Release version must be strict X.Y.Z SemVer: {version!r}")
+          major, minor, patch = (int(part) for part in m.groups())
+          code = major * 1_000_000 + minor * 1_000 + patch
+          if code < 1 or code > 2_100_000_000:
+              raise SystemExit(f"versionCode {code} outside Google Play valid range")
+          epoch = int(subprocess.check_output(["git", "log", "-1", "--format=%ct"], text=True).strip())
+          ts = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          print(f"version_name={version}")
+          print(f"version_code={code}")
+          print(f"source_date_epoch={epoch}")
+          print(f"commit_timestamp={ts}")
+          PY
+
+  android-build:
+    name: Build unsigned Android release APK/AAB
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install pinned Android SDK and NDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+
+      - name: Set up Rust Android targets
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "9.6.0"
+
+      - name: Install pinned cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Generate UniFFI bindings and release Rust libraries
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          cargo build --locked -p rustchat-lite-ffi
+          ./scripts/generate-bindings.sh "$PWD/android/app/build/generated/uniffi"
+          cargo ndk --platform 29 --target arm64-v8a --target x86_64 \
+            --output-dir android/app/src/main/jniLibs \
+            build --release --locked -p rustchat-lite-ffi
+
+      - name: Build unsigned release APK and AAB with version overrides
+        working-directory: mobile/android
+        env:
+          LITE_VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          LITE_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+          LITE_FCM_APP_ID: ${{ vars.LITE_FCM_APP_ID }}
+          LITE_FCM_PROJECT_ID: ${{ vars.LITE_FCM_PROJECT_ID }}
+          LITE_FCM_SENDER_ID: ${{ vars.LITE_FCM_SENDER_ID }}
+        run: |
+          gradle --no-daemon :app:assembleRelease :app:bundleRelease
+
+      - name: Collect Maven coordinates for SBOM
+        working-directory: mobile/android
+        run: |
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx1g \
+            -I "$GITHUB_WORKSPACE/mobile/scripts/sbom-maven.init.gradle" \
+            :app:liteSbomMavenDeps \
+            -PliteSbomOutput="$GITHUB_WORKSPACE/staging/lite-maven-deps.txt"
+
+      - name: Stage unsigned handoff and verify clean-rebuild reproducibility
+        working-directory: mobile/android
+        env:
+          LITE_VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          LITE_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+          LITE_FCM_APP_ID: ${{ vars.LITE_FCM_APP_ID }}
+          LITE_FCM_PROJECT_ID: ${{ vars.LITE_FCM_PROJECT_ID }}
+          LITE_FCM_SENDER_ID: ${{ vars.LITE_FCM_SENDER_ID }}
+        run: |
+          set -euo pipefail
+          apk_files=(app/build/outputs/apk/release/*.apk)
+          aab_files=(app/build/outputs/bundle/release/*.aab)
+          if [ "${#apk_files[@]}" -ne 1 ] || [ ! -f "${apk_files[0]}" ]; then
+            echo "Expected exactly one release APK" >&2
+            exit 1
+          fi
+          if [ "${#aab_files[@]}" -ne 1 ] || [ ! -f "${aab_files[0]}" ]; then
+            echo "Expected exactly one release AAB" >&2
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/staging"
+          install -m 0644 "${apk_files[0]}" "$GITHUB_WORKSPACE/staging/app-release-unsigned.apk"
+          install -m 0644 "${aab_files[0]}" "$GITHUB_WORKSPACE/staging/app-release.aab"
+          python3 - "$GITHUB_WORKSPACE/staging/fcm-build-config.json" <<'PY'
+          import json, os, sys
+          cfg = {k: os.environ.get(k, "") for k in ("LITE_FCM_APP_ID", "LITE_FCM_PROJECT_ID", "LITE_FCM_SENDER_ID")}
+          with open(sys.argv[1], "w") as f:
+              json.dump(cfg, f, sort_keys=True)
+          PY
+          (cd "$GITHUB_WORKSPACE/staging" && sha256sum app-release-unsigned.apk app-release.aab > "$RUNNER_TEMP/unsigned-first.sha256")
+
+          gradle --no-daemon :app:clean
+          "$GITHUB_WORKSPACE/mobile/scripts/generate-bindings.sh" "$PWD/app/build/generated/uniffi"
+          gradle --no-daemon :app:assembleRelease :app:bundleRelease
+          mkdir -p "$RUNNER_TEMP/stage2"
+          install -m 0644 "${apk_files[0]}" "$RUNNER_TEMP/stage2/app-release-unsigned.apk"
+          install -m 0644 "${aab_files[0]}" "$RUNNER_TEMP/stage2/app-release.aab"
+          (cd "$RUNNER_TEMP/stage2" && sha256sum -c "$RUNNER_TEMP/unsigned-first.sha256")
+          sha256sum "$GITHUB_WORKSPACE/staging/app-release-unsigned.apk" "$GITHUB_WORKSPACE/staging/app-release.aab"
+
+      - name: Upload unsigned handoff artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-unsigned
+          path: staging/
+          if-no-files-found: error
+          retention-days: 7
+
+  android-sign:
+    name: Sign and attest Android release (gated)
+    needs: [prepare, android-build]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.sign == true && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/lite-v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: mobile-release-signing
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Android build-tools for apksigner
+        run: sdkmanager "build-tools;36.0.0"
+
+      - name: Set up Rust toolchain for SBOM metadata
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+      - name: Download unsigned Android handoff
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-unsigned
+          path: handoff
+
+      - name: Install pinned cosign with checksum verification
+        env:
+          COSIGN_VERSION: "3.1.6"
+          COSIGN_SHA256: "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/cosign-bin"
+          mkdir -p "$bin"
+          curl -fsSL -o "$bin/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $bin/cosign" | sha256sum -c -
+          chmod +x "$bin/cosign"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Verify compiled FCM build config non-empty and matches variables
+        env:
+          LITE_FCM_APP_ID: ${{ vars.LITE_FCM_APP_ID }}
+          LITE_FCM_PROJECT_ID: ${{ vars.LITE_FCM_PROJECT_ID }}
+          LITE_FCM_SENDER_ID: ${{ vars.LITE_FCM_SENDER_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          cfg = json.load(open("handoff/fcm-build-config.json"))
+          keys = ("LITE_FCM_APP_ID", "LITE_FCM_PROJECT_ID", "LITE_FCM_SENDER_ID")
+          for k in keys:
+              val_cfg = cfg.get(k)
+              val_env = os.environ.get(k)
+              ok = bool(val_cfg) and bool(val_env) and val_cfg == val_env
+              if not ok:
+                  raise SystemExit("FCM release config missing or variable scope mismatch for " + k)
+          print("FCM build config verified non-empty and consistent")
+          PY
+
+      - name: Decode release keystore into runner temp
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-key.keystore"
+          chmod 600 "$RUNNER_TEMP/release-key.keystore"
+
+      - name: Sign prebuilt APK/AAB and verify signatures against keystore certificate
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          for v in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            val="${!v:-}"
+            if [ -z "$val" ]; then
+              echo "Missing required signing secret $v" >&2
+              exit 1
+            fi
+          done
+          if [ -z "${VERSION_NAME:-}" ] || [ -z "${VERSION_CODE:-}" ]; then
+            echo "Missing version metadata" >&2
+            exit 1
+          fi
+          ks="$RUNNER_TEMP/release-key.keystore"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          mkdir -p dist
+          APK="dist/RustChatLite-android.apk"
+          AAB="dist/RustChatLite-android.aab"
+
+          "$apksigner" sign \
+            --ks "$ks" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "env:ANDROID_KEY_PASSWORD" \
+            --out "$APK" handoff/app-release-unsigned.apk
+
+          jarsigner -keystore "$ks" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -keypass:env ANDROID_KEY_PASSWORD \
+            -digestalg SHA-256 -sigalg SHA256withRSA \
+            -signedjar "$AAB" handoff/app-release.aab "$ANDROID_KEY_ALIAS"
+
+          "$apksigner" verify --print-certs "$APK"
+          jarsigner -verify "$AAB"
+
+          expected_fp="$(keytool -list -v -keystore "$ks" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD 2>/dev/null | sed -n '0,/SHA256: /s/^[[:space:]]*SHA256: //p' | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+          apk_fp="$("$apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
+          aab_fp="$(keytool -printcert -jarfile "$AAB" 2>/dev/null | sed -n '0,/SHA256: /s/^[[:space:]]*SHA256: //p' | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$expected_fp" ] || [ "$expected_fp" != "$apk_fp" ] || [ "$expected_fp" != "$aab_fp" ]; then
+            echo "Signer certificate digest does not match release keystore" >&2
+            exit 1
+          fi
+
+      - name: Remove temporary release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-key.keystore"
+
+      - name: Generate signed SBOM, SLSA provenance, and SHA-256 manifest
+        env:
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          python3 mobile/scripts/release_supply_chain.py sbom \
+            --output dist/sbom.cdx.json \
+            --maven-deps-file handoff/lite-maven-deps.txt \
+            --version "$VERSION_NAME" \
+            --artifact dist/RustChatLite-android.apk \
+            --artifact dist/RustChatLite-android.aab
+          python3 mobile/scripts/release_supply_chain.py provenance \
+            --output dist/provenance.json \
+            --artifact dist/RustChatLite-android.apk \
+            --artifact dist/RustChatLite-android.aab \
+            --builder-id "https://github.com/${{ github.repository }}/.github/workflows/mobile-release.yml" \
+            --source-uri "https://github.com/${{ github.repository }}" \
+            --source-digest "${{ github.sha }}" \
+            --invocation-id "${{ github.run_id }}-${{ github.run_attempt }}" \
+            --started-on "${{ needs.prepare.outputs.commit_timestamp }}" \
+            --finished-on "${{ needs.prepare.outputs.commit_timestamp }}" \
+            --parameter platform=android \
+            --parameter timestampPolicy=git-commit
+          python3 mobile/scripts/release_supply_chain.py hashes \
+            --output dist/sha256sums.txt \
+            dist/RustChatLite-android.apk dist/RustChatLite-android.aab
+          (cd dist && sha256sum -c sha256sums.txt)
+
+      - name: Keyless OIDC sign-blob and verify workflow tag identity
+        env:
+          EXPECTED_IDENTITY_REGEXP: ^https://github\.com/${{ github.repository }}/\.github/workflows/mobile-release\.yml@refs/tags/lite-v.*$
+        run: |
+          set -euo pipefail
+          for f in dist/RustChatLite-android.apk dist/RustChatLite-android.aab dist/sbom.cdx.json dist/provenance.json; do
+            python3 mobile/scripts/release_supply_chain.py sign \
+              --artifact "$f" \
+              --keyless \
+              --bundle "$f.sigstore.json"
+            cosign verify-blob \
+              --bundle "$f.sigstore.json" \
+              --certificate-identity-regexp "$EXPECTED_IDENTITY_REGEXP" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "$f"
+          done
+
+      - name: Attest GitHub build provenance for Android binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/sha256sums.txt
+
+      - name: Upload signed Android release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lite-android-release-${{ needs.prepare.outputs.version_name }}
+          path: |
+            dist/RustChatLite-android.apk
+            dist/RustChatLite-android.apk.sigstore.json
+            dist/RustChatLite-android.aab
+            dist/RustChatLite-android.aab.sigstore.json
+            dist/sbom.cdx.json
+            dist/sbom.cdx.json.sigstore.json
+            dist/provenance.json
+            dist/provenance.json.sigstore.json
+            dist/sha256sums.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  ios-archive:
+    name: Build unsigned iOS release archive and check privacy manifest
+    needs: prepare
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust iOS targets
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Build Rust FFI and iOS XCFramework
+        working-directory: mobile
+        run: ./scripts/build-ios-xcframework.sh
+
+      - name: Archive unsigned iOS Release app and verify version/privacy files
+        env:
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project mobile/ios/RustChatLite.xcodeproj -scheme RustChatLite \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -configuration Release archive \
+            -archivePath "$RUNNER_TEMP/RustChatLite.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            MARKETING_VERSION="$VERSION_NAME" \
+            CURRENT_PROJECT_VERSION="$VERSION_CODE"
+          app_dir="$RUNNER_TEMP/RustChatLite.xcarchive/Products/Applications/RustChatLite.app"
+          test -f "$app_dir/PrivacyInfo.xcprivacy"
+          actual_short="$(plutil -extract CFBundleShortVersionString raw -o - "$app_dir/Info.plist")"
+          actual_build="$(plutil -extract CFBundleVersion raw -o - "$app_dir/Info.plist")"
+          if [ "$actual_short" != "$VERSION_NAME" ] || [ "$actual_build" != "$VERSION_CODE" ]; then
+            echo "Archive version mismatch: $actual_short ($actual_build)" >&2
+            exit 1
+          fi
+          ditto -c -k "$RUNNER_TEMP/RustChatLite.xcarchive" "$RUNNER_TEMP/RustChatLite.xcarchive.zip"
+
+      - name: Upload unsigned iOS archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ios-unsigned-archive
+          path: ${{ runner.temp }}/RustChatLite.xcarchive.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  ios-sign:
+    name: Sign iOS Release archive and export IPA (gated)
+    needs: [prepare, ios-archive]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.sign == true && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/lite-v') }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    environment: mobile-release-signing
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust iOS targets
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Build Rust FFI and iOS XCFramework
+        working-directory: mobile
+        run: ./scripts/build-ios-xcframework.sh
+
+      - name: Archive and export signed IPA with ephemeral keychain
+        env:
+          IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
+          IOS_ASC_ISSUER_ID: ${{ secrets.IOS_ASC_ISSUER_ID }}
+          IOS_ASC_KEY_P8_BASE64: ${{ secrets.IOS_ASC_KEY_P8_BASE64 }}
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_DEVELOPMENT_TEAM: ${{ vars.IOS_DEVELOPMENT_TEAM }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for v in IOS_ASC_KEY_ID IOS_ASC_ISSUER_ID IOS_ASC_KEY_P8_BASE64 IOS_DIST_CERT_P12_BASE64 IOS_DIST_CERT_PASSWORD IOS_DEVELOPMENT_TEAM VERSION_NAME VERSION_CODE; do
+            val="${!v:-}"
+            if [ -z "$val" ]; then
+              echo "Missing required iOS signing input/secret $v" >&2
+              exit 1
+            fi
+          done
+
+          P8_PATH="$RUNNER_TEMP/asc-key.p8"
+          P12_PATH="$RUNNER_TEMP/dist.p12"
+          printf '%s' "$IOS_ASC_KEY_P8_BASE64" | base64 -d > "$P8_PATH"
+          printf '%s' "$IOS_DIST_CERT_P12_BASE64" | base64 -d > "$P12_PATH"
+
+          KC_PATH="$RUNNER_TEMP/lite-signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 32)"
+          security default-keychain | tr -d ' "' > "$RUNNER_TEMP/original-keychain"
+          security create-keychain -p "$KC_PASS" "$KC_PATH"
+          security default-keychain -s "$KC_PATH"
+          security unlock-keychain -p "$KC_PASS" "$KC_PATH"
+          security set-keychain-settings -t 3600 -u "$KC_PATH"
+          security import "$P12_PATH" -k "$KC_PATH" -P "$IOS_DIST_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH" >/dev/null
+
+          cp mobile/ios/ExportOptions.plist "$RUNNER_TEMP/ExportOptions.plist"
+          /usr/libexec/PlistBuddy -c "Set :teamID $IOS_DEVELOPMENT_TEAM" "$RUNNER_TEMP/ExportOptions.plist"
+
+          xcodebuild -project mobile/ios/RustChatLite.xcodeproj -scheme RustChatLite \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -configuration Release archive \
+            -archivePath "$RUNNER_TEMP/Signed.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$P8_PATH" \
+            -authenticationKeyID "$IOS_ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$IOS_ASC_ISSUER_ID" \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM="$IOS_DEVELOPMENT_TEAM" \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            MARKETING_VERSION="$VERSION_NAME" \
+            CURRENT_PROJECT_VERSION="$VERSION_CODE"
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Signed.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$P8_PATH" \
+            -authenticationKeyID "$IOS_ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$IOS_ASC_ISSUER_ID"
+
+          ipa_files=("$RUNNER_TEMP"/export/*.ipa)
+          if [ "${#ipa_files[@]}" -ne 1 ] || [ ! -f "${ipa_files[0]}" ]; then
+            echo "Expected exactly one exported IPA" >&2
+            exit 1
+          fi
+          ditto -x -k "${ipa_files[0]}" "$RUNNER_TEMP/verify-ipa"
+          APP_DIR="$(find "$RUNNER_TEMP/verify-ipa/Payload" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$APP_DIR"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+          /usr/bin/codesign -d --entitlements - --xml "$APP_DIR" > "$RUNNER_TEMP/entitlements.plist"
+          aps_env="$(plutil -extract aps-environment raw -o - "$RUNNER_TEMP/entitlements.plist")"
+          if [ "$aps_env" != "production" ]; then
+            echo "Expected production aps-environment, got $aps_env" >&2
+            exit 1
+          fi
+          /usr/bin/codesign -dvvv "$APP_DIR" 2>&1 | grep -q "Authority=Apple Distribution"
+          short_v="$(plutil -extract CFBundleShortVersionString raw -o - "$APP_DIR/Info.plist")"
+          build_v="$(plutil -extract CFBundleVersion raw -o - "$APP_DIR/Info.plist")"
+          if [ "$short_v" != "$VERSION_NAME" ] || [ "$build_v" != "$VERSION_CODE" ]; then
+            echo "Exported IPA version mismatch" >&2
+            exit 1
+          fi
+          test -f "$APP_DIR/PrivacyInfo.xcprivacy"
+
+          mkdir -p dist
+          cp "${ipa_files[0]}" dist/RustChatLite-ios.ipa
+          shasum -a 256 dist/RustChatLite-ios.ipa
+
+      - name: Clean up temporary keychain and signing material
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/original-keychain" ]; then
+            orig_kc="$(cat "$RUNNER_TEMP/original-keychain")"
+            security default-keychain -s "$orig_kc"
+          fi
+          if [ -f "$RUNNER_TEMP/lite-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/lite-signing.keychain-db"
+          fi
+          rm -f "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/asc-key.p8" "$RUNNER_TEMP/original-keychain"
+
+      - name: Upload signed IPA for attestation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ios-signed-ipa
+          path: dist/RustChatLite-ios.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  ios-attest:
+    name: Attest and sign iOS IPA supply-chain bundle (gated)
+    needs: [prepare, ios-sign]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.sign == true && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/lite-v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust toolchain for SBOM metadata
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+      - name: Download signed IPA
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ios-signed-ipa
+          path: dist
+
+      - name: Install pinned cosign with checksum verification
+        env:
+          COSIGN_VERSION: "3.1.6"
+          COSIGN_SHA256: "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/cosign-bin"
+          mkdir -p "$bin"
+          curl -fsSL -o "$bin/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $bin/cosign" | sha256sum -c -
+          chmod +x "$bin/cosign"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Generate SBOM, provenance, and SHA-256 sums for signed IPA
+        env:
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          python3 mobile/scripts/release_supply_chain.py sbom \
+            --output dist/sbom.cdx.json \
+            --version "$VERSION_NAME" \
+            --artifact dist/RustChatLite-ios.ipa
+          python3 mobile/scripts/release_supply_chain.py provenance \
+            --output dist/provenance.json \
+            --artifact dist/RustChatLite-ios.ipa \
+            --builder-id "https://github.com/${{ github.repository }}/.github/workflows/mobile-release.yml" \
+            --source-uri "https://github.com/${{ github.repository }}" \
+            --source-digest "${{ github.sha }}" \
+            --invocation-id "${{ github.run_id }}-${{ github.run_attempt }}" \
+            --started-on "${{ needs.prepare.outputs.commit_timestamp }}" \
+            --finished-on "${{ needs.prepare.outputs.commit_timestamp }}" \
+            --parameter platform=ios \
+            --parameter timestampPolicy=git-commit
+          python3 mobile/scripts/release_supply_chain.py hashes \
+            --output dist/sha256sums.txt \
+            dist/RustChatLite-ios.ipa
+          (cd dist && sha256sum -c sha256sums.txt)
+
+      - name: Keyless OIDC sign-blob and verify workflow tag identity for iOS
+        env:
+          EXPECTED_IDENTITY_REGEXP: ^https://github\.com/${{ github.repository }}/\.github/workflows/mobile-release\.yml@refs/tags/lite-v.*$
+        run: |
+          set -euo pipefail
+          for f in dist/RustChatLite-ios.ipa dist/sbom.cdx.json dist/provenance.json; do
+            python3 mobile/scripts/release_supply_chain.py sign \
+              --artifact "$f" \
+              --keyless \
+              --bundle "$f.sigstore.json"
+            cosign verify-blob \
+              --bundle "$f.sigstore.json" \
+              --certificate-identity-regexp "$EXPECTED_IDENTITY_REGEXP" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "$f"
+          done
+
+      - name: Attest GitHub build provenance for iOS IPA
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/sha256sums.txt
+
+      - name: Upload signed iOS release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lite-ios-release-${{ needs.prepare.outputs.version_name }}
+          path: |
+            dist/RustChatLite-ios.ipa
+            dist/RustChatLite-ios.ipa.sigstore.json
+            dist/sbom.cdx.json
+            dist/sbom.cdx.json.sigstore.json
+            dist/provenance.json
+            dist/provenance.json.sigstore.json
+            dist/sha256sums.txt
+          if-no-files-found: error
+          retention-days: 30

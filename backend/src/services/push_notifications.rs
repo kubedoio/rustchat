@@ -422,29 +422,22 @@ pub async fn send_push_to_user(
 ) -> Result<usize, PushNotificationError> {
     info!(user_id = %user_id, "send_push_to_user called");
 
-    // Get user's devices
+    let native_sent =
+        crate::services::native_push::send_native_to_user(state, user_id, &data).await;
+
+    // Get user's legacy devices from user_devices (untouched by native Lite storage)
     let devices = get_user_devices(state, user_id).await?;
 
     if devices.is_empty() {
-        info!(user_id = %user_id, "No devices found for user, skipping push notification");
-        return Ok(0);
+        info!(user_id = %user_id, "No legacy devices found for user, skipping legacy push");
+        return Ok(native_sent);
     }
 
-    let (native_devices, legacy_devices): (Vec<DeviceInfo>, Vec<DeviceInfo>) =
-        devices.into_iter().partition(|d| d.client_kind == "lite");
-
-    let native_sent = if native_devices.is_empty() {
-        0
-    } else {
-        crate::services::native_push::send_native_to_user(state, user_id, &native_devices, &data)
-            .await
-    };
-
-    info!(user_id = %user_id, device_count = legacy_devices.len(), "Found legacy devices for user");
+    info!(user_id = %user_id, device_count = devices.len(), "Found legacy devices for user");
 
     let mut sent_count = 0;
 
-    for device in &legacy_devices {
+    for device in &devices {
         // Determine notification type from data payload
         let notification_type = data
             .get("sub_type")
@@ -499,7 +492,7 @@ pub async fn send_push_to_user(
 
     info!(
         user_id = %user_id,
-        device_count = legacy_devices.len(),
+        device_count = devices.len(),
         sent_count = native_sent + sent_count,
         "Sent push notifications to user devices"
     );
@@ -640,34 +633,16 @@ pub async fn send_message_notification(
 pub struct DeviceInfo {
     pub token: String,
     pub platform: String,
-    pub client_kind: String,
-    pub session_id: Option<Uuid>,
 }
 
-/// Get all devices for a user eligible for push delivery right now.
-///
-/// Lite rows are only selected when their bound session is unrevoked,
-/// unexpired, and still matches the user's current `token_version`, and the
-/// user is active and not soft-deleted. This guard holds even if cleanup on
-/// revocation was bypassed or has not run yet.
-pub(crate) async fn get_user_devices(
+/// Get legacy devices from user_devices. Native Lite registrations live in
+/// lite_push_devices, so legacy binaries querying user_devices never see them.
+async fn get_user_devices(
     state: &AppState,
     user_id: Uuid,
 ) -> Result<Vec<DeviceInfo>, PushNotificationError> {
-    let devices: Vec<(String, String, String, Option<Uuid>)> = sqlx::query_as(
-        r#"
-        SELECT d.token, d.platform, d.client_kind, d.session_id
-        FROM user_devices d
-        JOIN users u ON u.id = d.user_id AND u.is_active = true AND u.deleted_at IS NULL
-        LEFT JOIN user_sessions s ON s.id = d.session_id
-        WHERE d.user_id = $1 AND d.token IS NOT NULL
-          AND (
-            (d.client_kind <> 'lite' AND d.session_id IS NULL)
-            OR (d.client_kind = 'lite' AND d.session_id IS NOT NULL
-                AND s.revoked_at IS NULL AND s.expires_at > NOW()
-                AND s.token_version = u.token_version)
-          )
-        "#,
+    let devices: Vec<(String, String)> = sqlx::query_as(
+        "SELECT token, platform FROM user_devices WHERE user_id = $1 AND token IS NOT NULL",
     )
     .bind(user_id)
     .fetch_all(&state.db)
@@ -676,12 +651,7 @@ pub(crate) async fn get_user_devices(
 
     Ok(devices
         .into_iter()
-        .map(|(token, platform, client_kind, session_id)| DeviceInfo {
-            token,
-            platform,
-            client_kind,
-            session_id,
-        })
+        .map(|(token, platform)| DeviceInfo { token, platform })
         .collect())
 }
 

@@ -66,6 +66,7 @@ services:
       - REALTIME_REPLAY_FLUSH_BATCH=${REALTIME_REPLAY_FLUSH_BATCH:-128}
       # Push Notification Proxy
       - RUSTCHAT_PUSH_PROXY_URL=${RUSTCHAT_PUSH_PROXY_URL:-http://push-proxy:3000}
+      - NATIVE_PUSH_ENABLED=${NATIVE_PUSH_ENABLED:-false}
       - PUSH_PROXY_AUTH_KEY=${PUSH_PROXY_AUTH_KEY:?PUSH_PROXY_AUTH_KEY must be set to a non-empty secret}
       # Cloudflare Turnstile (Bot Protection)
       - RUSTCHAT_TURNSTILE_ENABLED=${RUSTCHAT_TURNSTILE_ENABLED:-false}
@@ -184,6 +185,7 @@ services:
       - APNS_KEY_ID=${APNS_KEY_ID:-}
       - APNS_TEAM_ID=${APNS_TEAM_ID:-}
       - APNS_BUNDLE_ID=${APNS_BUNDLE_ID:-}
+      - APNS_LITE_BUNDLE_ID=${APNS_LITE_BUNDLE_ID:-}
       - APNS_USE_PRODUCTION=${APNS_USE_PRODUCTION:-false}
       # General
       - RUSTCHAT_PUSH_PORT=3000

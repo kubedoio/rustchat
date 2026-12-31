@@ -593,7 +593,7 @@ impl<'a> AdminRepository<'a> {
         .execute(&mut *tx)
         .await?;
 
-        sqlx::query("DELETE FROM user_devices WHERE user_id = $1 AND session_id IS NOT NULL")
+        sqlx::query("DELETE FROM lite_push_devices WHERE user_id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -733,7 +733,7 @@ impl<'a> AdminRepository<'a> {
             .execute(&mut *tx)
             .await?;
 
-        sqlx::query("DELETE FROM user_devices WHERE user_id = $1 AND session_id IS NOT NULL")
+        sqlx::query("DELETE FROM lite_push_devices WHERE user_id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;

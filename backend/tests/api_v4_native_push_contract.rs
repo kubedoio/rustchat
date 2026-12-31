@@ -188,6 +188,31 @@ async fn start_proxy_stub_with(
     (url, capture, handle)
 }
 
+struct NativePushEnabledGuard {
+    previous: Option<std::ffi::OsString>,
+}
+
+impl NativePushEnabledGuard {
+    fn set(enabled: Option<&str>) -> Self {
+        let previous = std::env::var_os("NATIVE_PUSH_ENABLED");
+        match enabled {
+            Some(v) => std::env::set_var("NATIVE_PUSH_ENABLED", v),
+            None => std::env::remove_var("NATIVE_PUSH_ENABLED"),
+        }
+        Self { previous }
+    }
+
+    fn enable() -> Self {
+        Self::set(Some("true"))
+    }
+}
+
+impl Drop for NativePushEnabledGuard {
+    fn drop(&mut self) {
+        restore_env("NATIVE_PUSH_ENABLED", &self.previous);
+    }
+}
+
 struct PushProxyEnvGuard {
     previous_url: Option<std::ffi::OsString>,
     previous_key: Option<std::ffi::OsString>,
@@ -345,7 +370,10 @@ type DeviceRow = (Option<String>, String, Option<Uuid>, Option<String>);
 
 async fn device_row(app: &TestApp, user_id: Uuid, device_id: &str) -> Option<DeviceRow> {
     sqlx::query_as(
-        "SELECT token, client_kind, session_id, platform FROM user_devices \
+        "SELECT token, 'lite'::text AS client_kind, session_id, platform FROM lite_push_devices \
+         WHERE user_id = $1 AND device_id = $2 \
+         UNION ALL \
+         SELECT token, 'mattermost'::text AS client_kind, NULL::uuid AS session_id, platform FROM user_devices \
          WHERE user_id = $1 AND device_id = $2",
     )
     .bind(user_id)
@@ -356,7 +384,9 @@ async fn device_row(app: &TestApp, user_id: Uuid, device_id: &str) -> Option<Dev
 }
 
 async fn device_count(app: &TestApp, user_id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM user_devices WHERE user_id = $1")
+    sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM lite_push_devices WHERE user_id = $1) + (SELECT COUNT(*) FROM user_devices WHERE user_id = $1)",
+    )
         .bind(user_id)
         .fetch_one(&app.db_pool)
         .await
@@ -400,8 +430,8 @@ async fn insert_direct_lite_device(
     token: &str,
 ) {
     sqlx::query(
-        "INSERT INTO user_devices (user_id, device_id, token, platform, client_kind, session_id) \
-         VALUES ($1, $2, $3, 'android', 'lite', $4)",
+        "INSERT INTO lite_push_devices (user_id, device_id, token, platform, session_id) \
+         VALUES ($1, $2, $3, 'android', $4)",
     )
     .bind(user_id)
     .bind(device_id)
@@ -480,6 +510,8 @@ fn lite_device_id(platform: &str) -> String {
 #[tokio::test]
 async fn legacy_device_attach_and_capability_contract() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let member = register_member(&app, "lcap").await;
     let access = login(&app, &member).await;
 
@@ -492,6 +524,20 @@ async fn legacy_device_attach_and_capability_contract() {
     assert_eq!(200, resp.status().as_u16());
     let cfg: Value = resp.json().await.unwrap();
     assert_eq!(cfg["NativePushProfile"], "true");
+    {
+        let _off = NativePushEnabledGuard::set(None);
+        let cfg_off: Value = app
+            .api_client
+            .get(format!("{}/api/v4/config/client?format=old", app.address))
+            .send()
+            .await
+            .expect("config client request")
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cfg_off["NativePushProfile"], "false");
+    }
+    assert_eq!(std::env::var("NATIVE_PUSH_ENABLED").as_deref(), Ok("true"));
 
     for extra in [Value::Null, json!("mattermost")] {
         let mut body =
@@ -516,6 +562,8 @@ async fn legacy_device_attach_and_capability_contract() {
 #[tokio::test]
 async fn lite_attach_validation_and_upsert_contract() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let member = register_member(&app, "lval").await;
     let access = login(&app, &member).await;
     let sid = sid_of(&access);
@@ -652,6 +700,8 @@ async fn lite_attach_validation_and_upsert_contract() {
 #[tokio::test]
 async fn device_id_cross_account_isolation_and_session_bound_detach() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let a = register_member(&app, "liso-a").await;
     let b = register_member(&app, "liso-b").await;
     let a1 = login(&app, &a).await;
@@ -761,6 +811,8 @@ async fn device_id_cross_account_isolation_and_session_bound_detach() {
 #[tokio::test]
 async fn session_revocation_logout_password_expiry_and_admin_cleanup() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let user = register_member(&app, "lrev").await;
     let s1 = login(&app, &user).await;
     let s2 = login(&app, &user).await;
@@ -855,7 +907,6 @@ async fn session_revocation_logout_password_expiry_and_admin_cleanup() {
 
     let (proxy_url, capture, server) = start_proxy_stub().await;
     {
-        let _lock = PROXY_ENV_LOCK.lock().await;
         let _env = PushProxyEnvGuard::set(&proxy_url);
         capture.clear_for_tokens(&[
             expired_tok.to_string(),
@@ -903,13 +954,11 @@ async fn session_revocation_logout_password_expiry_and_admin_cleanup() {
     assert_eq!(st, 200);
     assert_eq!(target_count_for_session(&app, sid5).await, 0);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM user_devices WHERE user_id = $1 AND session_id IS NOT NULL"
-        )
-        .bind(user.id)
-        .fetch_one(&app.db_pool)
-        .await
-        .unwrap(),
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM lite_push_devices WHERE user_id = $1")
+            .bind(user.id)
+            .fetch_one(&app.db_pool)
+            .await
+            .unwrap(),
         0
     );
     assert!(
@@ -947,6 +996,8 @@ async fn session_revocation_logout_password_expiry_and_admin_cleanup() {
 #[tokio::test]
 async fn password_and_role_change_clean_native_push_rows() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let admin = register_member(&app, "adm").await;
     sqlx::query("UPDATE users SET role = 'system_admin' WHERE id = $1")
         .bind(admin.id)
@@ -1009,6 +1060,8 @@ async fn password_and_role_change_clean_native_push_rows() {
 #[tokio::test]
 async fn admin_deactivate_and_soft_delete_clean_native_rows_only() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let u1 = register_member(&app, "deact1").await;
     let u2 = register_member(&app, "deact2").await;
     let t1 = login(&app, &u1).await;
@@ -1084,13 +1137,11 @@ async fn admin_deactivate_and_soft_delete_clean_native_rows_only() {
         .await
         .expect("soft delete user");
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM user_devices WHERE user_id = $1 AND session_id IS NOT NULL"
-        )
-        .bind(u1.id)
-        .fetch_one(&app.db_pool)
-        .await
-        .unwrap(),
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM lite_push_devices WHERE user_id = $1")
+            .bind(u1.id)
+            .fetch_one(&app.db_pool)
+            .await
+            .unwrap(),
         0
     );
 }
@@ -1098,6 +1149,8 @@ async fn admin_deactivate_and_soft_delete_clean_native_rows_only() {
 #[tokio::test]
 async fn native_push_payload_privacy_mixed_fanout_and_resolve_e2e() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let a = register_member(&app, "e2e-a").await;
     let b = register_member(&app, "e2e-b").await;
     let a_s1 = login(&app, &a).await;
@@ -1137,7 +1190,6 @@ async fn native_push_payload_privacy_mixed_fanout_and_resolve_e2e() {
     );
 
     let (proxy_url, capture, server) = start_proxy_stub().await;
-    let _lock = PROXY_ENV_LOCK.lock().await;
     let _env = PushProxyEnvGuard::set(&proxy_url);
 
     // Mixed message fan-out: legacy preview unchanged, native generic opaque.
@@ -1476,7 +1528,7 @@ async fn native_push_payload_privacy_mixed_fanout_and_resolve_e2e() {
         .execute(&app.db_pool)
         .await
         .unwrap();
-    sqlx::query("DELETE FROM user_devices WHERE user_id = $1 AND session_id = $2")
+    sqlx::query("DELETE FROM lite_push_devices WHERE user_id = $1 AND session_id = $2")
         .bind(a.id)
         .bind(sid1)
         .execute(&app.db_pool)
@@ -1637,7 +1689,7 @@ async fn native_push_payload_privacy_mixed_fanout_and_resolve_e2e() {
     assert!(!generic_reqs[0].to_string().contains("preview"));
 
     // Call ringing never sends to Lite rows; legacy device on same account still gets legacy call push.
-    sqlx::query("DELETE FROM user_devices WHERE user_id = $1 AND client_kind <> 'lite'")
+    sqlx::query("DELETE FROM user_devices WHERE user_id = $1")
         .bind(a.id)
         .execute(&app.db_pool)
         .await
@@ -1673,6 +1725,8 @@ async fn native_push_payload_privacy_mixed_fanout_and_resolve_e2e() {
 async fn native_send_hmac_headers_verified_end_to_end() {
     let key = "lite-hmac-test-secret-0001";
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let a = register_member(&app, "hmac-a").await;
     let access = login(&app, &a).await;
     let tok = format!("hmac-lite-tok-{}", Uuid::new_v4().simple());
@@ -1695,7 +1749,6 @@ async fn native_send_hmac_headers_verified_end_to_end() {
         ..Default::default()
     };
     let (proxy_url, capture, server) = start_proxy_stub_with(capture).await;
-    let _lock = PROXY_ENV_LOCK.lock().await;
     let _env = PushProxyEnvGuard::set_with_key(&proxy_url, Some(key));
 
     let chan = make_channel(&app, &a, "public", true).await;
@@ -1736,8 +1789,10 @@ async fn native_send_hmac_headers_verified_end_to_end() {
 #[tokio::test]
 async fn lite_attach_db_failure_returns_503_non_leaky_and_keeps_existing_row() {
     // Harness creates an isolated random database per spawn_app() call, so a
-    // temporary trigger on this DB's user_devices cannot affect other tests.
+    // temporary trigger on this DB's lite_push_devices cannot affect other tests.
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let a = register_member(&app, "dbfail").await;
     let access = login(&app, &a).await;
     let sid = sid_of(&access);
@@ -1772,7 +1827,7 @@ async fn lite_attach_db_failure_returns_503_non_leaky_and_keeps_existing_row() {
     .await
     .expect("create failure trigger function");
     sqlx::query(
-        "CREATE TRIGGER test_block_lite_attach BEFORE INSERT ON user_devices \
+        "CREATE TRIGGER test_block_lite_attach BEFORE INSERT ON lite_push_devices \
          FOR EACH ROW EXECUTE FUNCTION public.test_block_lite_attach();",
     )
     .execute(&app.db_pool)
@@ -1824,7 +1879,7 @@ async fn lite_attach_db_failure_returns_503_non_leaky_and_keeps_existing_row() {
     assert!(device_row(&app, a.id, &new_did).await.is_none());
 
     // Cleanup trigger and verify recovery.
-    sqlx::query("DROP TRIGGER test_block_lite_attach ON user_devices")
+    sqlx::query("DROP TRIGGER test_block_lite_attach ON lite_push_devices")
         .execute(&app.db_pool)
         .await
         .expect("drop trigger");
@@ -1849,6 +1904,8 @@ async fn lite_attach_db_failure_returns_503_non_leaky_and_keeps_existing_row() {
 #[tokio::test]
 async fn native_resolve_cache_control_and_body_edge_cases() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let a = register_member(&app, "rcedge").await;
     let access = login(&app, &a).await;
     let tok = format!("rcedge-tok-{}", Uuid::new_v4().simple());
@@ -1866,7 +1923,6 @@ async fn native_resolve_cache_control_and_body_edge_cases() {
     );
 
     let (proxy_url, capture, server) = start_proxy_stub().await;
-    let _lock = PROXY_ENV_LOCK.lock().await;
     let _env = PushProxyEnvGuard::set(&proxy_url);
     let chan = make_channel(&app, &a, "public", true).await;
     send_message_notification(
@@ -1976,6 +2032,8 @@ async fn native_resolve_cache_control_and_body_edge_cases() {
 #[tokio::test]
 async fn notifications_test_endpoint_sends_generic_native_without_test_fields() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let a = register_member(&app, "ntf-test").await;
     let access = login(&app, &a).await;
     let native_tok = format!("ntf-native-{}", Uuid::new_v4().simple());
@@ -2006,7 +2064,6 @@ async fn notifications_test_endpoint_sends_generic_native_without_test_fields() 
     );
 
     let (proxy_url, capture, server) = start_proxy_stub().await;
-    let _lock = PROXY_ENV_LOCK.lock().await;
     let _env = PushProxyEnvGuard::set(&proxy_url);
 
     let (st, body) = req_json(
@@ -2052,6 +2109,8 @@ async fn notifications_test_endpoint_sends_generic_native_without_test_fields() 
 #[tokio::test]
 async fn native_invalid_token_cleanup_preserves_rotated_and_503_keeps_ios_row() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let a = register_member(&app, "inv-tok-a").await;
     let b = register_member(&app, "inv-tok-b").await;
     let a_tok = login(&app, &a).await;
@@ -2079,7 +2138,6 @@ async fn native_invalid_token_cleanup_preserves_rotated_and_503_keeps_ios_row() 
         ..Default::default()
     };
     let (proxy_url, capture, server) = start_proxy_stub_with(capture).await;
-    let _lock = PROXY_ENV_LOCK.lock().await;
     let _env = PushProxyEnvGuard::set(&proxy_url);
 
     // Dead T1 returns 410 from proxy -> backend removes T1 row.
@@ -2181,6 +2239,8 @@ async fn native_invalid_token_cleanup_preserves_rotated_and_503_keeps_ios_row() 
 #[tokio::test]
 async fn admin_wipe_user_cascades_lite_devices_and_targets() {
     let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
     let u = register_member(&app, "wipe-lt").await;
     let t = login(&app, &u).await;
     let sid = sid_of(&t);
@@ -2215,4 +2275,267 @@ async fn admin_wipe_user_cascades_lite_devices_and_targets() {
         0
     );
     assert_eq!(target_count_for_session(&app, sid).await, 0);
+}
+
+#[tokio::test]
+async fn native_push_rollout_gate_and_emergency_disable() {
+    let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _flag = NativePushEnabledGuard::set(Some("false"));
+    let a = register_member(&app, "rollout").await;
+    let access = login(&app, &a).await;
+    let chan = make_channel(&app, &a, "public", true).await;
+
+    let cfg: Value = app
+        .api_client
+        .get(format!("{}/api/v4/config/client?format=old", app.address))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cfg["NativePushProfile"], "false");
+
+    let lite_did = lite_device_id("android");
+    let (st, body) = req_json(
+        &app,
+        Some(&access),
+        Method::POST,
+        ATTACH_PATH,
+        json!({"device_id": lite_did, "token": "rollout-lite-tok-1", "client_kind": "lite"}),
+    )
+    .await;
+    assert_eq!(503, st, "disabled native push attach: {body}");
+    assert_eq!(device_count(&app, a.id).await, 0);
+
+    assert_eq!(
+        req_json(
+            &app,
+            Some(&access),
+            Method::POST,
+            ATTACH_PATH,
+            json!({"device_id": "android_rn-v2:rollout-legacy-tok"}),
+        )
+        .await
+        .0,
+        200
+    );
+
+    let cols: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'user_devices'",
+    )
+    .fetch_all(&app.db_pool)
+    .await
+    .unwrap();
+    assert!(!cols.iter().any(|c| c == "client_kind" || c == "session_id"));
+
+    insert_direct_lite_device(
+        &app,
+        a.id,
+        sid_of(&access),
+        &lite_did,
+        "rollout-lite-tok-pre",
+    )
+    .await;
+    let (proxy_url, capture, server) = start_proxy_stub().await;
+    {
+        let _env = PushProxyEnvGuard::set(&proxy_url);
+        send_message_notification(
+            &app.state,
+            a.id,
+            chan.channel_id,
+            "Preview title".to_string(),
+            "Preview sender".to_string(),
+            "PREVIEW BODY".to_string(),
+            false,
+            chan.post_id,
+        )
+        .await
+        .unwrap();
+        assert!(capture.for_token("rollout-lite-tok-pre").is_empty());
+        assert_eq!(capture.for_token("rollout-legacy-tok").len(), 1);
+
+        std::env::set_var("NATIVE_PUSH_ENABLED", "true");
+        let cfg_on: Value = app
+            .api_client
+            .get(format!("{}/api/v4/config/client?format=old", app.address))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cfg_on["NativePushProfile"], "true");
+        let did2 = lite_device_id("android");
+        assert_eq!(
+            req_json(
+                &app,
+                Some(&access),
+                Method::POST,
+                ATTACH_PATH,
+                json!({"device_id": did2, "token": "rollout-lite-tok-2", "client_kind": "lite"}),
+            )
+            .await
+            .0,
+            200
+        );
+        let in_legacy_table: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM user_devices WHERE token = $1")
+                .bind("rollout-lite-tok-2")
+                .fetch_one(&app.db_pool)
+                .await
+                .unwrap();
+        assert_eq!(in_legacy_table, 0);
+
+        std::env::set_var("NATIVE_PUSH_ENABLED", "false");
+        let before = capture.requests.lock().unwrap().len();
+        send_message_notification(
+            &app.state,
+            a.id,
+            chan.channel_id,
+            "Preview title".to_string(),
+            "Preview sender".to_string(),
+            "PREVIEW BODY".to_string(),
+            false,
+            chan.post_id,
+        )
+        .await
+        .unwrap();
+        let reqs = capture.requests.lock().unwrap();
+        let new_reqs = &reqs[before..];
+        assert!(new_reqs.iter().all(|r| r["profile"] != "native_generic_v1"));
+        assert!(new_reqs
+            .iter()
+            .all(|r| r["token"] != "rollout-lite-tok-pre"));
+        assert!(new_reqs.iter().all(|r| r["token"] != "rollout-lite-tok-2"));
+        assert_eq!(
+            new_reqs
+                .iter()
+                .filter(|r| r["token"] == "rollout-legacy-tok")
+                .count(),
+            1
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn pre_580_legacy_queries_never_select_lite_rows_and_downgrade_safe() {
+    let app = spawn_app().await;
+    let _lock = PROXY_ENV_LOCK.lock().await;
+    let _native_flag = NativePushEnabledGuard::enable();
+    let a = register_member(&app, "mixedold").await;
+    let access = login(&app, &a).await;
+
+    assert_eq!(
+        req_json(
+            &app,
+            Some(&access),
+            Method::POST,
+            ATTACH_PATH,
+            json!({"device_id": "android_rn-v2:oldworker-legacy-tok"}),
+        )
+        .await
+        .0,
+        200
+    );
+    let lite_did = lite_device_id("android");
+    assert_eq!(
+        req_json(
+            &app,
+            Some(&access),
+            Method::POST,
+            ATTACH_PATH,
+            json!({"device_id": lite_did, "token": "oldworker-lite-secret-tok", "client_kind": "lite"}),
+        )
+        .await
+        .0,
+        200
+    );
+
+    // Exact pre-#580 SQL strings from main (push_notifications.rs and system_repository.rs).
+    let pn_src = include_str!("../src/services/push_notifications.rs");
+    assert!(pn_src.contains(
+        "SELECT token, platform FROM user_devices WHERE user_id = $1 AND token IS NOT NULL"
+    ));
+    let old_push_rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT token, platform FROM user_devices WHERE user_id = $1 AND token IS NOT NULL",
+    )
+    .bind(a.id)
+    .fetch_all(&app.db_pool)
+    .await
+    .unwrap();
+    let old_diag_rows: Vec<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT token, platform FROM user_devices WHERE user_id = $1")
+            .bind(a.id)
+            .fetch_all(&app.db_pool)
+            .await
+            .unwrap();
+
+    for rows in [&old_push_rows, &old_diag_rows] {
+        assert_eq!(rows.len(), 1);
+        let tok = rows[0].0.as_deref().unwrap_or("");
+        assert_eq!(tok, "oldworker-legacy-tok");
+        assert_ne!(tok, "oldworker-lite-secret-tok");
+    }
+
+    // Legacy binary's attach upsert statement still works unchanged on user_devices.
+    sqlx::query(
+        "INSERT INTO user_devices (user_id, device_id, token, platform) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (user_id, device_id) \
+         DO UPDATE SET token = $3, platform = $4, last_seen_at = NOW()",
+    )
+    .bind(a.id)
+    .bind("android_rn-v2:oldworker-upsert")
+    .bind("oldworker-upsert-tok")
+    .bind("android")
+    .execute(&app.db_pool)
+    .await
+    .expect("pre-#580 INSERT shape compatible with migrated schema");
+
+    // Downgrade to pre-#580 code: old SELECT still only sees legacy rows while Lite rows
+    // remain untouched for forward rollback (or explicit operator purge).
+    let after_downgrade: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT token, platform FROM user_devices WHERE user_id = $1 AND token IS NOT NULL",
+    )
+    .bind(a.id)
+    .fetch_all(&app.db_pool)
+    .await
+    .unwrap();
+    assert!(after_downgrade
+        .iter()
+        .all(|r| { r.0.as_deref() != Some("oldworker-lite-secret-tok") }));
+    let lite_after_downgrade: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM lite_push_devices WHERE user_id = $1")
+            .bind(a.id)
+            .fetch_one(&app.db_pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        lite_after_downgrade, 1,
+        "Lite row retained for forward rollback"
+    );
+
+    sqlx::query("DELETE FROM native_push_targets")
+        .execute(&app.db_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM lite_push_devices")
+        .execute(&app.db_pool)
+        .await
+        .unwrap();
+    let lite_after_purge: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM lite_push_devices WHERE user_id = $1")
+            .bind(a.id)
+            .fetch_one(&app.db_pool)
+            .await
+            .unwrap();
+    assert_eq!(lite_after_purge, 0);
+    assert!(device_row(&app, a.id, "android_rn-v2:oldworker-upsert")
+        .await
+        .is_some());
+    assert!(device_row(&app, a.id, "android_rn-v2:oldworker-legacy-tok")
+        .await
+        .is_some());
 }

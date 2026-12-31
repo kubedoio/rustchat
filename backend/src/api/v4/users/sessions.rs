@@ -178,6 +178,11 @@ async fn attach_lite_device(
     device_id: &str,
     input: &AttachDeviceRequest,
 ) -> ApiResult<Response> {
+    if !crate::services::native_push::native_push_enabled() {
+        return Err(AppError::ServiceUnavailable(
+            "native push is disabled".to_string(),
+        ));
+    }
     let sid = sid.ok_or_else(|| {
         AppError::BadRequest("session-bound token required for native push".to_string())
     })?;
@@ -221,16 +226,14 @@ pub async fn detach_device(
     auth: MmAuthUser,
     Json(input): Json<DetachDeviceRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    sqlx::query(
-        "DELETE FROM user_devices \
-         WHERE user_id = $1 AND device_id = $2 \
-           AND (client_kind IS DISTINCT FROM 'lite' OR session_id = $3)",
-    )
-    .bind(auth.user_id)
-    .bind(input.device_id)
-    .bind(auth.sid)
-    .execute(&state.db)
-    .await?;
+    sqlx::query("DELETE FROM user_devices WHERE user_id = $1 AND device_id = $2")
+        .bind(auth.user_id)
+        .bind(&input.device_id)
+        .execute(&state.db)
+        .await?;
+    SessionRepository::new(&state.db)
+        .detach_lite_device(auth.user_id, auth.sid, &input.device_id)
+        .await?;
 
     Ok(Json(serde_json::json!({"status": "OK"})))
 }

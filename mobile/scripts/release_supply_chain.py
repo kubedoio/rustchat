@@ -274,9 +274,14 @@ def cargo_third_party(repo_root: Path, cargo_bin: str) -> tuple[dict[str, dict],
     return components, dependencies
 
 
+SBOM_VERSION_RE = re.compile(r"^[A-Za-z0-9.+-]{1,64}$")
+
+
 def build_sbom(args: argparse.Namespace) -> dict:
     repo_root = Path(args.repo_root).resolve() if args.repo_root else REPO_ROOT_DEFAULT
-    version = workspace_version(repo_root)
+    version = getattr(args, "version", None) or workspace_version(repo_root)
+    if not SBOM_VERSION_RE.fullmatch(version):
+        raise SupplyChainError(f"invalid SBOM version {version!r}")
     meta_component = {
         "type": "application",
         "bom-ref": f"rustchat-lite@{version}",
@@ -446,6 +451,7 @@ def build_parser() -> argparse.ArgumentParser:
     sbom = sub.add_parser("sbom", help="Generate deterministic CycloneDX 1.6 SBOM")
     sbom.add_argument("--repo-root", help="Repository root (default: inferred from script path)")
     sbom.add_argument("--output", required=True, help="Output CycloneDX JSON path")
+    sbom.add_argument("--version", help="Override SBOM metadata component version (default: mobile/Cargo.toml workspace version)")
     sbom.add_argument("--maven-deps-file", action="append", default=[], help="Maven group:name:version lines file (repeatable)")
     sbom.add_argument("--artifact", action="extend", nargs="+", default=[], help="Release binary file(s) to include with SHA-256")
     sbom.add_argument("--skip-cargo", action="store_true", help="Skip cargo metadata (Maven/artifact-only or empty SBOM)")

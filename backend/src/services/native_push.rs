@@ -14,12 +14,24 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use uuid::Uuid;
 
-use super::push_notifications::{get_push_proxy_url, outbound_retry_config, DeviceInfo};
+use super::push_notifications::{get_push_proxy_url, outbound_retry_config};
 use crate::api::AppState;
 use crate::mattermost_compat::id::parse_mm_or_uuid;
 use crate::middleware::reliability::send_reqwest_with_retry;
+use crate::repositories::session_repository::SessionRepository;
 
 pub(crate) const NATIVE_PROFILE: &str = "native_generic_v1";
+
+fn parse_native_push_enabled(raw: Option<&str>) -> bool {
+    match raw.map(|s| s.trim().to_ascii_lowercase()) {
+        Some(v) => matches!(v.as_str(), "1" | "true" | "yes" | "on"),
+        None => false,
+    }
+}
+
+pub fn native_push_enabled() -> bool {
+    parse_native_push_enabled(std::env::var("NATIVE_PUSH_ENABLED").ok().as_deref())
+}
 pub(crate) const GENERIC_TITLE: &str = "RustChat";
 pub(crate) const GENERIC_BODY: &str = "New RustChat activity";
 
@@ -67,19 +79,28 @@ pub(crate) fn is_valid_target_ref(target_ref: &str) -> bool {
 pub(crate) async fn send_native_to_user(
     state: &AppState,
     user_id: Uuid,
-    native_devices: &[DeviceInfo],
     data: &serde_json::Value,
 ) -> usize {
+    if !native_push_enabled() {
+        return 0;
+    }
     let is_call = data.get("sub_type").and_then(|v| v.as_str()) == Some("calls")
         || data.get("type").and_then(|v| v.as_str()) == Some("call");
     if is_call {
-        tracing::debug!(
-            user_id = %user_id,
-            skipped = native_devices.len(),
-            "Skipping native Lite push for call notification"
-        );
+        tracing::debug!(user_id = %user_id, "Skipping native Lite push for call notification");
         return 0;
     }
+
+    let native_devices = match SessionRepository::new(&state.db)
+        .get_active_lite_devices(user_id)
+        .await
+    {
+        Ok(devices) => devices,
+        Err(error) => {
+            tracing::warn!(user_id = %user_id, error = %error, "Failed to load native Lite devices");
+            return 0;
+        }
+    };
     if native_devices.is_empty() {
         return 0;
     }
@@ -129,10 +150,8 @@ pub(crate) async fn send_native_to_user(
     });
 
     let mut sent = 0usize;
-    for device in native_devices {
-        let Some(sid) = device.session_id else {
-            continue;
-        };
+    for device in &native_devices {
+        let sid = device.session_id;
 
         let target_ref = match channel_id {
             Some(cid) => match mint_target_for_session(&state.db, user_id, sid, cid, post_id).await
@@ -172,13 +191,12 @@ pub(crate) async fn send_native_to_user(
         match send_native_via_proxy(&client, &url, &payload).await {
             Ok(()) => sent += 1,
             Err(NativeSendError::InvalidToken) => {
-                let _ = sqlx::query(
-                    "DELETE FROM user_devices WHERE user_id = $1 AND token = $2 AND client_kind = 'lite'",
-                )
-                .bind(user_id)
-                .bind(&device.token)
-                .execute(&state.db)
-                .await;
+                let _ =
+                    sqlx::query("DELETE FROM lite_push_devices WHERE user_id = $1 AND token = $2")
+                        .bind(user_id)
+                        .bind(&device.token)
+                        .execute(&state.db)
+                        .await;
             }
             Err(NativeSendError::Failed(status)) => {
                 tracing::warn!(
@@ -290,6 +308,23 @@ async fn send_native_via_proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_push_flag_parser_defaults_false_and_parses_bool_words() {
+        for v in ["1", "true", "TRUE", " yes ", "on"] {
+            assert!(parse_native_push_enabled(Some(v)));
+        }
+        for v in [
+            None,
+            Some(""),
+            Some("false"),
+            Some("0"),
+            Some("off"),
+            Some("banana"),
+        ] {
+            assert!(!parse_native_push_enabled(v));
+        }
+    }
 
     #[test]
     fn minted_ref_is_22_char_urlsafe_with_64_hex_hash() {

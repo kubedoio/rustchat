@@ -7,15 +7,32 @@ val keystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
 val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
 val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
-val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
-    !releaseKeystorePassword.isNullOrBlank() &&
-    !releaseKeyAlias.isNullOrBlank() &&
-    !releaseKeyPassword.isNullOrBlank() &&
-    file(keystorePath).exists()
+val signingValues = listOf(keystorePath, releaseKeystorePassword, releaseKeyAlias, releaseKeyPassword)
+val presentSigningCount = signingValues.count { !it.isNullOrBlank() }
+val releaseKeystoreReady = presentSigningCount == 4 && file(keystorePath!!).exists()
+val hasReleaseSigning = releaseKeystoreReady
+
+gradle.taskGraph.whenReady {
+    val packagingRelease = allTasks.any { it.name == "assembleRelease" || it.name == "bundleRelease" }
+    if (packagingRelease && presentSigningCount in 1..3) {
+        throw GradleException("Incomplete release signing env: set all four ANDROID_KEYSTORE_* variables or none")
+    }
+    if (packagingRelease && presentSigningCount == 4 && !releaseKeystoreReady) {
+        throw GradleException("ANDROID_KEYSTORE_FILE does not exist")
+    }
+}
+
+fun buildStringProp(name: String, defaultValue: String): String =
+    (project.findProperty(name) as? String) ?: System.getenv(name) ?: defaultValue
 
 fun fcmBuildConfigField(name: String): String {
     val value = (project.findProperty(name) as? String) ?: System.getenv(name) ?: ""
-    return "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    val escaped = value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    return "\"$escaped\""
 }
 
 android {
@@ -27,8 +44,8 @@ android {
         applicationId = "io.rustchat.lite.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-prototype"
+        versionCode = buildStringProp("LITE_VERSION_CODE", "1").toInt()
+        versionName = buildStringProp("LITE_VERSION_NAME", "0.1.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "LITE_FCM_APP_ID", fcmBuildConfigField("LITE_FCM_APP_ID"))
         buildConfigField("String", "LITE_FCM_PROJECT_ID", fcmBuildConfigField("LITE_FCM_PROJECT_ID"))

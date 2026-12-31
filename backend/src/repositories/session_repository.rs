@@ -50,6 +50,13 @@ pub struct SessionWithUser {
     pub remaining_ttl_secs: i64,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+pub struct LitePushDeviceRow {
+    pub token: String,
+    pub platform: String,
+    pub session_id: Uuid,
+}
+
 /// Resolved native push target row after session, user, channel, membership,
 /// and post checks. Formatting into v4 MM IDs happens in the API layer.
 #[derive(Debug, sqlx::FromRow)]
@@ -61,14 +68,13 @@ pub struct NativePushTargetRow {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Delete all session-bound native push device rows and native target mappings
-/// for `user_id` inside the caller's transaction. Legacy rows have
-/// `session_id IS NULL` and never match `session_id IS NOT NULL`.
+/// Delete all native push device rows and native target mappings for `user_id`
+/// inside the caller's transaction. Legacy `user_devices` rows are never touched.
 async fn delete_user_session_push_rows_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     user_id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM user_devices WHERE user_id = $1 AND session_id IS NOT NULL")
+    sqlx::query("DELETE FROM lite_push_devices WHERE user_id = $1")
         .bind(user_id)
         .execute(&mut **tx)
         .await?;
@@ -79,9 +85,8 @@ async fn delete_user_session_push_rows_tx(
     Ok(())
 }
 
-/// Delete push device rows and native push target mappings bound to `sids`
-/// inside the caller's revocation transaction. Legacy rows (`session_id IS NULL`)
-/// never match `= ANY($1)` for non-empty arrays, and an empty array is a no-op.
+/// Delete native push device rows and target mappings bound to `sids` inside
+/// the caller's revocation transaction. An empty slice is a no-op.
 pub async fn delete_session_bound_push_rows_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     sids: &[Uuid],
@@ -89,7 +94,7 @@ pub async fn delete_session_bound_push_rows_tx(
     if sids.is_empty() {
         return Ok(());
     }
-    sqlx::query("DELETE FROM user_devices WHERE session_id = ANY($1)")
+    sqlx::query("DELETE FROM lite_push_devices WHERE session_id = ANY($1)")
         .bind(sids)
         .execute(&mut **tx)
         .await?;
@@ -109,7 +114,8 @@ impl<'a> SessionRepository<'a> {
         Self { pool }
     }
 
-    /// Upsert a native Lite device registration bound to `sid`.
+    /// Upsert a native Lite device registration bound to `sid` in the dedicated
+    /// table that pre-#580 binaries never read.
     pub async fn attach_lite_device(
         &self,
         user_id: Uuid,
@@ -120,11 +126,11 @@ impl<'a> SessionRepository<'a> {
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
-            INSERT INTO user_devices (user_id, device_id, token, platform, client_kind, session_id)
-            VALUES ($1, $2, $3, $4, 'lite', $5)
+            INSERT INTO lite_push_devices (user_id, device_id, token, platform, session_id)
+            VALUES ($1, $2, $3, $4, $5)
             ON CONFLICT (user_id, device_id)
             DO UPDATE SET token = EXCLUDED.token, platform = EXCLUDED.platform,
-                          client_kind = 'lite', session_id = EXCLUDED.session_id, last_seen_at = NOW()
+                          session_id = EXCLUDED.session_id, last_seen_at = NOW()
             "#,
         )
         .bind(user_id)
@@ -135,6 +141,63 @@ impl<'a> SessionRepository<'a> {
         .execute(self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Detach a Lite device only for its owning session. Sid-less tokens no-op.
+    pub async fn detach_lite_device(
+        &self,
+        user_id: Uuid,
+        sid: Option<Uuid>,
+        device_id: &str,
+    ) -> Result<(), sqlx::Error> {
+        let Some(sid) = sid else {
+            return Ok(());
+        };
+        sqlx::query(
+            "DELETE FROM lite_push_devices WHERE user_id = $1 AND device_id = $2 AND session_id = $3",
+        )
+        .bind(user_id)
+        .bind(device_id)
+        .bind(sid)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Active Lite devices whose bound session is unrevoked, unexpired, and
+    /// matches the user's current token_version.
+    pub async fn get_active_lite_devices(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<LitePushDeviceRow>, sqlx::Error> {
+        sqlx::query_as::<_, LitePushDeviceRow>(
+            r#"
+            SELECT d.token, d.platform, d.session_id
+            FROM lite_push_devices d
+            JOIN users u ON u.id = d.user_id
+            JOIN user_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
+            WHERE d.user_id = $1
+              AND u.is_active = true AND u.deleted_at IS NULL
+              AND s.revoked_at IS NULL AND s.expires_at > NOW()
+              AND s.token_version = u.token_version
+            "#,
+        )
+        .bind(user_id)
+        .fetch_all(self.pool)
+        .await
+    }
+
+    pub async fn delete_lite_device_by_token(
+        &self,
+        user_id: Uuid,
+        token: &str,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query("DELETE FROM lite_push_devices WHERE user_id = $1 AND token = $2")
+            .bind(user_id)
+            .bind(token)
+            .execute(self.pool)
+            .await?;
+        Ok(result.rows_affected())
     }
 
     /// Look up an active native push target bound to `(user_id, sid)` whose

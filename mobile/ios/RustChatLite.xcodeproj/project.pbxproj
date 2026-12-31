@@ -41,6 +41,7 @@
 		A10000000000000000000503 /* PushTargetRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000503 /* PushTargetRouter.swift */; };
 		B10000000000000000000505 /* IOSPushCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000505 /* IOSPushCoordinatorTests.swift */; };
 		B10000000000000000000506 /* PushTargetRouterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000506 /* PushTargetRouterTests.swift */; };
+		A10000000000000000000507 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000507 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -84,6 +85,7 @@
 		A20000000000000000000504 /* RustChatLite.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RustChatLite.entitlements; sourceTree = "<group>"; };
 		B20000000000000000000505 /* IOSPushCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPushCoordinatorTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000506 /* PushTargetRouterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushTargetRouterTests.swift; sourceTree = "<group>"; };
+		A20000000000000000000507 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -108,6 +110,7 @@
 				A20000000000000000000011 /* SessionKeychainStore.swift */,
 			A20000000000000000000002 /* rustchat_lite_ffi.swift */,
 			A20000000000000000000004 /* Info.plist */,
+			A20000000000000000000507 /* PrivacyInfo.xcprivacy */,
 			A20000000000000000000031 /* SessionController.swift */,
 			A20000000000000000000033 /* PkceSessionClient.swift */,
 			A20000000000000000000041 /* MessagingSession.swift */,
@@ -182,7 +185,9 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		A30000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A30000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
+			A10000000000000000000507 /* PrivacyInfo.xcprivacy in Resources */,
+		); runOnlyForDeploymentPostprocessing = 0; };
 		B30000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		C30000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
@@ -236,6 +241,8 @@
 
 /* Begin XCBuildConfiguration section */
 		A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+			CURRENT_PROJECT_VERSION = 1;
+			MARKETING_VERSION = 0.1.0;
 			SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 			APS_ENVIRONMENT = development;
 			CODE_SIGNING_ALLOWED = NO;
@@ -254,6 +261,8 @@
 		}; name = Debug; };
 		A80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
 			APS_ENVIRONMENT = production;
+			CURRENT_PROJECT_VERSION = 1;
+			MARKETING_VERSION = 0.1.0;
 			CODE_SIGNING_ALLOWED = NO;
 			"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = RustChatLite.entitlements;
 			GENERATE_INFOPLIST_FILE = NO;

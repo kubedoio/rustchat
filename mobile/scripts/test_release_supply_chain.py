@@ -546,101 +546,224 @@ class HardeningRegressionTests(unittest.TestCase):
             self.assertEqual(types["fw1@1"], "framework")
             self.assertEqual(types["pkg:maven/org.example/defaultlib@2"], "library")
 
-    def test_maintainer_yaml_signing_job_isolation(self) -> None:
+    def test_workflow_signing_job_isolation_and_release_gates(self) -> None:
         import re as _re
-        text = (REPO_ROOT / "mobile/docs/release-supply-chain.md").read_text(encoding="utf-8")
-        start = text.index("```yaml\n") + len("```yaml\n")
-        end = text.index("```", start)
-        yaml_text = text[start:end]
+        text = (REPO_ROOT / ".github/workflows/mobile-release.yml").read_text(encoding="utf-8")
+        lines = text.splitlines()
+        jobs_idx = next(i for i, line in enumerate(lines) if line == "jobs:")
 
-        self.assertIn("permissions:\n  contents: read", yaml_text.split("jobs:")[0])
-        self.assertNotIn("artifact-metadata: write", yaml_text)
-        self.assertNotIn("ANDROID_KEYSTORE_PASSWORD=$", yaml_text)
+        self.assertIn("permissions:\n  contents: read", text[:text.index("jobs:")])
+        self.assertNotIn("artifact-metadata: write", text)
+        self.assertNotIn("$GITHUB_ENV", text)
+        self.assertIn("  pull_request:\n", text[:text.index("jobs:")])
+        self.assertIn('      - "lite-v*"', text[:text.index("jobs:")])
 
-        lines = yaml_text.splitlines()
         job_starts = [
             i for i, line in enumerate(lines)
-            if _re.fullmatch(r"  [a-z][a-z0-9-]*:", line) and lines[:i].count("jobs:") > 0
+            if i > jobs_idx and _re.fullmatch(r"  [a-z][a-z0-9-]*:", line)
         ]
         blocks: dict[str, str] = {}
         for pos, idx in enumerate(job_starts):
             stop = job_starts[pos + 1] if pos + 1 < len(job_starts) else len(lines)
             name = lines[idx].strip().rstrip(":")
             blocks[name] = "\n".join(lines[idx:stop])
-        self.assertEqual(set(blocks), {"build-android", "sign-and-attest"})
+        self.assertEqual(
+            set(blocks),
+            {"prepare", "android-build", "android-sign", "ios-archive", "ios-sign", "ios-attest"},
+        )
 
-        build_block = blocks["build-android"]
-        self.assertNotIn("environment:", build_block)
-        self.assertNotIn("secrets.", build_block)
-        self.assertNotIn("ANDROID_KEYSTORE", build_block)
-        self.assertNotIn("$GITHUB_ENV", build_block)
-        self.assertNotIn("id-token: write", build_block)
-        self.assertNotIn("attestations: write", build_block)
+        for name in ("prepare", "android-build", "ios-archive"):
+            block = blocks[name]
+            self.assertNotIn("environment:", block, name)
+            self.assertNotIn("secrets.", block, name)
+            self.assertNotIn("ANDROID_KEYSTORE", block, name)
+            self.assertNotIn("id-token: write", block, name)
+            self.assertNotIn("attestations: write", block, name)
+            self.assertNotIn("\n    if:", block, name)
 
-        sign_block = blocks["sign-and-attest"]
+        gate = (
+            "if: ${{ github.event_name == 'workflow_dispatch' && inputs.sign == true && "
+            "github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/lite-v') }}"
+        )
+        for name in ("android-sign", "ios-sign", "ios-attest"):
+            block = blocks[name]
+            self.assertIn(gate, block, name)
+            self.assertIn("needs: [prepare,", block, name)
+
+        # Secrets appear only inside the two signing jobs.
+        for name in ("prepare", "android-build", "ios-archive", "ios-attest"):
+            self.assertNotIn("secrets.", blocks[name], name)
+
+        sign_block = blocks["android-sign"]
         self.assertIn("environment: mobile-release-signing", sign_block)
-        self.assertIn("if: ${{ inputs.sign == true && github.ref_type == 'tag' }}", sign_block)
         self.assertIn("id-token: write", sign_block)
         self.assertIn("attestations: write", sign_block)
-        self.assertNotIn("artifact-metadata", sign_block)
-        self.assertNotIn("$GITHUB_ENV", sign_block)
-
-        for line in sign_block.splitlines():
-            if "secrets." in line:
-                self.assertTrue(line.strip().startswith(("ANDROID_", "LITE_KEYSTORE_BASE64:")), line)
+        self.assertIn('    needs: [prepare, android-build]', sign_block)
+        self.assertNotIn("gradle ", sign_block, "no build tool may run with Android signing secrets")
 
         self.assertEqual(
             sign_block.count("ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"), 1
         )
-        pwd_idx = sign_block.index("ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}")
-        nearby = sign_block[max(0, pwd_idx - 300):pwd_idx + 700]
-        for var in ("ANDROID_KEYSTORE_FILE", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD"):
-            self.assertIn(var + ":", nearby)
-        self.assertIn("gradle", nearby)
-        self.assertIn("assembleRelease", nearby)
+        for secret_key in (
+            "ANDROID_KEYSTORE_BASE64",
+            "ANDROID_KEYSTORE_PASSWORD",
+            "ANDROID_KEY_ALIAS",
+            "ANDROID_KEY_PASSWORD",
+        ):
+            self.assertEqual(text.count(f"${{{{ secrets.{secret_key} }}}}"), 1, secret_key)
+        self.assertIn('apksigner" sign', sign_block)
+        self.assertIn('apksigner" verify --print-certs', sign_block)
+        self.assertIn("jarsigner -verify \"$AAB\"", sign_block)
+        self.assertIn("Signer #1 certificate SHA-256 digest", sign_block)
+        self.assertIn("keytool -printcert -jarfile \"$AAB\"", sign_block)
+        self.assertIn("Signer certificate digest does not match release keystore", sign_block)
+        self.assertNotIn("eval ", text)
 
-        self.assertIn("rm -f \"$RUNNER_TEMP/release-key.keystore\"", sign_block)
-        cleanup_pos = sign_block.index("rm -f \"$RUNNER_TEMP/release-key.keystore\"")
+        self.assertIn('rm -f "$RUNNER_TEMP/release-key.keystore"', sign_block)
+        cleanup_pos = sign_block.index('rm -f "$RUNNER_TEMP/release-key.keystore"')
         self.assertIn("if: always()", sign_block[max(0, cleanup_pos - 300):cleanup_pos])
 
-        for match in _re.finditer(r"uses:\s*\S+@([0-9a-f]+)", yaml_text):
+        ios_sign = blocks["ios-sign"]
+        self.assertIn("environment: mobile-release-signing", ios_sign)
+        self.assertNotIn("id-token: write", ios_sign)
+        self.assertNotIn("attestations: write", ios_sign)
+        for secret_key in (
+            "IOS_ASC_KEY_ID",
+            "IOS_ASC_ISSUER_ID",
+            "IOS_ASC_KEY_P8_BASE64",
+            "IOS_DIST_CERT_P12_BASE64",
+            "IOS_DIST_CERT_PASSWORD",
+        ):
+            self.assertEqual(text.count(f"${{{{ secrets.{secret_key} }}}}"), 1, secret_key)
+            self.assertIn(f"secrets.{secret_key}", ios_sign)
+        for check in (
+            "security create-keychain",
+            "security delete-keychain",
+            "security default-keychain -s",
+            "-authenticationKeyPath",
+            "aps-environment",
+            "Authority=Apple Distribution",
+            "codesign --verify --deep --strict",
+            "PrivacyInfo.xcprivacy",
+        ):
+            self.assertIn(check, ios_sign)
+        ios_cleanup = ios_sign.index("security delete-keychain")
+        self.assertIn("if: always()", ios_sign[max(0, ios_cleanup - 600):ios_cleanup])
+
+        ios_attest = blocks["ios-attest"]
+        self.assertNotIn("environment:", ios_attest)
+        self.assertIn("id-token: write", ios_attest)
+        self.assertIn("attestations: write", ios_attest)
+        self.assertIn("release_supply_chain.py sbom", ios_attest)
+        self.assertIn("release_supply_chain.py provenance", ios_attest)
+        self.assertIn("release_supply_chain.py sign", ios_attest)
+        self.assertIn("cosign verify-blob", ios_attest)
+
+        self.assertIn("liteSbomMavenDeps", blocks["android-build"])
+        self.assertIn("staging/lite-maven-deps.txt", blocks["android-build"])
+        self.assertIn("staging/fcm-build-config.json", blocks["android-build"])
+        self.assertIn("handoff/fcm-build-config.json", blocks["android-sign"])
+        ab = blocks["android-build"]
+        clean_idx = ab.index("gradle --no-daemon :app:clean\n")
+        regen_idx = ab.index("generate-bindings.sh", clean_idx)
+        rebuild_idx = ab.index("gradle --no-daemon :app:assembleRelease", regen_idx)
+        self.assertLess(clean_idx, regen_idx)
+        self.assertLess(regen_idx, rebuild_idx)
+        self.assertIn("--maven-deps-file handoff/lite-maven-deps.txt", blocks["android-sign"])
+        self.assertNotIn("liteSbomMavenDeps", blocks["android-sign"])
+        for name in ("android-sign", "ios-attest"):
+            block = blocks[name]
+            self.assertEqual(block.count("release_supply_chain.py sbom"), 1)
+            self.assertIn("--version \"$VERSION_NAME\"", block)
+            self.assertIn("cosign verify-blob", block)
+            self.assertIn("--certificate-oidc-issuer \"https://token.actions.githubusercontent.com\"", block)
+            self.assertIn("subject-checksums: dist/sha256sums.txt", block)
+
+        for match in _re.finditer(r"uses:\s*\S+@([0-9a-f]+)", text):
             self.assertEqual(len(match.group(1)), 40)
+        self.assertNotIn("|| true", text)
 
-        # Signed SBOM must include Maven components and never fail silently or be overwritten.
-        self.assertNotIn("|| true", yaml_text)
-        sign_lines = sign_block.splitlines()
-        maven_step_idx = next(i for i, l in enumerate(sign_lines) if "Collect Maven coordinates for signed SBOM" in l)
-        sbom_step_idx = next(i for i, l in enumerate(sign_lines) if "Generate signed SBOM with Cargo and Maven" in l)
-        self.assertLess(maven_step_idx, sbom_step_idx)
-        maven_region = "\n".join(sign_lines[maven_step_idx:sbom_step_idx])
-        self.assertIn("liteSbomMavenDeps", maven_region)
-        self.assertIn("-PliteSbomOutput=", maven_region)
-        self.assertIn("dist/lite-maven-deps.txt", maven_region)
-        self.assertIn("--max-workers=2", maven_region)
-        sbom_region = "\n".join(sign_lines[sbom_step_idx:])
-        self.assertEqual(sbom_region.count("release_supply_chain.py sbom"), 1)
-        self.assertIn("--maven-deps-file dist/lite-maven-deps.txt", sbom_region)
-        self.assertIn('--artifact "$apk_path"', sbom_region)
-
-        # Every YAML block-scalar run: | script must pass bash -n after substituting GitHub expressions.
-        all_lines = yaml_text.splitlines()
+        all_lines = text.splitlines()
         idx = 0
         checked_runs = 0
         while idx < len(all_lines):
             line = all_lines[idx]
-            if line.strip() == "run: |" and line.startswith("        "):
+            stripped = line.strip()
+            indent = len(line) - len(line.lstrip())
+            if stripped == "run: |":
                 idx += 1
                 body_lines = []
-                while idx < len(all_lines) and (all_lines[idx].startswith("          ") or all_lines[idx] == ""):
-                    body_lines.append(all_lines[idx][10:])
+                while idx < len(all_lines) and (all_lines[idx].startswith(" " * (indent + 2)) or all_lines[idx] == ""):
+                    body_lines.append(all_lines[idx][indent + 2:])
                     idx += 1
                 script = _re.sub(r"\$\{\{.*?\}\}", "placeholder", "\n".join(body_lines))
-                proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
-                self.assertEqual(proc.returncode, 0, f"{proc.stderr}\n{script}")
-                checked_runs += 1
+            elif stripped.startswith("run: ") and len(stripped) > 5:
+                idx += 1
+                script = _re.sub(r"\$\{\{.*?\}\}", "placeholder", stripped[5:])
             else:
                 idx += 1
-        self.assertGreater(checked_runs, 10)
+                continue
+            proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 0, f"{proc.stderr}\n{script}")
+            self.assertNotIn("eval ", script)
+            checked_runs += 1
+        self.assertGreater(checked_runs, 15)
+
+    def test_plists_privacy_manifest_and_xcode_version_wiring(self) -> None:
+        import plistlib
+
+        info = plistlib.loads((REPO_ROOT / "mobile/ios/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleShortVersionString"], "$(MARKETING_VERSION)")
+        self.assertEqual(info["CFBundleVersion"], "$(CURRENT_PROJECT_VERSION)")
+        self.assertIs(info["ITSAppUsesNonExemptEncryption"], False)
+        self.assertNotIn("UIBackgroundModes", info)
+
+        privacy = plistlib.loads((REPO_ROOT / "mobile/ios/PrivacyInfo.xcprivacy").read_bytes())
+        self.assertIs(privacy["NSPrivacyTracking"], False)
+        self.assertEqual(privacy["NSPrivacyCollectedDataTypes"], [])
+        categories = {
+            entry["NSPrivacyAccessedAPIType"]: entry["NSPrivacyAccessedAPITypeReasons"]
+            for entry in privacy["NSPrivacyAccessedAPITypes"]
+        }
+        self.assertEqual(categories["NSPrivacyAccessedAPICategoryUserDefaults"], ["CA92.1"])
+        self.assertEqual(categories["NSPrivacyAccessedAPICategorySystemBootTime"], ["35F9.1"])
+
+        export_opts = plistlib.loads((REPO_ROOT / "mobile/ios/ExportOptions.plist").read_bytes())
+        self.assertEqual(export_opts["method"], "app-store-connect")
+        self.assertEqual(export_opts["destination"], "export")
+        self.assertEqual(export_opts["signingStyle"], "automatic")
+        self.assertIs(export_opts["manageAppVersionAndBuildNumber"], False)
+
+        pbxproj = (REPO_ROOT / "mobile/ios/RustChatLite.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+        self.assertIn("PrivacyInfo.xcprivacy in Resources", pbxproj)
+        self.assertIn("path = PrivacyInfo.xcprivacy;", pbxproj)
+        self.assertIn("MARKETING_VERSION = 0.1.0;", pbxproj)
+        self.assertIn("CURRENT_PROJECT_VERSION = 1;", pbxproj)
+
+        gradle = (REPO_ROOT / "mobile/android/app/build.gradle.kts").read_text(encoding="utf-8")
+        self.assertIn('buildStringProp("LITE_VERSION_CODE", "1").toInt()', gradle)
+        self.assertIn('buildStringProp("LITE_VERSION_NAME", "0.1.0")', gradle)
+        self.assertIn("Incomplete release signing env", gradle)
+        self.assertIn('taskGraph.whenReady', gradle)
+
+    def test_sbom_version_override_and_invalid_version_preserves_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "sbom.json"
+            code, _, err = run_cli([
+                "sbom", "--skip-cargo", "--version", "1.2.3", "--output", str(out),
+            ])
+            self.assertEqual(code, 0, err)
+            bom = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(bom["metadata"]["component"]["version"], "1.2.3")
+            self.assertEqual(bom["metadata"]["component"]["bom-ref"], "rustchat-lite@1.2.3")
+
+            before = out.read_bytes()
+            code, _, err = run_cli([
+                "sbom", "--skip-cargo", "--version", "bad version!\n", "--output", str(out),
+            ])
+            self.assertEqual(code, 1)
+            self.assertIn("invalid SBOM version", err)
+            self.assertEqual(out.read_bytes(), before)
 
 
 class GradleInitScriptTests(unittest.TestCase):
