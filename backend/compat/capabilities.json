@@ -243,6 +243,7 @@
     "POST /plugins/{plugin_id}/enable": {"status": "unsupported", "reason": "Plugins are not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /posts/rewrite": {"status": "unsupported", "reason": "Post rewrite is not implemented.", "replaces": "already returns 501", "enforced": true},
     "POST /posts/{post_id}/ack": {"status": "unsupported", "reason": "Post acknowledgement is not implemented; returns the standard 501 response.", "replaces": "already returns 501", "enforced": true},
+    "POST /push-targets/resolve": {"status": "partial", "reason": "RustChat native Lite opaque push target resolution extension (no Mattermost 9.5 route). Requires an active session JWT and binds resolution to the exact session_id, user_id, target expiry, current channel membership, and non-deleted post.", "enforced": false, "contract_test": "api_v4_native_push_contract::native_push_payload_privacy_mixed_fanout_and_resolve_e2e"},
     "POST /recaps/{recap_id}/read": {"status": "unsupported", "reason": "Recaps are not implemented; returns the standard 501 response.", "replaces": "already returns 501", "enforced": true},
     "POST /recaps/{recap_id}/regenerate": {"status": "unsupported", "reason": "Recaps are not implemented; returns the standard 501 response.", "replaces": "already returns 501", "enforced": true},
     "POST /remotecluster/accept_invite": {"status": "unsupported", "reason": "Remote cluster and shared channel support is not implemented.", "replaces": "already returns 501", "enforced": true},

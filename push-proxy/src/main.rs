@@ -14,6 +14,7 @@
 //! - `APNS_KEY_ID` - Key ID from Apple Developer
 //! - `APNS_TEAM_ID` - Team ID from Apple Developer
 //! - `APNS_BUNDLE_ID` - iOS bundle identifier (e.g., com.rustchat.app)
+//! - `APNS_LITE_BUNDLE_ID` - Optional APNS topic override for native Lite alert pushes
 //! - `APNS_USE_PRODUCTION` - Use production APNS server (default: false for development)
 //!
 //! ### General
@@ -22,6 +23,7 @@
 
 mod apns;
 mod fcm;
+mod profile;
 
 use axum::{
     Json, Router,
@@ -60,6 +62,9 @@ struct PushRequest {
     notification_type: String,
     /// Data payload
     data: PushData,
+    /// Optional push profile discriminator (absent = legacy Mattermost push)
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 fn default_platform() -> String {
@@ -107,6 +112,8 @@ struct PushData {
     /// Call UUID for VoIP pushes
     #[serde(skip_serializing_if = "Option::is_none")]
     call_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_ref: Option<String>,
 }
 
 /// Push response
@@ -438,16 +445,42 @@ async fn send_notification(
         }
     };
 
+    if let Err(reason) = profile::validate_profile(
+        payload.profile.as_deref(),
+        &payload.notification_type,
+        payload.data.sub_type.as_deref(),
+        payload.data.target_ref.as_deref(),
+    ) {
+        warn!(
+            reason = reason,
+            "Rejecting push request: profile validation failed"
+        );
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(PushResponse {
+                success: false,
+                message: reason.to_string(),
+            }),
+        ));
+    }
+
     let platform = payload.platform.to_lowercase();
     let is_call = is_call_push(payload.data.sub_type.as_deref(), &payload.notification_type);
+    let is_native = payload.profile.is_some();
 
     info!(
         platform = %platform,
         is_call = is_call,
-        token_prefix = %&payload.token[..20.min(payload.token.len())],
-        title = %payload.title,
+        profile = payload.profile.as_deref().unwrap_or("legacy"),
         "Received push notification request"
     );
+
+    if is_native {
+        return match platform.as_str() {
+            "ios" => profile::send_native_apns_push(&state, &payload).await,
+            _ => profile::send_native_fcm_push(&state, &payload).await,
+        };
+    }
 
     match platform.as_str() {
         "ios" => {
@@ -634,47 +667,53 @@ async fn send_fcm_push(
             info!("Push sent successfully via FCM");
             Ok(StatusCode::OK)
         }
-        Err(fcm::FcmError::Api(ref s)) if s.contains("UNREGISTERED") => {
+        Err(e) => Err(map_fcm_send_error(&e)),
+    }
+}
+
+pub(crate) fn map_fcm_send_error(e: &fcm::FcmError) -> (StatusCode, Json<PushResponse>) {
+    match e {
+        fcm::FcmError::Api(s) if s.contains("UNREGISTERED") => {
             warn!("FCM token is unregistered");
-            Err((
+            (
                 StatusCode::GONE,
                 Json(PushResponse {
                     success: false,
                     message: "Token unregistered".to_string(),
                 }),
-            ))
+            )
         }
-        Err(fcm::FcmError::Api(ref s)) if s.contains("SENDER_ID_MISMATCH") => {
+        fcm::FcmError::Api(s) if s.contains("SENDER_ID_MISMATCH") => {
             warn!(
                 "FCM token Sender ID mismatch - token was registered with a different Firebase project"
             );
-            Err((
+            (
                 StatusCode::GONE,
                 Json(PushResponse {
                     success: false,
                     message: "Token Sender ID mismatch - token needs to be refreshed".to_string(),
                 }),
-            ))
+            )
         }
-        Err(fcm::FcmError::Api(ref s)) if s.contains("INVALID_ARGUMENT") => {
+        fcm::FcmError::Api(s) if s.contains("INVALID_ARGUMENT") => {
             warn!("FCM token is invalid");
-            Err((
+            (
                 StatusCode::BAD_REQUEST,
                 Json(PushResponse {
                     success: false,
                     message: "Invalid token".to_string(),
                 }),
-            ))
+            )
         }
-        Err(e) => {
+        _ => {
             error!("Failed to send FCM push: {}", e);
-            Err((
+            (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(PushResponse {
                     success: false,
                     message: format!("FCM error: {}", e),
                 }),
-            ))
+            )
         }
     }
 }

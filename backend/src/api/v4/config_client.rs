@@ -158,6 +158,7 @@ fn legacy_config(
     for &(feature, field) in capabilities::CLIENT_CONFIG_FIELDS {
         insert(&mut map, field, capabilities::client_flag(feature));
     }
+    insert(&mut map, "NativePushProfile", "true");
 
     insert(&mut map, "AboutLink", &site.about_link);
     insert(
@@ -592,6 +593,7 @@ mod tests {
         }
         assert_eq!(config["SAML"], "false");
         assert_eq!(config["OpenId"], "true");
+        assert_eq!(config["NativePushProfile"], "true");
         assert_eq!(config["PluginsEnabled"], client_flag("plugins"));
         assert_eq!(config["AppsPluginEnabled"], client_flag("plugins"));
         assert_eq!(

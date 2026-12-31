@@ -265,10 +265,7 @@ impl ApnsClient {
         let status = response.status();
 
         if status.is_success() {
-            info!(
-                token_prefix = %&payload.device_token[..20.min(payload.device_token.len())],
-                "VoIP push sent successfully"
-            );
+            info!("VoIP push sent successfully");
             Ok(())
         } else {
             let body = response.text().await.unwrap_or_default();
@@ -309,10 +306,7 @@ impl ApnsClient {
 
         let status = response.status();
         if status.is_success() {
-            info!(
-                token_prefix = %&payload.device_token[..20.min(payload.device_token.len())],
-                "Standard APNS push sent successfully"
-            );
+            info!("Standard APNS push sent successfully");
             Ok(())
         } else {
             let body = response.text().await.unwrap_or_default();
@@ -322,6 +316,44 @@ impl ApnsClient {
                 return Err(ApnsError::InvalidToken);
             }
 
+            warn!(status = %status, body = %body, "APNS error");
+            Err(ApnsError::Apns(format!("HTTP {}: {}", status, body)))
+        }
+    }
+
+    /// Send a native generic alert push via APNS (`apns-push-type: alert`,
+    /// `apns-priority: 10`). Payload never carries preview or routing fields.
+    pub async fn send_native_push(
+        &self,
+        device_token: &str,
+        topic: &str,
+        target_ref: Option<&str>,
+    ) -> Result<(), ApnsError> {
+        let url = format!("{}/3/device/{}", self.config.server.url(), device_token);
+        let apns_payload = build_native_alert_payload(target_ref);
+        let auth_token = self.valid_auth_token().await?;
+        let response = self
+            .http_client
+            .post(&url)
+            .header("authorization", format!("bearer {}", auth_token))
+            .header("apns-topic", topic)
+            .header("apns-push-type", "alert")
+            .header("apns-priority", "10")
+            .json(&apns_payload)
+            .send()
+            .await?;
+
+        let status = response.status();
+        if status.is_success() {
+            info!("Native APNS push sent successfully");
+            Ok(())
+        } else {
+            let body = response.text().await.unwrap_or_default();
+            if status.as_u16() == 410 || (status.as_u16() == 400 && is_invalid_token_reason(&body))
+            {
+                warn!(status = %status, "APNS token is no longer valid");
+                return Err(ApnsError::InvalidToken);
+            }
             warn!(status = %status, body = %body, "APNS error");
             Err(ApnsError::Apns(format!("HTTP {}: {}", status, body)))
         }
@@ -367,6 +399,32 @@ async fn generate_jwt_token(
         .map_err(|e| ApnsError::Jwt(format!("Failed to encode JWT: {}", e)))?;
 
     Ok((token, expires_at))
+}
+
+/// Build the native generic APNs body: fixed alert + sound, optional target_ref.
+pub(crate) fn build_native_alert_payload(target_ref: Option<&str>) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "aps": {
+            "alert": {
+                "title": "RustChat",
+                "body": "New RustChat activity"
+            },
+            "sound": "default"
+        }
+    });
+    if let Some(target_ref) = target_ref {
+        payload["target_ref"] = serde_json::Value::String(target_ref.to_string());
+    }
+    payload
+}
+
+/// Resolve native alert topic from server config only (`APNS_LITE_BUNDLE_ID`
+/// override or fallback `APNS_BUNDLE_ID`). Never taken from request input.
+pub(crate) fn build_lite_alert_topic(bundle_id: &str, lite_bundle_id: Option<&str>) -> String {
+    match lite_bundle_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(lite_id) => build_alert_topic(lite_id),
+        None => build_alert_topic(bundle_id),
+    }
 }
 
 /// Parse APNS topic from bundle ID
@@ -574,5 +632,68 @@ mod auth_tests {
         // ES256 signing is deterministic); the refreshed expiry above is the
         // proof the reissue branch executed.
         assert!(!refreshed.is_empty());
+    }
+
+    #[test]
+    fn native_alert_payload_exact_shape() {
+        let with_ref = build_native_alert_payload(Some("Ref_123-abc"));
+        assert_eq!(
+            with_ref,
+            serde_json::json!({
+                "aps": {
+                    "alert": {"title": "RustChat", "body": "New RustChat activity"},
+                    "sound": "default"
+                },
+                "target_ref": "Ref_123-abc"
+            })
+        );
+        let no_ref = build_native_alert_payload(None);
+        assert_eq!(
+            no_ref,
+            serde_json::json!({
+                "aps": {
+                    "alert": {"title": "RustChat", "body": "New RustChat activity"},
+                    "sound": "default"
+                }
+            })
+        );
+        for bad in [
+            "badge",
+            "content-available",
+            "mutable-content",
+            "thread-id",
+            "type",
+            "version",
+            "channel_id",
+            "post_id",
+            "server_url",
+            "sender_name",
+        ] {
+            assert!(!serde_json::to_string(&no_ref).unwrap().contains(bad));
+        }
+    }
+
+    #[test]
+    fn lite_alert_topic_uses_lite_override_else_bundle_id() {
+        assert_eq!(
+            build_lite_alert_topic("com.legacy.app", Some("io.rustchat.lite.ios")),
+            "io.rustchat.lite.ios"
+        );
+        assert_eq!(
+            build_lite_alert_topic("com.legacy.app", Some("")),
+            "com.legacy.app"
+        );
+        assert_eq!(
+            build_lite_alert_topic("com.legacy.app", Some("   ")),
+            "com.legacy.app"
+        );
+        assert_eq!(
+            build_lite_alert_topic("com.legacy.app", None),
+            "com.legacy.app"
+        );
+        assert_eq!(
+            build_lite_alert_topic("com.legacy.app", Some(" io.rustchat.lite.ios.voip ")),
+            "io.rustchat.lite.ios"
+        );
     }
 }

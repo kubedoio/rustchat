@@ -46,7 +46,7 @@ pub use knowledge_repository::KnowledgeRepository;
 pub use oauth_repository::{LegacyProviderRow, OAuthRepository};
 pub use playbook_repository::{calculate_progress, PlaybookRepository};
 pub use post_repository::{ChannelUnreadStats, PostRepository, PostWithUser, ThreadSnapshotRow};
-pub use session_repository::{SessionRepository, SessionWithUser};
+pub use session_repository::{NativePushTargetRow, SessionRepository, SessionWithUser};
 pub use system_repository::SystemRepository;
 pub use team_repository::TeamRepository;
 pub use terms_repository::TermsRepository;

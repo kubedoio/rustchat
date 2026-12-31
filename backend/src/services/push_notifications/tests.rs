@@ -94,3 +94,20 @@ fn test_push_payload_ids_use_mattermost_encoding() {
     assert_ne!(post_id, post_uuid.to_string());
     assert_ne!(post_id, channel_id);
 }
+
+#[test]
+fn push_service_sources_never_log_token_prefix_or_push_title() {
+    let src = include_str!("../push_notifications.rs");
+    assert!(
+        !src.contains("token_prefix"),
+        "push_notifications.rs must not log token prefixes"
+    );
+    assert!(
+        !src.contains("title = %title"),
+        "push_notifications.rs must not log push titles"
+    );
+    let native_src = include_str!("../native_push.rs");
+    assert!(!native_src.contains("token_prefix"));
+    assert!(!native_src.contains("token = %device"));
+    assert!(!native_src.contains("target_ref = %"));
+}

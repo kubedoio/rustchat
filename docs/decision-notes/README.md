@@ -91,6 +91,7 @@ and leave detailed review context in the PR body.
 - [2026-12-30 — #579 Android advanced messaging](./2026-12-30-g579-android-advanced-messaging.md)
 
 - [2026-12-31 — RustChat Lite G3 integrated delivery and native UI test target](./2026-12-31-g3-lite-integrated-delivery.md)
+- [2026-12-31 — #580 staged backend and push-proxy native push contract (non-ratifying)](./2026-12-31-g580-backend-proxy-contract.md)
 
 The directory currently holds one historical artifact retained for continuity:
 - `code-quality-audit-2026-05.md` — a dated code-quality audit (evidence, not a

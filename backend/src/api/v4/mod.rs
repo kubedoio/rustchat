@@ -40,6 +40,7 @@ pub mod jobs;
 pub mod oauth;
 pub mod plugins;
 pub mod posts;
+pub mod push_targets;
 
 pub mod reports;
 pub mod roles;
@@ -96,6 +97,8 @@ pub fn router_with_body_limits(
         .merge(categories::router().layer(DefaultBodyLimit::max(small_limit)))
         // Posts - medium limit for message content
         .merge(posts::router(state.clone()).layer(DefaultBodyLimit::max(medium_limit)))
+        // Native Lite push target resolution - small limit
+        .merge(push_targets::router().layer(DefaultBodyLimit::max(small_limit)))
         // Status - small limit
         .merge(status::router().layer(DefaultBodyLimit::max(small_limit)))
         // Bookmarks - small limit
