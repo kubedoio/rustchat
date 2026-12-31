@@ -23,6 +23,12 @@ The service requires the following environment variables:
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to the service account JSON file | `/etc/firebase/service-account.json` |
 | `RUST_LOG` | Logging level | `push_proxy=info,tower_http=info` |
 
+### APNS and Native Lite Push Topic
+
+Legacy iOS message/VoIP routing uses `APNS_KEY_PATH`, `APNS_KEY_ID`, `APNS_TEAM_ID`, and `APNS_BUNDLE_ID` (`build_alert_topic` strips any `.voip` suffix).
+
+Optional `APNS_LITE_BUNDLE_ID` sets the APNS topic for the native generic push profile (`profile: "native_generic_v1"`) on iOS. It is read from the proxy's server environment only — never from the push request body — so a backend or client cannot steer a push to another app's topic. When Lite's iOS bundle ID (`io.rustchat.lite.ios`) differs from the legacy Mattermost `APNS_BUNDLE_ID`, set `APNS_LITE_BUNDLE_ID=io.rustchat.lite.ios` and ensure the configured APNS key/team credentials are authorized to publish for that bundle ID (a single team key covers all app IDs in the same Apple Developer team; otherwise run a proxy configured with matching provider credentials). If unset or empty, native iOS alerts use `APNS_BUNDLE_ID` as the APNS topic. The native profile on iOS requires a configured APNS client: when APNS is not configured the proxy returns `503` with `{"success":false,"message":"APNS not configured"}` and does **not** fall back to FCM (an APNs device token is not an FCM token, and sending it to FCM could produce `INVALID_ARGUMENT` responses that cause valid APNs rows to be deleted). Legacy non-native iOS message push behavior is unchanged.
+
 ## 3. Docker Sidecar Configuration
 
 The recommended way to run the service is as a Docker sidecar alongside the main `rustchat-server`.

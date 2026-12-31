@@ -48,5 +48,6 @@ class LiteApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         LiteStartupMarkers.coldStart()
+        runCatching { ensurePushNotificationChannel(this) }
     }
 }

@@ -50,6 +50,8 @@ enum LiteStartupLog {
 
 @main
 struct RustChatLiteApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     init() {
         LiteStartupLog.coldStart()
     }
@@ -83,11 +85,22 @@ private let liteDefaultAllowInsecureLocal = false
 
 private struct LiteDefaultRootView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var model = LiteAppModel(allowInsecureLocal: liteDefaultAllowInsecureLocal)
+    @StateObject private var model: LiteAppModel
+
+    @MainActor init() {
+        let m = LiteAppModel(allowInsecureLocal: liteDefaultAllowInsecureLocal,
+                             pushSessionEnding: { session in await IOSPushBridge.shared.handleSessionEnding(session) },
+                             pushWorkspaceReady: { await IOSPushBridge.shared.workspaceBecameReady() })
+        _model = StateObject(wrappedValue: m)
+    }
 
     var body: some View {
         LiteRootView(model: model)
-            .task { await model.tryRestore() }
+            .task {
+                await IOSPushBridge.shared.attach(model: model)
+                await model.tryRestore()
+                await IOSPushBridge.shared.sessionRestoreSettled()
+            }
             .onChange(of: scenePhase) { phase in
                 Task { await model.setForeground(phase == .active) }
             }

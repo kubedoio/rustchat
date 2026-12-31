@@ -33,19 +33,24 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
     @Published var presence: [String: String] = [:]
     @Published var currentUserId = ""
     @Published var advanced: AdvancedMessagingModel?
+    @Published var workspaceReady = false
+    @Published var pushThreadRoute: AdvancedThreadRoute?
     static let maxPresenceUsers = 500, maxStatusFetchIds = 100
     private let store: SessionKeychainStore, session: SessionController, pkce: PkceSessionClient
     private let allowInsecureLocal: Bool, messagingTransport: MessagingHTTPTransport
     private let advancedClient: AdvancedHTTPClient?
     private let wsOpenSocket: ((URLRequest) -> WsConnection)?, presenter = LiteWebAuthPresenter()
+    private let pushSessionEnding: ((StoredSession?) async -> Void)?
+    private let pushWorkspaceReady: (() async -> Void)?
     private var msg: MessagingSession?, bridge: LiteWsSync?
     private var workspaceGen = 0
-    init(store: SessionKeychainStore = SessionKeychainStore(), sessionTransport: SessionHTTPTransport = LiteSessionTransport(), machine: FfiSessionMachine? = nil, allowInsecureLocal: Bool = false, messagingTransport: MessagingHTTPTransport = LiteMessagingTransport(), wsOpenSocket: ((URLRequest) -> WsConnection)? = nil, advancedClient: AdvancedHTTPClient? = nil) {
+    init(store: SessionKeychainStore = SessionKeychainStore(), sessionTransport: SessionHTTPTransport = LiteSessionTransport(), machine: FfiSessionMachine? = nil, allowInsecureLocal: Bool = false, messagingTransport: MessagingHTTPTransport = LiteMessagingTransport(), wsOpenSocket: ((URLRequest) -> WsConnection)? = nil, advancedClient: AdvancedHTTPClient? = nil, pushSessionEnding: ((StoredSession?) async -> Void)? = nil, pushWorkspaceReady: (() async -> Void)? = nil) {
         let m = machine ?? FfiSessionMachine()
         self.store = store; self.session = SessionController(store: store, machine: m, transport: sessionTransport, allowInsecureLocal: allowInsecureLocal)
         self.pkce = PkceSessionClient(store: store, machine: m, transport: sessionTransport, allowInsecureLocal: allowInsecureLocal)
         self.allowInsecureLocal = allowInsecureLocal; self.messagingTransport = messagingTransport; self.wsOpenSocket = wsOpenSocket
         self.advancedClient = advancedClient
+        self.pushSessionEnding = pushSessionEnding; self.pushWorkspaceReady = pushWorkspaceReady
     }
     private func storedSession() -> StoredSession? { (try? store.active()) ?? nil }
     func tryRestore() async {
@@ -60,7 +65,7 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
     }
     func loginPassword(server: String, loginId: String, password: String) async {
         busy = true; statusBanner = nil; defer { busy = false }
-        do { let r = try await session.loginPassword(serverUrl: server, loginId: loginId, password: password); await setupWorkspace(baseUrl: storedSession()?.origin ?? server, userId: r.userId, username: r.username) }
+        do { let prev = storedSession(); let r = try await session.loginPassword(serverUrl: server, loginId: loginId, password: password); let now = storedSession(); if let prev = prev, prev.token != now?.token, let cb = pushSessionEnding { await cb(prev) }; await setupWorkspace(baseUrl: now?.origin ?? server, userId: r.userId, username: r.username) }
         catch { statusBanner = "Sign-in failed — check server and credentials" }
     }
     func beginSsoUrl(providerKey: String = "oidc") throws -> URL {
@@ -83,13 +88,16 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
     func completeSsoCallback(url: URL) async {
         busy = true; defer { busy = false }
         do {
+            let prev = storedSession()
             let r = try await pkce.handleRedirect(url.absoluteString); _ = try? await session.restore()
             guard let origin = storedSession()?.origin else { statusBanner = "SSO sign-in failed"; return }
+            let now = storedSession()
+            if let prev = prev, prev.token != now?.token, let cb = pushSessionEnding { await cb(prev) }
             await setupWorkspace(baseUrl: origin, userId: r.userId, username: r.username)
         } catch { statusBanner = "SSO sign-in failed" }
     }
     private func setupWorkspace(baseUrl: String, userId: String, username: String) async {
-        workspaceGen += 1; let gen = workspaceGen; bridge?.close(); bridge = nil; advanced?.resetForAccountChange(); let origin = (try? canonicalServerOrigin(input: baseUrl, allowInsecureLocal: allowInsecureLocal)) ?? baseUrl
+        workspaceGen += 1; workspaceReady = false; pushThreadRoute = nil; let gen = workspaceGen; bridge?.close(); bridge = nil; advanced?.resetForAccountChange(); let origin = (try? canonicalServerOrigin(input: baseUrl, allowInsecureLocal: allowInsecureLocal)) ?? baseUrl
         self.username = username; self.currentUserId = userId; offline = false; statusBanner = nil
         teamUnread = 0; mentionCount = 0; channelMentionCounts = [:]; channelUnreadCounts = [:]; presence = [:]
         let provider: () -> String? = { [store] in guard let s = try? store.active() else { return nil }; return s.token }
@@ -112,6 +120,9 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
             bridge = ws; ws.startForeground()
         } catch { statusBanner = "Live sync unavailable — messages still load over HTTP" }
         await loadChannels()
+        guard gen == workspaceGen else { return }
+        workspaceReady = true
+        if let cb = pushWorkspaceReady { await cb() }
     }
     func handleWsEvents(_ events: [WsEventRecord]) async {
         guard let m = msg else { return }
@@ -198,7 +209,7 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
     }
     func openChannel(_ ch: ChannelRecord) async {
         guard let m = msg else { return }; let gen = workspaceGen
-        activeChannelId = ch.id; activeChannelName = ch.displayName.isEmpty ? ch.name : ch.displayName
+        pushThreadRoute = nil; activeChannelId = ch.id; activeChannelName = ch.displayName.isEmpty ? ch.name : ch.displayName
         do {
             let page = try await m.loadChannelPage(channelId: ch.id, beforeId: nil, perPage: 60)
             guard activeChannelId == ch.id, gen == workspaceGen, msg === m else { return }
@@ -230,17 +241,23 @@ final class LiteWebAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
         guard let m = msg, let ch = activeChannelId else { return }
         do { _ = try await m.deleteMessage(postId: item.id) } catch { statusBanner = "Delete failed" }; messages = m.snapshotMessages(channelId: ch)
     }
-    func backToChannels() async { activeChannelId = nil; activeChannelName = ""; messages = []; screen = "channels"; await loadChannels() }
+    func backToChannels() async { pushThreadRoute = nil; activeChannelId = nil; activeChannelName = ""; messages = []; screen = "channels"; await loadChannels() }
+    func openPushThread(rootId: String, channelId: String, teamId: String) { advanced?.setTeamId(teamId); pushThreadRoute = AdvancedThreadRoute(rootId: rootId, channelId: channelId, teamId: teamId) }
     func setForeground(_ foreground: Bool) { bridge?.setForeground(foreground) }
     func handleSessionEnded(expectedGen: Int? = nil) async {
-        guard expectedGen == nil || expectedGen == workspaceGen else { return }; teardownWorkspace(); session.onHttpUnauthorized()
-        if let cur = storedSession() { try? store.remove(storageKey: cur.storageKey) }
+        guard expectedGen == nil || expectedGen == workspaceGen else { return }
+        let cur = storedSession()
+        if let cb = pushSessionEnding { await cb(cur) }
+        teardownWorkspace(); session.onHttpUnauthorized()
+        if let cur = cur { try? store.remove(storageKey: cur.storageKey) }
         screen = "login"; statusBanner = "Session ended — please sign in again."
     }
     func logout() async {
+        let ending = storedSession()
+        if let cb = pushSessionEnding { await cb(ending) }
         teardownWorkspace(); let r = await session.logout()
         screen = "login"; statusBanner = nil; offline = false
         offlineNotice = r.serverRevocationConfirmed ? nil : "Signed out locally — server session revocation was not confirmed while offline."
     }
-    private func teardownWorkspace() { workspaceGen += 1; currentUserId = ""; bridge?.close(); bridge = nil; advanced?.resetForAccountChange(); advanced = nil; msg = nil; channels = []; messages = []; activeChannelId = nil; activeChannelName = ""; teamUnread = 0; mentionCount = 0; channelMentionCounts = [:]; channelUnreadCounts = [:]; presence = [:] }
+    private func teardownWorkspace() { workspaceGen += 1; workspaceReady = false; pushThreadRoute = nil; currentUserId = ""; bridge?.close(); bridge = nil; advanced?.resetForAccountChange(); advanced = nil; msg = nil; channels = []; messages = []; activeChannelId = nil; activeChannelName = ""; teamUnread = 0; mentionCount = 0; channelMentionCounts = [:]; channelUnreadCounts = [:]; presence = [:] }
 }

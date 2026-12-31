@@ -1,0 +1,28 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
+gradle.projectsEvaluated {
+    def target = gradle.rootProject.findProject(":app")
+    if (target == null) {
+        throw new GradleException("liteSbomMavenDeps requires an :app subproject")
+    }
+    target.tasks.register("liteSbomMavenDeps") {
+        group = "verification"
+        description = "Writes sorted releaseRuntimeClasspath Maven coordinates without downloading artifacts."
+        doLast {
+            def configuredPath = target.findProperty("liteSbomOutput")
+            def outputFile = configuredPath
+                ? target.file(configuredPath.toString())
+                : target.layout.buildDirectory.file("lite-maven-deps.txt").get().asFile
+            def coordinates = target.configurations.getByName("releaseRuntimeClasspath")
+                .incoming.resolutionResult.allComponents
+                .collect { it.id }
+                .findAll { it instanceof ModuleComponentIdentifier }
+                .collect { "${it.group}:${it.module}:${it.version}" }
+                .unique()
+                .sort()
+            outputFile.parentFile.mkdirs()
+            outputFile.setText(coordinates.isEmpty() ? "" : coordinates.join("\n") + "\n", "UTF-8")
+            println("liteSbomMavenDeps: wrote ${coordinates.size()} coordinates to ${outputFile}")
+        }
+    }
+}

@@ -146,6 +146,33 @@ pub(crate) fn build_fcm_message_payload(
     serde_json::json!({ "message": message })
 }
 
+pub(crate) const GENERIC_TITLE: &str = "RustChat";
+pub(crate) const GENERIC_BODY: &str = "New RustChat activity";
+
+/// Build the FCM v1 body for the native generic push profile. Only `token` and
+/// the validated optional `target_ref` come from input; all content is fixed.
+pub(crate) fn build_native_fcm_message(token: &str, target_ref: Option<&str>) -> serde_json::Value {
+    let mut message = serde_json::json!({
+        "token": token,
+        "notification": {
+            "title": GENERIC_TITLE,
+            "body": GENERIC_BODY
+        },
+        "android": {
+            "priority": "high",
+            "notification": {
+                "sound": "default",
+                "channel_id": "rustchat_generic",
+                "visibility": "private"
+            }
+        }
+    });
+    if let Some(target_ref) = target_ref {
+        message["data"] = serde_json::json!({ "target_ref": target_ref });
+    }
+    serde_json::json!({ "message": message })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum FcmError {
     #[error("OAuth2 error: {0}")]
@@ -186,30 +213,35 @@ impl FcmClient {
 
     /// Send a push notification via FCM
     pub async fn send(&self, payload: PushPayload) -> Result<(), FcmError> {
-        info!(token_prefix = %&payload.token[..20.min(payload.token.len())], "Getting OAuth token for FCM");
+        info!("Getting OAuth token for FCM");
+        let fcm_message = self.build_fcm_message(payload);
+        self.send_value(&fcm_message).await
+    }
 
+    /// Send a native generic push via FCM without preview or deep-link fields.
+    pub async fn send_native(&self, token: &str, target_ref: Option<&str>) -> Result<(), FcmError> {
+        info!("Getting OAuth token for native FCM push");
+        let fcm_message = build_native_fcm_message(token, target_ref);
+        self.send_value(&fcm_message).await
+    }
+
+    async fn send_value(&self, fcm_message: &serde_json::Value) -> Result<(), FcmError> {
         let token = self
             .authenticator
             .token(&["https://www.googleapis.com/auth/cloud-platform"])
             .await
             .map_err(|e| FcmError::Internal(format!("Failed to get OAuth token: {}", e)))?;
 
-        info!("OAuth token obtained, building FCM message");
-
         let url = format!(
             "https://fcm.googleapis.com/v1/projects/{}/messages:send",
             self.project_id
         );
 
-        let fcm_message = self.build_fcm_message(payload);
-
-        info!("FCM message built, sending to FCM API");
-
         let response = self
             .client
             .post(&url)
             .bearer_auth(token.token().unwrap_or_default())
-            .json(&fcm_message)
+            .json(fcm_message)
             .send()
             .await?;
 
@@ -229,7 +261,7 @@ impl FcmClient {
     /// Build FCM message with proper Android and APNS configuration
     fn build_fcm_message(&self, payload: PushPayload) -> serde_json::Value {
         let is_call = payload.data.sub_type.as_deref() == Some("calls");
-        info!(is_call = is_call, sub_type = ?payload.data.sub_type, "Building FCM message");
+        info!(is_call = is_call, "Building FCM message");
         build_fcm_message_payload(&payload.token, &payload.title, &payload.body, &payload.data)
     }
 }
@@ -411,5 +443,59 @@ mod payload_tests {
             uuid::Uuid::parse_str(call_uuid).is_ok(),
             "generated call_uuid must be a valid UUID"
         );
+    }
+
+    #[test]
+    fn native_fcm_payload_exact_shape_with_and_without_target_ref() {
+        let with_ref = build_native_fcm_message("fcm-device-token", Some("AbCdEf0123456789_-abcd"));
+        assert_eq!(
+            with_ref,
+            serde_json::json!({
+                "message": {
+                    "token": "fcm-device-token",
+                    "notification": {"title": "RustChat", "body": "New RustChat activity"},
+                    "data": {"target_ref": "AbCdEf0123456789_-abcd"},
+                    "android": {
+                        "priority": "high",
+                        "notification": {
+                            "sound": "default",
+                            "channel_id": "rustchat_generic",
+                            "visibility": "private"
+                        }
+                    }
+                }
+            })
+        );
+        let keys: std::collections::BTreeSet<_> = with_ref["message"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            keys,
+            ["token", "notification", "data", "android"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
+
+        let no_ref = build_native_fcm_message("fcm-device-token", None);
+        assert!(no_ref["message"].get("data").is_none());
+        assert_eq!(no_ref["message"]["notification"]["title"], "RustChat");
+        assert_eq!(
+            no_ref["message"]["notification"]["body"],
+            "New RustChat activity"
+        );
+        let msg_str = serde_json::to_string(&with_ref).unwrap();
+        for forbidden in [
+            "click_action",
+            "content-available",
+            "mutable-content",
+            "is_crt_enabled",
+            "badge",
+        ] {
+            assert!(!msg_str.contains(forbidden), "forbidden field {forbidden}");
+        }
     }
 }

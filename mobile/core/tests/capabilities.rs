@@ -18,6 +18,22 @@ fn capabilities_fail_closed_and_version_bound() {
     let oauth = ["oidc", "google_oauth", "office365_oauth"];
     assert!(oauth.iter().all(|k| c.feature_enabled(k)));
     assert!(!c.post_search_negotiated());
+    assert!(!c.native_push_profile_enabled());
+    assert!(!c.feature_enabled("NativePushProfile"));
+    let mut v: Value = serde_json::from_str(BASE).unwrap();
+    for (val, want) in [
+        (json!("true"), true),
+        (json!("false"), false),
+        (json!(true), false),
+        (json!("True"), false),
+        (Value::Null, false),
+    ] {
+        v["NativePushProfile"] = val;
+        assert_eq!(caps(&v).unwrap().native_push_profile_enabled(), want);
+        assert!(!caps(&v).unwrap().feature_enabled("NativePushProfile"));
+    }
+    v.as_object_mut().unwrap().remove("NativePushProfile");
+    assert!(!caps(&v).unwrap().native_push_profile_enabled());
     let mut v: Value = serde_json::from_str(BASE).unwrap();
     v.as_object_mut().unwrap().remove("OpenId");
     assert!(!caps(&v).unwrap().oidc_enabled());

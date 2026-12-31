@@ -475,6 +475,8 @@ struct AdvancedPinnedPostsView: View {
 
 struct AdvancedStatusNotificationsView: View {
     @ObservedObject var model: AdvancedMessagingModel
+    var pushCoordinator: PushRegistrationCoordinator? = nil
+    @Environment(\.openURL) private var openURL
     @State private var statusChoice = "online"
     @State private var pushChoice = "mention"
     @State private var emailChoice = false
@@ -511,6 +513,32 @@ struct AdvancedStatusNotificationsView: View {
                 Toggle("Desktop notifications", isOn: $desktopChoice).frame(minHeight: 44).accessibilityIdentifier("desktopNotifyToggle")
                 Text("Profile patches merge existing notify_props keys so untouched settings are preserved.").font(.caption2).foregroundStyle(.secondary)
             }
+            if let pushCoordinator = pushCoordinator {
+                Section("Notifications on this device") {
+                    Text(verbatim: pushCoordinator.state.label).font(.caption).accessibilityIdentifier("devicePushStateLabel")
+                    Toggle("Push enabled on this device", isOn: Binding(
+                        get: { pushCoordinator.optInEnabled },
+                        set: { on in Task { await pushCoordinator.setDevicePushEnabled(on) } }
+                    ))
+                    .accessibilityIdentifier("devicePushLocalToggle")
+                    if pushCoordinator.state == .permissionRequired {
+                        Button("Enable notifications") { Task { await pushCoordinator.enableFromUserAction() } }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityIdentifier("devicePushEnableButton")
+                    } else if pushCoordinator.state == .permissionDenied {
+                        Button("Open system Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("devicePushOpenSettingsButton")
+                    }
+                    Button("Refresh push status") { Task { await pushCoordinator.syncRegistration() } }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("devicePushRefreshButton")
+                    Text("Generic alerts only (no message previews). Remote APNs delivery requires a physical device; simulator tests use mocked registration.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
             Section {
                 Button("Save preferences") {
                     Task {
@@ -546,7 +574,7 @@ struct AdvancedFeatureSheetContent: View {
         case .threads: AdvancedThreadsListView(model: model, teamId: presentation.teamId)
         case .search: AdvancedSearchView(model: model, teamId: presentation.teamId)
         case .pinned: AdvancedPinnedPostsView(model: model, channelId: presentation.channelId)
-        case .status: AdvancedStatusNotificationsView(model: model)
+        case .status: AdvancedStatusNotificationsView(model: model, pushCoordinator: IOSPushBridge.shared.registrationCoordinator)
         }
     }
 }

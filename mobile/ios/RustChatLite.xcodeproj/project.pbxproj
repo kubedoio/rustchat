@@ -36,6 +36,11 @@
 		B10579000000000000000002 /* LiveAdvancedJourneyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20579000000000000000002 /* LiveAdvancedJourneyTests.swift */; };
 		A10580000000000000000001 /* LiteUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20580000000000000000001 /* LiteUITestSupport.swift */; };
 		C10000000000000000000001 /* LiteRootViewUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000001 /* LiteRootViewUITests.swift */; };
+		A10000000000000000000501 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000501 /* AppDelegate.swift */; };
+		A10000000000000000000502 /* IOSPushCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000502 /* IOSPushCoordinator.swift */; };
+		A10000000000000000000503 /* PushTargetRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000503 /* PushTargetRouter.swift */; };
+		B10000000000000000000505 /* IOSPushCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000505 /* IOSPushCoordinatorTests.swift */; };
+		B10000000000000000000506 /* PushTargetRouterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000506 /* PushTargetRouterTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -73,6 +78,12 @@
 		A20580000000000000000001 /* LiteUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteUITestSupport.swift; sourceTree = "<group>"; };
 		C20000000000000000000001 /* LiteRootViewUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteRootViewUITests.swift; sourceTree = "<group>"; };
 		C20000000000000000000002 /* RustChatLiteUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RustChatLiteUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000501 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		A20000000000000000000502 /* IOSPushCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPushCoordinator.swift; sourceTree = "<group>"; };
+		A20000000000000000000503 /* PushTargetRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushTargetRouter.swift; sourceTree = "<group>"; };
+		A20000000000000000000504 /* RustChatLite.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RustChatLite.entitlements; sourceTree = "<group>"; };
+		B20000000000000000000505 /* IOSPushCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPushCoordinatorTests.swift; sourceTree = "<group>"; };
+		B20000000000000000000506 /* PushTargetRouterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushTargetRouterTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -107,6 +118,10 @@
 				A20579000000000000000002 /* AdvancedMessagingModel.swift */,
 				A20579000000000000000003 /* AdvancedMessagingViews.swift */,
 				A20580000000000000000001 /* LiteUITestSupport.swift */,
+			A20000000000000000000501 /* AppDelegate.swift */,
+			A20000000000000000000502 /* IOSPushCoordinator.swift */,
+			A20000000000000000000503 /* PushTargetRouter.swift */,
+			A20000000000000000000504 /* RustChatLite.entitlements */,
 		); path = .; sourceTree = "<group>"; };
 		B40000000000000000000001 /* RustChatLiteTests */ = {isa = PBXGroup; children = (
 			B20000000000000000000001 /* NormalizeIdFfiTests.swift */,
@@ -123,6 +138,8 @@
 			B20000000000000000000048 /* LiteRootViewTests.swift */,
 				B20579000000000000000001 /* AdvancedMessagingTests.swift */,
 				B20579000000000000000002 /* LiveAdvancedJourneyTests.swift */,
+			B20000000000000000000505 /* IOSPushCoordinatorTests.swift */,
+			B20000000000000000000506 /* PushTargetRouterTests.swift */,
 		); path = RustChatLiteTests; sourceTree = "<group>"; };
 		C40000000000000000000001 /* RustChatLiteUITests */ = {isa = PBXGroup; children = (
 			C20000000000000000000001 /* LiteRootViewUITests.swift */,
@@ -190,6 +207,9 @@
 				A10579000000000000000002 /* AdvancedMessagingModel.swift in Sources */,
 				A10579000000000000000003 /* AdvancedMessagingViews.swift in Sources */,
 				A10580000000000000000001 /* LiteUITestSupport.swift in Sources */,
+			A10000000000000000000501 /* AppDelegate.swift in Sources */,
+			A10000000000000000000502 /* IOSPushCoordinator.swift in Sources */,
+			A10000000000000000000503 /* PushTargetRouter.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		B30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			B10000000000000000000001 /* NormalizeIdFfiTests.swift in Sources */,
@@ -206,6 +226,8 @@
 			B10000000000000000000048 /* LiteRootViewTests.swift in Sources */,
 				B10579000000000000000001 /* AdvancedMessagingTests.swift in Sources */,
 				B10579000000000000000002 /* LiveAdvancedJourneyTests.swift in Sources */,
+			B10000000000000000000505 /* IOSPushCoordinatorTests.swift in Sources */,
+			B10000000000000000000506 /* PushTargetRouterTests.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		C30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			C10000000000000000000001 /* LiteRootViewUITests.swift in Sources */,
@@ -215,7 +237,9 @@
 /* Begin XCBuildConfiguration section */
 		A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
 			SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+			APS_ENVIRONMENT = development;
 			CODE_SIGNING_ALLOWED = NO;
+			"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = RustChatLite.entitlements;
 			ENABLE_TESTABILITY = YES;
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = Info.plist;
@@ -229,7 +253,9 @@
 			SWIFT_VERSION = 5.0;
 		}; name = Debug; };
 		A80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			APS_ENVIRONMENT = production;
 			CODE_SIGNING_ALLOWED = NO;
+			"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = RustChatLite.entitlements;
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = Info.plist;
 			IPHONEOS_DEPLOYMENT_TARGET = 16.0;

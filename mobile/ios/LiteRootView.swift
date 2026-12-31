@@ -53,6 +53,14 @@ struct LiteRootView: View {
             default: messagesView
             }
         }
+        .sheet(item: $model.pushThreadRoute) { route in
+            if let adv = model.advanced {
+                NavigationView {
+                    AdvancedThreadDetailView(model: adv, route: route)
+                        .navigationTitle("Thread").navigationBarTitleDisplayMode(.inline)
+                }
+            }
+        }
     }
 
     @ViewBuilder private func mentionBadge(_ count: Int64, id: String = "mentionBadge") -> some View {
