@@ -217,23 +217,23 @@ class PresenceMentionTest {
             serverWs.get()!!.send("""{"seq":2,"event":"status_change","data":{"user_id":"$peer","status":"away"}}""")
             assertTrue("away ws status timeout", waitUntil(10_000) { st.presenceByUser[peer] == "away" })
             composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Away").fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNodeWithTag("presence-$ch").assertTextEquals("Away").assertContentDescriptionEquals("Presence: away")
+            composeRule.onNodeWithTag("presence-$ch", useUnmergedTree = true).assertTextEquals("Away").assertContentDescriptionEquals("Presence: away")
 
             val ws = serverWs.get()!!
             ws.send("""{"seq":3,"event":"status_change","data":{"user_id":"$peer","status":"dnd"}}""")
             assertTrue("dnd status timeout", waitUntil(10_000) { st.presenceByUser[peer] == "dnd" })
             composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Do not disturb").fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNodeWithTag("presence-$ch").assertTextEquals("Do not disturb").assertContentDescriptionEquals("Presence: dnd")
+            composeRule.onNodeWithTag("presence-$ch", useUnmergedTree = true).assertTextEquals("Do not disturb").assertContentDescriptionEquals("Presence: dnd")
 
             ws.send("""{"seq":4,"event":"post_unread","data":{"channel_id":"$ch","post_id":"$postId","msg_count":5,"mention_count":2}}""")
             assertTrue("post_unread timeout", waitUntil(10_000) { st.mentionsByChannel[ch] == 2 && st.unreadByChannel[ch] == 5 })
-            composeRule.onNodeWithTag("mention-$ch").assertTextEquals("@2").assertContentDescriptionEquals("2 mentions")
-            composeRule.onNodeWithTag("unread-$ch").assertTextEquals("(5)").assertContentDescriptionEquals("5 unread messages")
+            composeRule.onNodeWithTag("mention-$ch", useUnmergedTree = true).assertTextEquals("@2").assertContentDescriptionEquals("2 mentions")
+            composeRule.onNodeWithTag("unread-$ch", useUnmergedTree = true).assertTextEquals("5").assertContentDescriptionEquals("5 unread messages")
 
             ws.send("""{"seq":5,"event":"channel_viewed","data":{"channel_id":"$ch"}}""")
             assertTrue("channel_viewed timeout", waitUntil(10_000) { st.mentionsByChannel[ch] == null && st.unreadByChannel[ch] == null })
-            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("mention-$ch").fetchSemanticsNodes().isEmpty() }
-            composeRule.onNodeWithTag("mention-$ch").assertDoesNotExist()
+            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("mention-$ch", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+            composeRule.onNodeWithTag("mention-$ch", useUnmergedTree = true).assertDoesNotExist()
             assertTrue("initial HTTP status fetch expected", ft.statusBodies.isNotEmpty())
         } finally { server.close() }
     }
@@ -258,23 +258,23 @@ class PresenceMentionTest {
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("channel-row-$ch").fetchSemanticsNodes().isNotEmpty() && st.presenceByUser[peer] == "online" }
         Thread.sleep(600); composeRule.waitForIdle()
         composeRule.onNodeWithTag("team-mentions-badge").assertIsDisplayed().assertTextEquals("@3").assertContentDescriptionEquals("3 mentions in teams")
-        composeRule.onNodeWithTag("mention-$ch").assertIsDisplayed().assertTextEquals("@3").assertContentDescriptionEquals("3 mentions")
-        composeRule.onNodeWithTag("unread-$ch").assertIsDisplayed().assertTextEquals("(5)").assertContentDescriptionEquals("5 unread messages")
-        composeRule.onNodeWithTag("presence-$dmId").assertIsDisplayed().assertTextEquals("Online").assertContentDescriptionEquals("Presence: online")
+        composeRule.onNodeWithTag("mention-$ch", useUnmergedTree = true).assertIsDisplayed().assertTextEquals("@3").assertContentDescriptionEquals("3 mentions")
+        composeRule.onNodeWithTag("unread-$ch", useUnmergedTree = true).assertIsDisplayed().assertTextEquals("5").assertContentDescriptionEquals("5 unread messages")
+        composeRule.onNodeWithTag("presence-$dmId", useUnmergedTree = true).assertIsDisplayed().assertTextEquals("Online").assertContentDescriptionEquals("Presence: online")
         composeRule.onNodeWithTag("channel-row-$ch").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
-        composeRule.onNodeWithTag("logout-button").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        composeRule.onNodeWithTag("account-menu").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
         composeRule.onNodeWithText("Town <script>alert(1)</script>").assertIsDisplayed()
         assertTrue(ft.posts.any { it.first.endsWith("/api/v4/users/status/ids") })
 
         st.presenceByUser = mapOf(peer to "away\u0007\u001b[31m")
-        composeRule.onNodeWithTag("presence-$dmId").assertTextEquals("away[31m").assertContentDescriptionEquals("Presence: away[31m")
+        composeRule.onNodeWithTag("presence-$dmId", useUnmergedTree = true).assertTextEquals("away[31m").assertContentDescriptionEquals("Presence: away[31m")
         st.presenceByUser = mapOf(peer to "online")
 
         composeRule.onNodeWithTag("channel-row-$ch").performClick()
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("message-list").fetchSemanticsNodes().isNotEmpty() && st.messages.isNotEmpty() }
         assertNull(st.mentionsByChannel[ch])
-        composeRule.onNodeWithTag("mention-$ch").assertDoesNotExist()
-        composeRule.onNodeWithTag("sender-presence-${st.messages.first().id}").assertIsDisplayed().assertTextEquals("Online")
+        composeRule.onNodeWithTag("mention-$ch", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("sender-${st.messages.first().id}").assertIsDisplayed()
         composeRule.onNodeWithTag("back-button").assertHeightIsAtLeast(48.dp)
         composeRule.onNodeWithTag("back-button").performClick()
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("channel-row-$dmId").fetchSemanticsNodes().isNotEmpty() }
@@ -283,6 +283,9 @@ class PresenceMentionTest {
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("message-list").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithTag("header-presence").assertIsDisplayed().assertTextEquals("Online").assertContentDescriptionEquals("Presence: online")
 
+        composeRule.onNodeWithTag("back-button").performClick()
+        composeRule.waitUntil(5_000) { st.screen == "channels" }
+        composeRule.onNodeWithTag("account-menu").performClick()
         composeRule.onNodeWithTag("logout-button").performClick()
         composeRule.waitUntil(10_000) { st.screen == "login" && composeRule.onAllNodesWithTag("server-input").fetchSemanticsNodes().isNotEmpty() }
         assertTrue(st.presenceByUser.isEmpty()); assertTrue(st.mentionsByChannel.isEmpty()); assertEquals(0, st.teamMentionTotal)

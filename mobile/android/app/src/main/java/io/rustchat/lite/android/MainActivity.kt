@@ -111,30 +111,18 @@ private fun quickNavMod(tag: String, description: String): Modifier = Modifier
     .semantics(mergeDescendants = true) { this.testTag = tag; contentDescription = description }
 
 @Composable
-private fun AdvancedNavButtons(
-    teamId: String,
-    showPinned: Boolean,
-    onOpen: (String) -> Unit,
-) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-        Button(
-            onClick = { onOpen("threads") }, enabled = teamId.isNotBlank(),
-            modifier = quickNavMod("nav-threads", "Open followed threads"),
-        ) { Text("Threads") }
-        Button(
-            onClick = { onOpen("search") }, enabled = teamId.isNotBlank(),
-            modifier = quickNavMod("nav-search", "Open team search"),
-        ) { Text("Search") }
-        if (showPinned) {
-            Button(
-                onClick = { onOpen("pinned") },
-                modifier = quickNavMod("nav-pinned", "Open pinned messages"),
-            ) { Text("Pinned") }
+private fun ToolbarMenu(chat: Boolean, state: LiteAppState, open: (String) -> Unit, logout: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = quickNavMod("account-menu", if (chat) "Conversation options" else "Account")) {
+            Text(if (chat) "⋮" else state.username.take(1).uppercase().ifBlank { "☰" }, style = MaterialTheme.typography.titleLarge)
         }
-        Button(
-            onClick = { onOpen("notifications") },
-            modifier = quickNavMod("nav-notifications", "Open status and notification settings"),
-        ) { Text("Status & notifications") }
+        DropdownMenu(expanded, { expanded = false }) {
+            if (!chat) Text(state.username, Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
+            if (chat) DropdownMenuItem({ Text("Pinned messages") }, { expanded = false; open("pinned") }, Modifier.testTag("nav-pinned"))
+            DropdownMenuItem({ Text("Status & notifications") }, { expanded = false; open("notifications") }, Modifier.testTag("nav-notifications"))
+            if (!chat) DropdownMenuItem({ Text("Sign out") }, { expanded = false; logout() }, Modifier.testTag("logout-button"), enabled = !state.busy)
+        }
     }
 }
 
@@ -155,7 +143,8 @@ internal fun LiteRootApp(state: LiteAppState) {
     LaunchedEffect(state) { if (!restoredOnce) { restoredOnce = true; withContext(Dispatchers.IO) { state.tryRestore() } } }
     var loginUser by rememberSaveable { mutableStateOf("") }
     var loginPass by remember { mutableStateOf("") }
-    var composer by remember { mutableStateOf("") }
+    val homeScroll = rememberLazyListState()
+    var composer by remember(state.activeChannelId, state.advanced) { mutableStateOf("") }
     var advancedMode by remember(state) { mutableStateOf<String?>(null) }
     var advancedReturnMode by remember(state) { mutableStateOf<String?>(null) }
     var advancedTeamId by remember(state) { mutableStateOf("") }
@@ -232,6 +221,18 @@ internal fun LiteRootApp(state: LiteAppState) {
         }
     }
 
+    val openPanel: (String) -> Unit = {
+        adv?.clearErrorMessages()
+        advancedTeamId = activeTeamId
+        advancedReturnMode = null
+        advancedMode = it
+    }
+    BackHandler(enabled = advancedMode != null || state.screen == "messages") {
+        if (advancedMode != null) {
+            adv?.clearErrorMessages()
+            advancedMode = if (advancedMode == "thread") advancedReturnMode else null
+        } else runIo { state.backToChannels() }
+    }
     if (adv != null && advancedMode != null && state.screen != "login") {
         AdvancedPanelScreen(
             mode = advancedMode ?: "threads",
@@ -255,19 +256,17 @@ internal fun LiteRootApp(state: LiteAppState) {
             if (state.offline) Text("Offline — reconnecting", modifier = Modifier.testTag("channels-offline"))
             state.statusBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Channels — ${state.username}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text("RustChat", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 if (state.teamMentionTotal > 0) Text(
                     "@${state.teamMentionTotal}",
                     modifier = Modifier.testTag("team-mentions-badge").padding(horizontal = 4.dp).semantics { contentDescription = "${state.teamMentionTotal} mentions in teams" },
                 )
-                Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod().testTag("logout-button")) { Text("Sign out") }
+                TextButton({ openPanel("search") }, Modifier.testTag("nav-search"), enabled = activeTeamId.isNotBlank()) { Text("Search") }
+                ToolbarMenu(false, state, openPanel) { runIo { state.logout() } }
             }
-            AdvancedNavButtons(teamId = activeTeamId, showPinned = false, onOpen = { mode ->
-                adv?.clearErrorMessages()
-                advancedTeamId = activeTeamId; advancedReturnMode = null; advancedMode = mode
-            })
+            TextButton({ openPanel("threads") }, Modifier.fillMaxWidth().testTag("nav-threads"), enabled = activeTeamId.isNotBlank()) { Text("Threads", Modifier.weight(1f)); Text("›") }
             ChannelListScreen(
-                channels = state.channels, unreadByChannel = state.unreadByChannel,
+                listState = homeScroll, channels = state.channels, unreadByChannel = state.unreadByChannel,
                 onSelect = { ch -> runIo { state.openChannel(ch) } }, modifier = Modifier.weight(1f),
                 mentionsByChannel = state.mentionsByChannel, presenceByUser = state.presenceByUser, selfUserId = state.currentUserId,
             )
@@ -284,16 +283,16 @@ internal fun LiteRootApp(state: LiteAppState) {
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { runIo { state.backToChannels() } }, modifier = touchMod().testTag("back-button")) { Text("Back") }
+                IconButton({ runIo { state.backToChannels() } }, quickNavMod("back-button", "Back")) { Text("←", style = MaterialTheme.typography.titleLarge) }
                 Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                    Text(state.activeChannelName, style = MaterialTheme.typography.titleMedium)
+                    Text(state.activeChannelName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     val peerStatus = state.activeDmPeerId?.let { state.presenceByUser[it] }
                     if (peerStatus != null) Text(
                         presenceLabel(peerStatus), style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.testTag("header-presence").semantics { contentDescription = presenceDescription(peerStatus) },
                     )
                 }
-                Button(onClick = { runIo { state.logout() } }, enabled = !state.busy, modifier = touchMod().testTag("logout-button")) { Text("Sign out") }
+                ToolbarMenu(true, state, openPanel) {}
             }
             val activeChannel = state.channels.firstOrNull { it.id == state.activeChannelId }
             MessagesScreen(
@@ -312,21 +311,16 @@ internal fun LiteRootApp(state: LiteAppState) {
                 onLoadOlder = { runIo { state.loadOlder() } }, onRetry = { runIo { state.retry(it) } },
                 onEdit = { m, t -> runIo { state.edit(m, t) } }, onDelete = { runIo { state.delete(it) } },
                 modifier = Modifier.weight(1f), selfUserId = state.currentUserId,
-                presenceByUser = state.presenceByUser,
                 sendEnabled = (composer.isNotBlank() || adv?.readyAttachmentIds?.isNotEmpty() == true) && composer.length <= 4000,
-                topContent = {
-                    if (adv != null) {
-                        AdvancedNavButtons(teamId = activeTeamId, showPinned = true, onOpen = { mode ->
-                            adv.clearErrorMessages()
-                            advancedTeamId = activeTeamId; advancedReturnMode = null; advancedMode = mode
-                        })
-                    }
+                senderNames = remember(state.channels, state.currentUserId) {
+                    state.channels.mapNotNull { ch -> dmPeerUserId(ch, state.currentUserId)?.let { it to displayText(ch.displayName) } }.toMap()
                 },
-                messageFooter = { item ->
+                attach = { if (adv != null && activeChannel != null) AttachmentComposerControls(adv, activeChannel.id, pickerOnly = true) },
+                messageFooter = { item, expanded, dismiss, ownActions ->
                     if (adv != null) {
                         AdvancedMessageActions(
                             controller = adv,
-                            postId = item.id,
+                            postId = item.id, expanded = expanded, dismiss = dismiss, ownActions = ownActions,
                             rootId = item.rootId,
                             fileIds = item.fileIds,
                             teamId = activeChannel?.teamId ?: activeTeamId,
@@ -340,7 +334,11 @@ internal fun LiteRootApp(state: LiteAppState) {
                     }
                 },
                 bottomContent = {
-                    if (adv != null && activeChannel != null) AttachmentComposerControls(adv, activeChannel.id)
+                    if (adv != null && activeChannel != null && adv.attachments.isNotEmpty()) {
+                        Column(Modifier.heightIn(max = 132.dp).verticalScroll(rememberScrollState())) {
+                            AttachmentComposerControls(adv, activeChannel.id, itemsOnly = true)
+                        }
+                    }
                 },
             )
         }
