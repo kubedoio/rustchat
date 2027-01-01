@@ -478,7 +478,7 @@ internal class AdvancedMessagingController(
         return searchTeam(teamId, q, nextPage, pp, expectedPageFrom = nextPage - 1)
     }
 
-    fun loadReactionsForVisiblePosts(postIds: Collection<String>): Map<String, List<ReactionRecord>> {
+    fun loadReactionsForVisiblePosts(postIds: Collection<String>, background: Boolean = false): Map<String, List<ReactionRecord>> {
         val bounded = postIds.take(MAX_VISIBLE_REACTION_POSTS).mapNotNull { runCatching { normalizeId(it) }.getOrNull() }
         if (bounded.isEmpty()) return emptyMap()
         val g = generation
@@ -490,7 +490,7 @@ internal class AdvancedMessagingController(
                 if (isUnsupportedApiError(res.status.toLong(), res.header("x-mm-compat"))) {
                     if (isCurrent(g)) {
                         unsupportedFeatures = unsupportedFeatures + "reactions"
-                        errorMessage = "Reactions are unavailable on this server."
+                        if (!background) errorMessage = "Reactions are unavailable on this server."
                     }
                     return emptyMap()
                 }
@@ -498,7 +498,7 @@ internal class AdvancedMessagingController(
                 collected[pid] = parseReactionList(res.body)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                if (isCurrent(g)) {
+                if (!background && isCurrent(g)) {
                     errorMessage = messageFor(t, "Reactions could not be loaded.")
                 }
                 if (t is AdvancedHttpException && t.status == 403) return emptyMap()
@@ -736,7 +736,7 @@ internal class AdvancedMessagingController(
             displayName = validated?.filename ?: safeDisplay,
             sizeBytes = sizeBytes.coerceAtLeast(0),
             error = error,
-            source = if (validated != null) UploadStreamSource(validated.filename, sizeBytes, openStream) else null,
+            source = if (error == null && validated != null) UploadStreamSource(validated.filename, sizeBytes, openStream) else null,
         )
         attachments = attachments + item
         return id
@@ -754,6 +754,15 @@ internal class AdvancedMessagingController(
         val item = attachments.firstOrNull { it.id == itemId } ?: return null
         if (item.error != null && item.fileId == null && item.source == null) return null
         if (item.uploading || item.fileId != null) return null
+        if (item.error != null) {
+            val others = attachments.filter { it.id != itemId && it.error == null }
+            if (others.size >= MAX_ATTACHMENT_ITEMS || runCatching {
+                    validateUploadBatchBytes(others.sumOf { it.sizeBytes } + item.sizeBytes)
+                }.isFailure) {
+                attachments = attachments.map { if (it.id == itemId) it.copy(error = "Remove another attachment before retrying.") else it }
+                return null
+            }
+        }
         if (!canUploadFiles()) {
             attachments = attachments.map { if (it.id == itemId) it.copy(error = "File upload is disabled on this server.") else it }
             return null

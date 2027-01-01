@@ -182,12 +182,15 @@ class CombinedG2G3UiTest {
         composeRule.waitUntil(20_000) { composeRule.onAllNodesWithTag("channel-row-$ch").fetchSemanticsNodes().isNotEmpty() }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("channel-row-$ch").assertIsDisplayed().performClick()
-        composeRule.waitUntil(20_000) { st.screen == "messages" && composeRule.onAllNodesWithTag("advanced-react-toggle-$postId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.waitUntil(20_000) { st.screen == "messages" && composeRule.onAllNodesWithTag("actions-$postId").fetchSemanticsNodes().isNotEmpty() }
         composeRule.waitForIdle()
 
-        for (tag in listOf("sender-presence-$postId", "advanced-thread-open-$postId", "advanced-react-toggle-$postId", "advanced-pin-$postId", "advanced-download-$fileId", "advanced-attach-button", "nav-pinned", "composer-input", "send-button", "back-button")) {
+        for (tag in listOf("sender-presence-$postId", "actions-$postId", "advanced-download-$fileId", "advanced-attach-button", "nav-pinned", "composer-input", "send-button", "back-button")) {
             assertSingle(tag)
         }
+        composeRule.onNodeWithTag("actions-$postId").performClick()
+        for (tag in listOf("advanced-thread-open-$postId", "advanced-react-toggle-$postId", "advanced-pin-$postId")) assertSingle(tag)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         composeRule.onNodeWithTag("sender-presence-$postId").assertTextEquals("Online").assertContentDescriptionEquals("Presence: online")
 
         composeRule.waitForIdle()

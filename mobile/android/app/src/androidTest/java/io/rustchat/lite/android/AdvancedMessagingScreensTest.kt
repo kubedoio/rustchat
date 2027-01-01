@@ -236,26 +236,31 @@ class AdvancedMessagingScreensTest {
         composeRule.onNodeWithTag("advanced-mark-read").performClick()
         composeRule.onNodeWithTag("advanced-mark-read").assertIsEnabled()
 
+        composeRule.onNodeWithTag("actions-$replyId").performClick()
         val replyOpenTag = "advanced-thread-open-$replyId"
         composeRule.onNodeWithTag(replyOpenTag).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
         assertEquals(rootId to teamId, lastOpenThread)
 
+        composeRule.onNodeWithTag("actions-$replyId").performClick()
         val reactToggle = "advanced-react-toggle-$replyId"
         composeRule.onNodeWithTag(reactToggle).assertHeightIsAtLeast(48.dp).performClick()
         composeRule.onNodeWithTag("advanced-pick-thumbsup-$replyId").assertIsDisplayed()
         assertTouch("advanced-pick-thumbsup-$replyId")
         composeRule.onNodeWithTag("advanced-pick-thumbsup-$replyId").performClick()
         composeRule.waitUntil(5_000) { h.controller.reactionsByPost[replyId]?.isNotEmpty() == true }
-        composeRule.onNodeWithText("thumbsup 1").assertIsDisplayed()
+        composeRule.onNodeWithText("👍 1").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Toggle reaction thumbsup, 1 reactions, you reacted").assertIsDisplayed()
         // Unreact via chip -> DELETE path and chip disappears.
         composeRule.onNodeWithTag("advanced-reaction-chip-$replyId-thumbsup").performClick()
         composeRule.waitUntil(5_000) { h.controller.reactionsByPost[replyId].isNullOrEmpty() }
-        composeRule.onNodeWithText("thumbsup 1").assertDoesNotExist()
+        composeRule.onNodeWithText("👍 1").assertDoesNotExist()
 
+        composeRule.onNodeWithTag("actions-$replyId").performClick()
         composeRule.onNodeWithTag("advanced-pin-$replyId").assertIsDisplayed().performClick()
         composeRule.waitUntil(5_000) { h.controller.activeThreadReplies.firstOrNull { it.id == replyId }?.isPinned == true }
+        composeRule.onNodeWithTag("actions-$replyId").performClick()
         composeRule.onNodeWithContentDescription("Unpin post").assertIsDisplayed()
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
 
         composeRule.onNodeWithTag("advanced-reply-input").assertHeightIsAtLeast(48.dp)
         composeRule.onNodeWithContentDescription("Thread reply input").assertIsDisplayed()
@@ -364,8 +369,8 @@ class AdvancedMessagingScreensTest {
         }
         composeRule.waitUntil(5_000) { h.controller.fileInfosById.size >= 3 }
         composeRule.onNodeWithTag("advanced-policy-$pdfId").assertIsDisplayed().performScrollTo()
-        composeRule.onNodeWithText("Download-only file type — inline rendering disabled.").assertIsDisplayed()
-        composeRule.onNodeWithText("Plain-text attachment — metadata only inline; use Download to read.").assertIsDisplayed()
+        composeRule.onNodeWithText("Download to view this file.").assertIsDisplayed()
+        composeRule.onNodeWithText("Download to read this text.").assertIsDisplayed()
         composeRule.onNodeWithTag("advanced-preview-$pdfId").assertDoesNotExist()
         composeRule.onNodeWithTag("advanced-preview-$txtId").assertDoesNotExist()
         composeRule.waitUntil(5_000) { h.controller.downloadsByFileId[pngId]?.previewBitmap != null }
@@ -398,6 +403,8 @@ class AdvancedMessagingScreensTest {
         assertTrue(h.controller.attachments.first { it.id == goodItem }.cancelled)
         composeRule.onNodeWithText("Upload cancelled.").assertIsDisplayed()
 
+        composeRule.onNodeWithTag("advanced-upload-progress-$goodItem").assertDoesNotExist()
+        composeRule.onNodeWithTag("advanced-upload-start-$goodItem").performScrollTo().assertIsEnabled()
         // Also verify real upload response populates ready chip.
         val item2 = h.controller.stageAttachment("second.txt", validBytes.size.toLong()) { java.io.ByteArrayInputStream(validBytes) }
         h.stub.uploadGate = null
