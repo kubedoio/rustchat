@@ -23,7 +23,7 @@ class MessagingControllerTest {
         var putResult: HttpResult = HttpResult(200, emptyList(), ByteArray(0))
         val gets = mutableListOf<String>(); val posts = mutableListOf<Pair<String, JSONObject>>(); var deleted: String? = null
         override fun get(url: String, token: String?): HttpResult { gets.add(url); return getFn(url) }
-        override fun post(url: String, token: String?, body: ByteArray): HttpResult { posts.add(url to JSONObject(String(body))); return postFn(url, body) }
+        override fun post(url: String, token: String?, body: ByteArray): HttpResult { if (!url.endsWith("/users/ids")) posts.add(url to JSONObject(String(body))); return postFn(url, body) }
         override fun put(url: String, token: String?, body: ByteArray) = putResult
         override fun delete(url: String, token: String?): HttpResult { deleted = url; return HttpResult(200, emptyList(), "{}".toByteArray()) }
     }
@@ -37,6 +37,21 @@ class MessagingControllerTest {
     private fun ok(body: ByteArray) = HttpResult(200, emptyList(), body)
     private fun expectErr(kind: String, block: () -> Unit) {
         try { block(); fail("expected MessagingException $kind") } catch (e: MessagingException) { assertEquals(kind, e.kind) }
+    }
+
+    @Test fun unnamedDirectMessagesUseOnlyTheRequestedPeer() {
+        val peer = id()
+        val fake = FakeTransport()
+        fake.getFn = { ok("""[{"id":"$ch","team_id":"","type":"D","display_name":"Direct Message","name":"${user}__${peer}","header":"","purpose":"","last_post_at":6}]""".toByteArray()) }
+        fake.postFn = { url, body ->
+            assertTrue(url.endsWith("/users/ids"))
+            assertEquals(JSONArray(listOf(peer)).toString(), String(body))
+            ok("""[{"id":"$peer","username":"Alice"}]""".toByteArray())
+        }
+        val controller = MessagingController("https://example.test", { "jwt" }, fake, selfUserId = user)
+        assertEquals("Alice", controller.listChannels().single().displayName)
+        fake.postFn = { _, _ -> throw SocketTimeoutException() }
+        assertEquals("Direct message · ${ch.takeLast(5)}", controller.listChannels().single().displayName)
     }
 
     @Test fun channelsUnreadAndMissingToken() {

@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.performScrollTo
@@ -313,10 +314,10 @@ class AdvancedMessagingScreensTest {
         }
         composeRule.waitUntil(5_000) { h.controller.currentStatus == "online" }
         assertTouch("advanced-status-away")
-        composeRule.onNodeWithContentDescription("Set status away").assertIsDisplayed()
+        composeRule.onNodeWithText("Away").assertIsDisplayed()
         composeRule.onNodeWithTag("advanced-status-away").performClick()
         composeRule.waitUntil(5_000) { h.controller.currentStatus == "away" }
-        composeRule.onNodeWithText("Current status: away").assertIsDisplayed()
+        composeRule.onNodeWithTag("advanced-status-away").assertIsSelected()
 
         composeRule.onNodeWithTag("advanced-push-mention").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         composeRule.waitUntil(5_000) { h.controller.pushPreference == "mention" }

@@ -16,7 +16,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.material3.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -82,7 +85,7 @@ internal fun AdvancedPanelScreen(
     LaunchedEffect(controller, mode) { controller.clearErrorMessages() }
     Column(modifier = modifier.fillMaxSize().testTag("advanced-panel")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onBack, modifier = actionMod("advanced-back", "Back from advanced messaging")) { Text("Back") }
+            TextButton(onClick = onBack, modifier = actionMod("advanced-back", "Back from advanced messaging")) { Text("Back") }
             Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium)
         }
         controller.permissionMessage?.let {
@@ -314,6 +317,31 @@ private fun PinnedPostsContent(
 }
 
 @Composable
+private fun PreferenceChoices(title: String, tag: String, current: String?, options: List<String>, select: (String) -> Unit) {
+    Text(title, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    Column(Modifier.selectableGroup()) {
+        for (value in options) {
+            val label = when (value) {
+                "all" -> "All messages"
+                "mention" -> "Mentions only"
+                "none" -> "None"
+                "default" -> "Use default"
+                "true" -> "On"
+                "false" -> "Off"
+                else -> presenceLabel(value)
+            }
+            Row(Modifier.fillMaxWidth().testTag("advanced-$tag-$value")
+                .semantics { contentDescription = "$title, $label" }
+                .selectable(current == value, role = Role.RadioButton, onClick = { select(value) })
+                .heightIn(min = 48.dp).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(current == value, onClick = null)
+                Text(label, Modifier.padding(horizontal = 12.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun NotificationSettingsContent(controller: AdvancedMessagingController, pushCoordinator: PushCoordinator? = null) {
     val runAdv = rememberAdvRunner()
     val context = LocalContext.current
@@ -329,50 +357,22 @@ private fun NotificationSettingsContent(controller: AdvancedMessagingController,
     }
     controller.notificationError?.let { Text(displayText(it), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("advanced-notification-error")) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        Text("Current status: ${controller.currentStatus ?: "unknown"}", modifier = Modifier.testTag("advanced-current-status"))
         if (controller.canUseStatuses()) {
-            Text("User status")
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                for (s in listOf("online", "away", "dnd", "offline")) {
-                    Button(onClick = { runAdv { controller.updateStatus(s) } }, modifier = actionMod("advanced-status-$s", "Set status $s")) { Text(s) }
-                }
+            PreferenceChoices("Your status", "status", controller.currentStatus, listOf("online", "away", "dnd", "offline")) {
+                runAdv { controller.updateStatus(it) }
             }
-        } else {
-            Text("Status updates are unavailable on this server.", modifier = Modifier.testTag("advanced-status-unavailable"))
-        }
+        } else Text("Status updates are unavailable on this server.", Modifier.testTag("advanced-status-unavailable"))
         if ("preferences" !in controller.unsupportedFeatures) {
-            Text("Push preference (user preferences): ${controller.pushPreference}", modifier = Modifier.testTag("advanced-push-current"))
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                for (v in listOf("all", "mention", "none")) {
-                    Button(onClick = { runAdv { controller.updatePushPreference(v) } }, modifier = actionMod("advanced-push-$v", "Set push preference $v")) { Text("Push $v") }
-                }
-            }
-            Text("Profile notification defaults (merged with existing profile notify_props)", style = MaterialTheme.typography.titleSmall)
-            Text("Profile push: current profile keys are preserved on save")
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                for (v in listOf("all", "mention", "none")) {
-                    Button(onClick = { runAdv { controller.updateProfileNotifyProps(push = v) } }, modifier = actionMod("advanced-profile-push-$v", "Set profile notify push $v")) { Text("Profile push $v") }
-                }
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                for (v in listOf("true", "false")) {
-                    Button(onClick = { runAdv { controller.updateProfileNotifyProps(email = v) } }, modifier = actionMod("advanced-profile-email-$v", "Set profile email notifications $v")) { Text("Email $v") }
-                }
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                for (v in listOf("default", "all", "mention", "none")) {
-                    Button(onClick = { runAdv { controller.updateProfileNotifyProps(desktop = v) } }, modifier = actionMod("advanced-profile-desktop-$v", "Set profile desktop notifications $v")) { Text("Desktop $v") }
-                }
-            }
-        } else {
-            Text("Notification preferences are unavailable on this server.", modifier = Modifier.testTag("advanced-preferences-unavailable"))
-        }
-        Text("Native push status: ${push.stateLabel}", modifier = Modifier.testTag("push-status"))
-        Text(
-            "Push requires Google Play Services, Firebase configuration, and server native push support. " +
-                "Without push, messages sync over the foreground connection while the app is open; there is no background polling.",
-        )
-        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            val defaults = org.json.JSONObject(controller.notifyPropsJson)
+            val levels = listOf("all", "mention", "none")
+            PreferenceChoices("Notify me about", "push", controller.pushPreference, levels) { runAdv { controller.updatePushPreference(it) } }
+            PreferenceChoices("Account push default", "profile-push", defaults.optString("push"), levels) { runAdv { controller.updateProfileNotifyProps(push = it) } }
+            PreferenceChoices("Email notifications", "profile-email", defaults.optString("email"), listOf("true", "false")) { runAdv { controller.updateProfileNotifyProps(email = it) } }
+            PreferenceChoices("Desktop notifications", "profile-desktop", defaults.optString("desktop"), listOf("default") + levels) { runAdv { controller.updateProfileNotifyProps(desktop = it) } }
+        } else Text("Notification preferences are unavailable on this server.", Modifier.testTag("advanced-preferences-unavailable"))
+        Text("On this device · ${push.stateLabel}", Modifier.testTag("push-status"), style = MaterialTheme.typography.titleMedium)
+        if (!push.isEnabledForCurrentSession()) Text("Open the app to receive messages while push is off.")
+        Column {
             Button(
                 onClick = {
                     val enabling = !push.isEnabledForCurrentSession()
@@ -388,7 +388,7 @@ private fun NotificationSettingsContent(controller: AdvancedMessagingController,
             OutlinedButton(
                 onClick = { runAdv { push.syncRegistration() } },
                 modifier = actionMod("push-sync", "Check and register native push"),
-            ) { Text("Sync push") }
+            ) { Text("Check connection") }
             OutlinedButton(
                 onClick = {
                     val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -396,7 +396,7 @@ private fun NotificationSettingsContent(controller: AdvancedMessagingController,
                     runCatching { context.startActivity(intent) }
                 },
                 modifier = actionMod("push-open-settings", "Open system notification settings"),
-            ) { Text("Notification settings") }
+            ) { Text("Android notification settings") }
         }
     }
 }
