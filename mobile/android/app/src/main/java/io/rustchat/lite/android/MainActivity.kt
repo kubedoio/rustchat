@@ -1,5 +1,13 @@
 package io.rustchat.lite.android
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -51,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private var appState: LiteAppState? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val state = LiteAppState(applicationContext)
         state.sessionEndingListener = { old ->
             runCatching { LitePushRuntime.get(applicationContext).onSessionEnding(old) }
@@ -59,9 +68,11 @@ class MainActivity : ComponentActivity() {
         appState = state
         handlePushIntent(intent, state)
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    LiteRootApp(state)
+            val dark = androidx.compose.foundation.isSystemInDarkTheme()
+            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF91CEFF), surface = Color(0xFF111820))
+                else lightColorScheme(primary = Color(0xFF095F98), surface = Color.White, onSurface = Color(0xFF152331))) {
+                Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { padding ->
+                    Box(Modifier.padding(padding).consumeWindowInsets(padding)) { LiteRootApp(state) }
                 }
             }
         }
@@ -140,7 +151,7 @@ internal fun LiteRootApp(state: LiteAppState) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val runIo: (suspend () -> Unit) -> Unit = { work -> scope.launch { withContext(Dispatchers.IO) { work() } } }
-    var restoredOnce by remember(state) { mutableStateOf(false) }
+    var restoredOnce by remember(state) { mutableStateOf(state.screen != "login") }
     LaunchedEffect(state) { if (!restoredOnce) { restoredOnce = true; withContext(Dispatchers.IO) { state.tryRestore() } } }
     var loginUser by rememberSaveable { mutableStateOf("") }
     var loginPass by remember { mutableStateOf("") }
@@ -334,7 +345,7 @@ internal fun LiteRootApp(state: LiteAppState) {
             )
         }
         else -> Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center,
         ) {
             Text("RustChat Lite", style = MaterialTheme.typography.headlineMedium)
             Spacer(modifier = Modifier.height(16.dp))

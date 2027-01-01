@@ -47,7 +47,33 @@ internal class MessagingController(
     fun listChannels(): List<ChannelRecord> {
         val res = transport.get("$base/api/v4/users/me/channels", token()); checkOk(res)
         val list = try { parseChannelList(res.body) } catch (_: FfiException) { throw MessagingException("malformed_response", "invalid channel list") }
-        synchronized(lock) { list.forEach { channelInfo[it.id] = it }; lastError = null }; return list.toList()
+        val peers = list.filter { it.channelType == "D" && it.displayName.trim() in setOf("", "Direct Message") }
+            .mapNotNull { dmPeerUserId(it, selfUserId) }.distinct().take(100)
+        val names = mutableMapOf<String, String>()
+        if (peers.isNotEmpty()) {
+            try {
+                val users = transport.post("$base/api/v4/users/ids", token(), JSONArray(peers).toString().toByteArray())
+                if (users.status == 200) {
+                    val rows = JSONArray(users.body.decodeToString())
+                    for (i in 0 until minOf(rows.length(), peers.size)) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val id = runCatching { canon(row.getString("id")) }.getOrNull() ?: continue
+                        val name = displayText(row.optString("username")).trim().take(64)
+                        if (id in peers && name.isNotEmpty()) names[id] = name
+                    }
+                }
+            } catch (_: IOException) {
+                // Optional directory lookup. Keep conversations accessible offline.
+            } catch (_: org.json.JSONException) {
+                // A server without directory support may return a different shape.
+            }
+        }
+        val labeled = list.map { ch ->
+            if (ch.channelType != "D" || ch.displayName.trim() !in setOf("", "Direct Message")) ch
+            else ch.copy(displayName = dmPeerUserId(ch, selfUserId)?.let(names::get) ?: "Direct message · ${ch.id.takeLast(5)}")
+        }
+        synchronized(lock) { labeled.forEach { channelInfo[it.id] = it }; lastError = null }
+        return labeled
     }
     fun snapshotChannels(): List<ChannelRecord> = synchronized(lock) { channelInfo.values.toList() }
     fun loadChannelPage(channelId: String, beforeId: String? = null, perPage: Int = 60): List<MessageItem> {
