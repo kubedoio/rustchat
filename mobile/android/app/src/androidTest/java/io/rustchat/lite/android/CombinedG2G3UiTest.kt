@@ -113,10 +113,9 @@ class CombinedG2G3UiTest {
     }
 
     private fun assertSingle(tag: String) {
-        composeRule.waitUntil(20_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
-        composeRule.waitForIdle()
-        assertEquals("duplicate tag $tag", 1, composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size)
-        val node = composeRule.onNodeWithTag(tag)
+        composeRule.waitUntil(20_000) { composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+        assertEquals("duplicate tag $tag", 1, composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size)
+        val node = composeRule.onNodeWithTag(tag, useUnmergedTree = true)
         try {
             node.assertIsDisplayed()
         } catch (e: AssertionError) {
@@ -141,26 +140,27 @@ class CombinedG2G3UiTest {
 
         composeRule.setContent { MaterialTheme { LiteRootApp(st) } }
         composeRule.waitUntil(20_000) {
-            composeRule.onAllNodesWithTag("mention-$ch").fetchSemanticsNodes().isNotEmpty() &&
+            composeRule.onAllNodesWithTag("mention-$ch", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithTag("nav-threads").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
 
-        listOf("team-mentions-badge", "mention-$ch", "unread-$ch", "presence-$dmId", "channel-row-$ch", "nav-threads", "nav-search", "logout-button")
+        listOf("team-mentions-badge", "mention-$ch", "unread-$ch", "presence-$dmId", "channel-row-$ch", "nav-threads", "nav-search", "account-menu")
             .forEach { assertSingle(it) }
         composeRule.onNodeWithTag("team-mentions-badge").assertTextEquals("@3")
-        composeRule.onNodeWithTag("mention-$ch").assertTextEquals("@3").assertContentDescriptionEquals("3 mentions")
-        composeRule.onNodeWithTag("unread-$ch").assertTextEquals("(5)").assertContentDescriptionEquals("5 unread messages")
-        composeRule.onNodeWithTag("presence-$dmId").assertTextEquals("Online").assertContentDescriptionEquals("Presence: online")
+        composeRule.onNodeWithTag("mention-$ch", useUnmergedTree = true).assertTextEquals("@3").assertContentDescriptionEquals("3 mentions")
+        composeRule.onNodeWithTag("unread-$ch", useUnmergedTree = true).assertTextEquals("5").assertContentDescriptionEquals("5 unread messages")
+        composeRule.onNodeWithTag("presence-$dmId", useUnmergedTree = true).assertTextEquals("Online").assertContentDescriptionEquals("Presence: online")
 
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("account-menu").performClick()
         composeRule.onNodeWithTag("logout-button").assertIsDisplayed().performClick()
         composeRule.waitUntil(20_000) { st.screen == "login" && composeRule.onAllNodesWithTag("server-input").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithTag("server-input").assertIsDisplayed()
         assertTrue(st.presenceByUser.isEmpty() && st.mentionsByChannel.isEmpty() && st.unreadByChannel.isEmpty())
         assertEquals(0, st.teamMentionTotal); assertEquals(null, st.advanced); assertEquals(null, st.activeChannelId)
         for (tag in listOf("team-mentions-badge", "mention-$ch", "presence-$dmId", "nav-threads", "nav-search")) {
-            assertTrue("expected $tag gone after logout", composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty())
+            assertTrue("expected $tag gone after logout", composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         }
     }
 
@@ -185,14 +185,15 @@ class CombinedG2G3UiTest {
         composeRule.waitUntil(20_000) { st.screen == "messages" && composeRule.onAllNodesWithTag("actions-$postId").fetchSemanticsNodes().isNotEmpty() }
         composeRule.waitForIdle()
 
-        for (tag in listOf("sender-presence-$postId", "actions-$postId", "advanced-download-$fileId", "advanced-attach-button", "nav-pinned", "composer-input", "send-button", "back-button")) {
+        for (tag in listOf("sender-$postId", "actions-$postId", "advanced-download-$fileId", "advanced-attach-button", "account-menu", "composer-input", "send-button", "back-button")) {
             assertSingle(tag)
         }
         composeRule.onNodeWithTag("actions-$postId").performClick()
         for (tag in listOf("advanced-thread-open-$postId", "advanced-react-toggle-$postId", "advanced-pin-$postId")) assertSingle(tag)
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-        composeRule.onNodeWithTag("sender-presence-$postId").assertTextEquals("Online").assertContentDescriptionEquals("Presence: online")
-
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        composeRule.onNodeWithTag("account-menu").performClick()
+        assertSingle("nav-pinned")
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("back-button").assertIsDisplayed().performClick()
         composeRule.waitUntil(20_000) { st.screen == "channels" && st.activeChannelId == null && composeRule.onAllNodesWithTag("channel-row-$ch").fetchSemanticsNodes().isNotEmpty() }

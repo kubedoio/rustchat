@@ -120,7 +120,7 @@ class MessagingScreensTest {
         }
         composeRule.onNodeWithContentDescription("Channel Town Square").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Channel dm-bob").assertIsDisplayed()
-        composeRule.onNodeWithText("(4)").assertIsDisplayed()
+        composeRule.onNodeWithText("4", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("channel-row-$dId").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
         assertEquals(dId, selected)
     }
