@@ -209,9 +209,12 @@ private fun ThreadDetailContent(
                 }
             }
         }
-        AttachmentComposerControls(controller, root.channelId)
+        if (controller.attachments.isNotEmpty()) Column(Modifier.heightIn(max = 132.dp).verticalScroll(rememberScrollState())) {
+            AttachmentComposerControls(controller, root.channelId, itemsOnly = true)
+        }
         controller.replyError?.let { Text(displayText(it), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("advanced-reply-error")) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            AttachmentComposerControls(controller, root.channelId, pickerOnly = true)
             OutlinedTextField(
                 value = controller.replyDraft,
                 onValueChange = { controller.updateReplyDraft(it) },
@@ -220,11 +223,11 @@ private fun ThreadDetailContent(
                 modifier = Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .testTag("advanced-reply-input").semantics { contentDescription = "Thread reply input" },
             )
-            Button(
+            FilledIconButton(
                 onClick = { runAdv { controller.replyToActiveThread(controller.replyDraft, controller.readyAttachmentIds) } },
                 enabled = (controller.replyDraft.isNotBlank() || controller.readyAttachmentIds.isNotEmpty()) && !controller.replySending && root.rootId.isEmpty(),
                 modifier = actionMod("advanced-reply-send", "Send thread reply"),
-            ) { Text(if (controller.replySending) "Sending…" else "Reply") }
+            ) { Text(if (controller.replySending) "…" else "➤") }
         }
     }
     }
@@ -402,6 +405,7 @@ private fun NotificationSettingsContent(controller: AdvancedMessagingController,
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 internal fun AdvancedMessageActions(
     controller: AdvancedMessagingController,
     postId: String,
@@ -411,53 +415,65 @@ internal fun AdvancedMessageActions(
     isPinned: Boolean,
     onOpenThread: (String, String) -> Unit,
     onPinChanged: (uniffi.rustchat_lite_ffi.PostRecord) -> Unit = {},
+    expanded: Boolean? = null,
+    dismiss: () -> Unit = {},
+    ownActions: @Composable () -> Unit = {},
 ) {
     val runAdv = rememberAdvRunner()
     var showPicker by remember(postId) { mutableStateOf(false) }
-    LaunchedEffect(controller, postId, controller.capabilities?.reactions) {
-        if (controller.canUseReactions()) withContext(Dispatchers.IO) { controller.loadReactionsForVisiblePosts(listOf(postId)) }
+    var retry by remember(postId) { mutableStateOf(0) }
+    var unavailable by remember(postId) { mutableStateOf(false) }
+    LaunchedEffect(controller, postId, controller.capabilities?.reactions, retry) {
+        if (controller.canUseReactions() && !postId.startsWith("pending:")) {
+            unavailable = false
+            val result = withContext(Dispatchers.IO) { controller.loadReactionsForVisiblePosts(listOf(postId), background = true) }
+            unavailable = result.isEmpty()
+        }
     }
     if (!postId.startsWith("pending:")) {
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            Button(
-                onClick = { onOpenThread(if (rootId.isNotBlank()) rootId else postId, teamId) },
-                modifier = actionMod("advanced-thread-open-$postId", "Open thread for message"),
-            ) { Text("Thread") }
-            if (controller.canUseReactions()) {
-                OutlinedButton(
-                    onClick = { showPicker = !showPicker },
-                    modifier = actionMod("advanced-react-toggle-$postId", "Open reaction picker"),
-                ) { Text("React") }
-            }
-            Button(
-                onClick = { runAdv { val updated = controller.setPinned(postId, !isPinned); if (updated != null) onPinChanged(updated) } },
-                modifier = actionMod("advanced-pin-$postId", if (isPinned) "Unpin post" else "Pin post"),
-            ) { Text(if (isPinned) "Unpin" else "Pin") }
-        }
-        if (showPicker && controller.canUseReactions()) {
-            Column {
-                for (row in AdvancedMessagingController.CURATED_REACTIONS.chunked(4)) {
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        for (choice in row) {
-                            Button(
-                                onClick = { runAdv { controller.toggleReaction(postId, choice.shortName) } },
-                                modifier = actionMod("advanced-pick-${choice.shortName}-$postId", "Toggle reaction ${choice.shortName}"),
-                            ) { Text(choice.label) }
+        var localOpen by remember(postId) { mutableStateOf(false) }
+        val close = { localOpen = false; showPicker = false; dismiss() }
+        if (expanded == null) TextButton({ localOpen = true }, actionMod("actions-$postId", "Message actions")) { Text("More") }
+        if (expanded ?: localOpen) ModalBottomSheet(onDismissRequest = close) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                if (controller.canUseReactions()) {
+                    TextButton({ showPicker = !showPicker }, actionMod("advanced-react-toggle-$postId", "Open reaction picker")) { Text("React") }
+                    if (showPicker) for (row in AdvancedMessagingController.CURATED_REACTIONS.chunked(4)) {
+                        Row {
+                            for (choice in row) TextButton({
+                                close()
+                                runAdv { controller.toggleReaction(postId, choice.shortName) }
+                            }, actionMod("advanced-pick-${choice.shortName}-$postId", "Toggle reaction ${choice.shortName}").weight(1f)) { Text(choice.label.substringBefore(" ")) }
                         }
                     }
                 }
+                TextButton({ close(); onOpenThread(rootId.ifBlank { postId }, teamId) }, actionMod("advanced-thread-open-$postId", "Open thread for message")) { Text("View thread") }
+                TextButton({
+                    close()
+                    runAdv { controller.setPinned(postId, !isPinned)?.let(onPinChanged) }
+                }, actionMod("advanced-pin-$postId", if (isPinned) "Unpin post" else "Pin post")) { Text(if (isPinned) "Unpin" else "Pin") }
+                ownActions()
             }
+        }
+        if (unavailable && controller.canUseReactions()) {
+            TextButton({ retry++ }, Modifier.testTag("retry-reactions-$postId")) { Text("Retry loading reactions") }
         }
         val grouped = controller.reactionsByPost[postId].orEmpty().groupBy { it.emojiName }
         if (grouped.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 for ((emoji, list) in grouped.entries.sortedBy { it.key }.take(20)) {
                     val mine = list.any { it.userId == controller.selfUserId }
-                    OutlinedButton(
+                    val symbol = when (emoji) {
+                        "+1" -> "👍"
+                        "-1" -> "👎"
+                        else -> AdvancedMessagingController.CURATED_REACTIONS.find { it.shortName == emoji }?.label?.substringBefore(" ") ?: emoji
+                    }
+                    FilterChip(
+                        selected = mine,
                         onClick = { if (controller.canUseReactions()) runAdv { controller.toggleReaction(postId, emoji) } },
                         enabled = controller.canUseReactions(),
                         modifier = actionMod("advanced-reaction-chip-$postId-$emoji", "Toggle reaction $emoji, ${list.size} reactions${if (mine) ", you reacted" else ""}"),
-                    ) { Text("$emoji ${list.size}") }
+                    label = { Text("$symbol ${list.size}") })
                 }
             }
         }
@@ -483,7 +499,7 @@ private fun PostAttachmentsView(controller: AdvancedMessagingController, fileIds
                     } else {
                         val safeName = displayText(info.name)
                         val policy = filePreviewPolicy(info.mimeType)
-                        Text("$safeName · ${formatAttachmentBytes(info.size)} · ${displayText(info.mimeType)}", style = MaterialTheme.typography.bodyMedium)
+                        Text("$safeName · ${formatAttachmentBytes(info.size)}", style = MaterialTheme.typography.bodyMedium)
                         if (policy == "image" && controller.canDownloadFiles()) {
                             val state = controller.downloadsByFileId[fid]
                             LaunchedEffect(fid, info.width, info.height, controller.capabilities?.fileDownload) {
@@ -498,18 +514,18 @@ private fun PostAttachmentsView(controller: AdvancedMessagingController, fileIds
                                     modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp).testTag("advanced-preview-$fid"),
                                 )
                             } else if (state?.previewLoading == true) {
-                                Text("Loading bounded preview…", modifier = Modifier.testTag("advanced-preview-loading-$fid"))
+                                Text("Loading preview…", modifier = Modifier.testTag("advanced-preview-loading-$fid"))
                             } else {
                                 Button(
                                     onClick = { runAdv { controller.loadImagePreview(fid) } },
                                     modifier = actionMod("advanced-preview-load-$fid", "Load bounded image preview"),
                                 ) { Text("Preview image") }
                             }
-                            state?.error?.let { Text(displayText(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+
                         } else if (policy == "text_metadata") {
-                            Text("Plain-text attachment — metadata only inline; use Download to read.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-policy-$fid"))
+                            Text("Download to read this text.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-policy-$fid"))
                         } else {
-                            Text("Download-only file type — inline rendering disabled.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-policy-$fid"))
+                            Text("Download to view this file.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-policy-$fid"))
                         }
                         val dState = controller.downloadsByFileId[fid]
                         if (controller.canDownloadFiles()) {
@@ -521,7 +537,7 @@ private fun PostAttachmentsView(controller: AdvancedMessagingController, fileIds
                                 Button(
                                     onClick = { runAdv { controller.downloadAttachment(fid) } },
                                     modifier = actionMod("advanced-download-$fid", "Download $safeName"),
-                                ) { Text("Download") }
+                                ) { Text(if (dState?.error != null && dState.previewBitmap == null && policy != "image") "Retry download" else "Download") }
                             }
                             dState?.error?.let { Text(displayText(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-download-error-$fid")) }
                             if (dState?.file != null) {
@@ -545,7 +561,7 @@ private fun PostAttachmentsView(controller: AdvancedMessagingController, fileIds
 }
 
 @Composable
-internal fun AttachmentComposerControls(controller: AdvancedMessagingController, channelId: String) {
+internal fun AttachmentComposerControls(controller: AdvancedMessagingController, channelId: String, pickerOnly: Boolean = false, itemsOnly: Boolean = false) {
     val context = LocalContext.current
     val runAdv = rememberAdvRunner()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -569,32 +585,31 @@ internal fun AttachmentComposerControls(controller: AdvancedMessagingController,
             }
         }
     }
-    if (controller.canUploadFiles()) {
-        Button(
+    if (!itemsOnly && controller.canUploadFiles()) {
+        IconButton(
             onClick = {
                 launcher.launch(arrayOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "text/plain", "text/markdown", "application/zip"))
             },
             modifier = actionMod("advanced-attach-button", "Select document or image attachment"),
-        ) { Text("Attach file") }
-    } else {
-        Text("File upload is disabled or unavailable on this server.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-upload-unavailable"))
+        ) { Text("＋", style = MaterialTheme.typography.titleLarge) }
     }
+    if (pickerOnly) return
     for (item in controller.attachments) {
         Column(Modifier.fillMaxWidth().padding(vertical = 2.dp).testTag("advanced-attachment-item-${item.id}")) {
-            Text("${displayText(item.displayName)} · ${formatAttachmentBytes(item.sizeBytes)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-attachment-name-${item.id}"))
-            if (item.uploading || item.progress > 0) {
+            Text("${displayText(item.displayName)} · ${formatAttachmentBytes(item.sizeBytes)}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-attachment-name-${item.id}"))
+            if (item.uploading) {
                 LinearProgressIndicator(progress = { item.progress / 100f }, modifier = Modifier.fillMaxWidth().testTag("advanced-upload-progress-${item.id}"))
             }
             item.error?.let { Text(displayText(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-upload-error-${item.id}")) }
             if (item.fileId != null) Text("Uploaded and ready to attach.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("advanced-uploaded-chip-${item.id}"))
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                if (item.fileId == null && !item.uploading && item.source != null && item.error == null) {
-                    Button(onClick = { runAdv { controller.startAttachmentUpload(item.id, channelId) } }, modifier = actionMod("advanced-upload-start-${item.id}", "Upload ${item.displayName}")) { Text("Upload") }
+                if (item.fileId == null && !item.uploading && item.source != null) {
+                    Button(onClick = { runAdv { controller.startAttachmentUpload(item.id, channelId) } }, modifier = actionMod("advanced-upload-start-${item.id}", "Upload ${item.displayName}")) { Text(if (item.error == null) "Upload" else "Retry upload") }
                 }
                 if (item.uploading) {
                     Button(onClick = { controller.cancelAttachmentUpload(item.id) }, modifier = actionMod("advanced-upload-cancel-${item.id}", "Cancel upload")) { Text("Cancel") }
                 }
-                Button(onClick = { controller.removeAttachment(item.id) }, modifier = actionMod("advanced-upload-remove-${item.id}", "Remove attachment ${item.displayName}")) { Text("Remove") }
+                TextButton(onClick = { controller.removeAttachment(item.id) }, modifier = actionMod("advanced-upload-remove-${item.id}", "Remove attachment ${item.displayName}")) { Text("Remove") }
             }
         }
     }
